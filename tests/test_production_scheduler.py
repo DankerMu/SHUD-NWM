@@ -29758,6 +29758,141 @@ def test_missing_forecast_output_recompute_channel_is_unchanged(error_code: str)
     assert decision.evidence["retry_policy"]["automatic_retry_allowed"] is True
 
 
+@pytest.mark.usefixtures("recorded_forcing_package_present")
+@pytest.mark.parametrize(
+    ("failed_stage", "error_code"),
+    [
+        ("parse", "PARSE_TASK_FAILED"),
+        ("state_save_qc", "STATE_SAVE_QC_TASK_FAILED"),
+        ("publish", "PUBLISH_TASK_FAILED"),
+        ("copyback", "NODE_FAILURE"),
+        ("publish", "PREEMPTED"),
+    ],
+)
+def test_output_absence_recompute_is_selected_by_each_downstream_stage(failed_stage: str, error_code: str) -> None:
+    candidate = _scheduler_candidate_fixture()
+    state = {
+        **_out_of_memory_failure_state(failed_stage=failed_stage, durable_shud_output_exists=False),
+        "error_code": error_code,
+    }
+
+    decision = scheduler_module._candidate_state_decision(candidate, state)
+
+    assert decision is not None
+    assert decision.action == "retry"
+    assert decision.reason == "recompute_forecast_after_missing_output"
+    assert decision.evidence["decision"] == "retry_missing_forecast_output"
+    assert decision.evidence["restart_stage"] == "forecast"
+    assert decision.evidence["failure"]["classifier"] == "missing_forecast_output_recompute"
+    assert decision.evidence["retry_policy"]["automatic_retry_allowed"] is True
+
+
+@pytest.mark.usefixtures("recorded_forcing_package_present")
+def test_output_absence_recompute_resolves_the_stage_from_an_aliased_failed_job_row() -> None:
+    candidate = _scheduler_candidate_fixture()
+    state = _out_of_memory_failure_state(failed_stage="publish", durable_shud_output_exists=False)
+    del state["failed_stage"]
+    state["pipeline_jobs"] = [
+        {
+            "run_id": candidate.run_id,
+            "model_id": candidate.model_id,
+            "candidate_id": candidate.candidate_id,
+            "cycle_id": candidate.cycle_id,
+            "job_id": "job_cycle_gfs_2026052106_model_a_publish",
+            "stage": "publish_tiles",
+            "status": "failed",
+        }
+    ]
+    assert not {"failed_stage", "stage", "restart_stage"} & state.keys()
+    assert scheduler_state_failure_module._failed_stage(state) == "publish_tiles"
+
+    decision = scheduler_module._candidate_state_decision(candidate, state)
+
+    assert decision is not None
+    assert decision.action == "retry"
+    assert decision.reason == "recompute_forecast_after_missing_output"
+    assert decision.evidence["decision"] == "retry_missing_forecast_output"
+    assert decision.evidence["restart_stage"] == "forecast"
+    assert decision.evidence["failure"]["classifier"] == "missing_forecast_output_recompute"
+    assert decision.evidence["retry_policy"]["automatic_retry_allowed"] is True
+
+
+@pytest.mark.usefixtures("recorded_forcing_package_present")
+@pytest.mark.parametrize("error_code", ["OUTPUT_INCOMPLETE", None], ids=["recorded_code", "no_code"])
+def test_code_outside_the_approved_set_is_not_recomputed_without_forecast_output(error_code: str | None) -> None:
+    candidate = _scheduler_candidate_fixture()
+    state = _out_of_memory_failure_state(failed_stage="state_save_qc", durable_shud_output_exists=False)
+    if error_code is None:
+        del state["error_code"]
+        assert not scheduler_state_failure_module._state_error_code(state)
+    else:
+        state["error_code"] = error_code
+    assert scheduler_state_failure_module._state_has_failure_signal(state) is True
+
+    decision = scheduler_module._candidate_state_decision(candidate, state)
+
+    assert decision is not None
+    assert (decision.action, decision.reason) == ("blocked", "permanent_failure_guard")
+    assert decision.evidence["decision"] != "retry_missing_forecast_output"
+
+
+@pytest.mark.usefixtures("recorded_forcing_package_present")
+def test_cancelled_state_without_failure_signal_is_not_recomputed_without_forecast_output() -> None:
+    candidate = _scheduler_candidate_fixture()
+    state = {
+        **_out_of_memory_failure_state(failed_stage="state_save_qc", durable_shud_output_exists=False),
+        "hydro_status": "cancelled",
+        "pipeline_status": "cancelled",
+        "error_code": "NODE_FAILURE",
+    }
+    assert scheduler_state_failure_module._state_has_failure_signal(state) is False
+
+    decision = scheduler_module._candidate_state_decision(candidate, state)
+
+    assert decision is not None
+    assert (decision.action, decision.reason) == ("blocked", "manual_retry_required_after_cancelled")
+    assert decision.evidence.get("decision") != "retry_missing_forecast_output"
+
+
+def test_output_absence_recompute_is_blocked_when_the_recorded_forcing_package_is_absent(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    object_store_root = tmp_path / "object-store"
+    object_store_root.mkdir()
+    monkeypatch.setenv("OBJECT_STORE_ROOT", str(object_store_root))
+    candidate = _scheduler_candidate_fixture()
+    # The helper records ``_RECORDED_FORCING_PACKAGE_URI``, bound to this candidate's identity (#1826), so the
+    # recorded-reference leg probes it; nothing materializes it in the empty store.
+    state = _out_of_memory_failure_state(failed_stage="state_save_qc", durable_shud_output_exists=False)
+
+    decision = scheduler_module._candidate_state_decision(candidate, state)
+
+    assert decision is not None
+    assert decision.action == "blocked"
+    assert decision.reason == "missing_forcing_package_uri"
+    assert decision.evidence["artifact_guard"]["planned_retry_decision"] == "retry_missing_forecast_output"
+    assert decision.evidence["artifact_guard"]["planned_retry_reason"] == "recompute_forecast_after_missing_output"
+    assert decision.evidence["artifact_guard"]["artifact_exists"] is False
+    assert decision.evidence["restart_stage"] == "forecast"
+
+    orchestrator = FakeProductionOrchestrator()
+    scheduler = ProductionScheduler(
+        _db_free_pass_config(monkeypatch, tmp_path, now=_dt("2026-05-21T12:00:00Z"), dry_run=False),
+        registry=FakeRegistry([_model("model_a", "basin_a")]),
+        adapters={"gfs": FakeAdapter("gfs", [("2026-05-21T06:00:00Z", True)])},
+        active_repository=_db_free_journal_stand_in(RawCandidateStateRepository(state)),
+        orchestrator_factory=lambda _source_id: orchestrator,
+    )
+
+    result = scheduler.run_once()
+
+    assert result.evidence["counts"]["submitted_count"] == 0
+    assert orchestrator.calls == []
+    blocked = {item["candidate_id"]: item for item in result.evidence["blocked_candidates"]}
+    assert blocked[candidate.candidate_id]["reason"] == "missing_forcing_package_uri"
+
+
 def test_completed_upstream_stage_channel_never_sees_a_failure_state() -> None:
     # Seam 10 / design D2b: the completed-upstream-stage channel excludes itself
     # from failure states via ``_state_has_failure_signal``, which is why it needs
