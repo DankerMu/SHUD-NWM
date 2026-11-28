@@ -3,7 +3,7 @@
 Validation injects ``index_generated_at`` and ``object_evidence`` into every
 entry on read.  ``upsert_state_snapshot`` and ``set_usable_flag`` used to load
 entries that way and publish them back, so the private lane carried two extra
-JSON nodes per entry (node-22, 2026-11-11: 252,205 vs 227,897 nodes for 12,154
+JSON nodes per entry (the retired node-22 host, 2026-11-11: 252,205 vs 227,897 nodes for 12,154
 entries per lane).
 
 Seams: ``FileStateSnapshotIndexRepository.upsert_state_snapshot`` /

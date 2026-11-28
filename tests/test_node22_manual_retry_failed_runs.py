@@ -27,8 +27,8 @@ from tests.test_file_orchestration_journal import _dt, _journal_tree_bytes, _sou
 
 _CYCLE_TIME = _dt("2026-08-23T00:00:00Z")
 
-# The two shapes of the motivating node-22 incident, verbatim in geometry: the per-run row the
-# marker must target, and the cohort master covering the whole cycle that it must not.
+# The two shapes of the motivating incident on the retired node-22 host, verbatim in geometry: the per-run row
+# the marker must target, and the cohort master covering the whole cycle that it must not.
 _PER_RUN_MODEL_ID = "dg_abc"
 _PER_RUN_ID = "fcst_gfs_2026082300_dg_abc"
 _PER_RUN_JOB_ID = "job_fcst_gfs_2026082300_dg_abc_forecast_reconciled_34817_6"
@@ -702,14 +702,14 @@ def test_only_the_latest_state_save_qc_row_of_a_cohort_decides_the_hint(
 # ---------------------------------------------------------------------------------------------
 # #2605: a failed master already recovered under ANOTHER cohort run id is not a candidate.
 #
-# Production shape (node-22 journal, IFS 2026092212, HLJ model): the ``_convert_<m>`` master's
+# Production shape (journal of the retired node-22 host, IFS 2026092212, HLJ model): the ``_convert_<m>`` master's
 # ``state_save_qc`` permanently failed at 04:31:01Z; after the operator's manual mark the
 # cohort re-ran as ``cycle_ifs_2026092212_full_<m>``, whose ``state_save_qc`` 55154 succeeded at
 # 13:34:13Z.  The hint grouped by run id and still named the recovered ``_convert_`` master.
 # ---------------------------------------------------------------------------------------------
 
 _HLJ_FULL_COHORT_RUN_ID = f"cycle_ifs_2026092212_full_{_HLJ_MODEL_ID}"
-# (convert, forcing, forecast, state_save_qc) updated_at of each cohort, as journaled on node-22.
+# (convert, forcing, forecast, state_save_qc) updated_at of each cohort, as journaled on the retired node-22 host.
 _CONVERT_MASTER_STAMPS = (
     "2026-09-23T04:12:21Z",
     "2026-09-23T04:21:18Z",

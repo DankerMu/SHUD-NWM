@@ -558,7 +558,7 @@ def test_checked_in_declaration_seeds_exactly_one_entry() -> None:
 
     hetianhe's GEOL_DMAC=4 is the only entry.  The six HHe GEOL_KSATH=2.0
     entries were retired on 2026-09-14 (#1904): the owner confirmed the override
-    was not needed, and node-22's active HHe packages already run the delivered
+    was not needed, and the active HHe packages on the retired node-22 host already ran the delivered
     calibration.  This exact tuple is the deliberate review gate for
     declaration-content changes: the default-load fixture above derives its
     basins/expected bytes from `load_calibration_overrides`, so an accidental

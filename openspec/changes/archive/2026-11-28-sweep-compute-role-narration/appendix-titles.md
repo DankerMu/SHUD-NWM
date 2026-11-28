@@ -1,7 +1,9 @@
 # Appendix: requirement titles that carry the codename (18, `f5c3b487e`)
 
 `git grep -n -i -E '^### Requirement:.*node[- ]?22' -- openspec/specs` returns these 18. Scenario
-headings are not listed: they are edited inside the MODIFIED block of their requirement.
+headings are not listed. (Corrected 2026-11-28: a MODIFIED block cannot retitle a scenario, see
+`design.md` §3 "Scenario titles"; the scenario titles that keep the codename or its shorthand are
+listed in `residue.md`.)
 
 Rule (`design.md` §3): a title about the retired host or its database is a retired-host statement
 and is kept, because its own words (historical, archived, retirement, rollback) already say which

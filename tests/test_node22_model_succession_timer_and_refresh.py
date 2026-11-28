@@ -1,4 +1,5 @@
-"""Model succession on node-22: the scheduler timer, the begin wait, the refresh, failure and abort (#2739).
+"""Model succession on the compute control host: the scheduler timer, the begin wait, the refresh, failure and
+abort (#2739).
 
 The full apply, the step order, resume and hard stops are in
 ``tests/test_node22_model_succession_apply_and_resume.py``; the copyback, the

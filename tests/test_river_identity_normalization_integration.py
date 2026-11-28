@@ -1110,7 +1110,7 @@ def test_a_newer_product_reopens_a_declined_run(throwaway_database_url: str, tmp
             object_store_root=tmp_path,
         ) == {"reopened-published"}
 
-        # node-22 regenerates the products: same run, same initial state, newer
+        # The compute role regenerates the products: same run, same initial state, newer
         # mtime. The stored record no longer describes what is on disk.
         product = tmp_path / "runs" / "reopened-published" / "output" / "rivqdown.csv"
         os.utime(product, (declined_mtime + 60.0, declined_mtime + 60.0))

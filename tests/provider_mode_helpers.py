@@ -13,7 +13,7 @@ umask instead of pinning a mode:
 A bare ``Path.mkdir`` lands ``0o777 & ~umask`` and a bare ``write_text`` lands
 ``0o666 & ~umask``.  On a host at umask ``0002`` -- node-27, the project's
 designated backend pytest oracle -- that is ``0o775`` and ``0o664``, and both
-gates refuse.  On the umask-``0022`` hosts (node-22, macOS dev, CI runners) the
+gates refuse.  On the umask-``0022`` hosts (the compute control host, macOS dev, CI runners) the
 same calls land ``0o755`` and ``0o644`` and everything passes, which is exactly
 why the breakage went unnoticed: the outcome was a property of the environment,
 not of the code.

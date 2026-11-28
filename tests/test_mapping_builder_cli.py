@@ -1145,7 +1145,7 @@ def test_input_authority_object_store_root_override_accepted_and_recorded(
 # Both dev-workspace prefixes declared by
 # :data:`workers.mapping_builder.cli._DEV_WORKSPACE_PREFIXES`. Parametrized
 # fold (Phase 6): every dev-workspace test below runs twice — once per
-# prefix — so a silent typo or removal of the node-22 (``/volume/nwm/Basins``)
+# prefix — so a silent typo or removal of the compute hosts' (``/volume/nwm/Basins``)
 # entry cannot pass while the node-27 (``/home/ghdc/nwm/Basins``) entry
 # alone still works.
 _DEV_WORKSPACE_PREFIX_PARAMS = [

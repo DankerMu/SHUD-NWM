@@ -12353,7 +12353,7 @@ def test_failed_forecast_without_recorded_forcing_uri_blocks_instead_of_retrying
     tmp_path: Path,
     monkeypatch: Any,
 ) -> None:
-    # Incident geometry: the live node-22 journal records ``forcing_version: null``
+    # Incident geometry: the live journal of the retired node-22 host recorded ``forcing_version: null``
     # for gfs_2026072000 -- no forcing URI was ever produced.
     candidate = _scheduler_candidate_fixture()
     state = _forecast_failure_state(candidate)
@@ -14592,7 +14592,7 @@ def test_production_scale_sidecar_record_still_witnesses_the_package(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    # B12 (round-2 V5-C1) production-scale regression pin: on node-22 the
+    # B12 (round-2 V5-C1) production-scale regression pin: on the retired node-22 host the
     # producer's ``forcing_version_record.json`` embeds per-station
     # ``lineage_json.output_files``, measured at 1.6-2.0 MB for every basin of
     # cycle 2026080100/IFS (largest ``basins_lh_gl`` = 2,014,038 bytes).  Under
@@ -14633,7 +14633,7 @@ def test_production_scale_sidecar_record_still_witnesses_the_package(
     }
     sidecar = _seed_producer_forcing_sidecar(object_store_root, candidate=candidate, record=record)
     record_bytes = (object_store_root / sidecar["sidecar_key"]).stat().st_size
-    # Inside the measured node-22 production band (1.6-2.0 MB), i.e. far above the
+    # Inside the production band measured on the retired node-22 host (1.6-2.0 MB), i.e. far above the
     # retired 64 KiB cap and far below the current 16 MiB one.
     assert 1_600_000 < record_bytes < 2_100_000
     assert record_bytes < scheduler_state_failure_module._FORCING_SIDECAR_MAX_BYTES
@@ -15423,7 +15423,7 @@ def test_node22_exact_cycle_wrapper_authority_preflight_refuses_alternate_raw_ro
     assert payload["lock"]["reason"] == "db_free_runtime_preflight_blocked"
     assert payload["runtime_config"]["scheduler_db_free_required"] is True
     # The repair authority preflight is the whole refusal: the alternate raw root
-    # is not the node-22 canonical topology (#3250, strengthened: the full DB-free
+    # is not the canonical topology of the compute hosts (#3250, strengthened: the full DB-free
     # env leaves no other blocker).
     assert {(blocker["code"], blocker["field"]) for blocker in payload["db_free_runtime"]["blockers"]} == {
         ("db_free_raw_authority_topology_mismatch", "NHMS_OBJECT_STORE_COPYBACK_ROOT"),
@@ -18314,7 +18314,7 @@ def test_forcing_local_artifact_root_unresolvable_is_refused_by_the_repair_chann
 # ---------------------------------------------------------------------------
 # #1423: the db-backed arm of ``_resolve_config_path_for_mode``
 # (``scheduler_config.py:928-930``) called ``path.resolve()`` bare.  On <=3.12 --
-# every production interpreter (CI 3.11, node-27 3.11.15, node-22 3.12.7) -- a
+# every production interpreter (CI 3.11, node-27 3.11.15, the retired node-22 host 3.12.7) -- a
 # symlink loop in a configured root aborted ``ProductionSchedulerConfig``
 # construction with an errno-LESS ``RuntimeError``, so no preflight and no
 # blocker ever ran; on 3.13+ the same value was silently adopted as a field.
@@ -22810,8 +22810,8 @@ def _submission_failed_pass_evidence(monkeypatch: Any, tmp_path: Path) -> dict[s
     Not a hand-written row: the dispatch catch-all
     (``scheduler_execution.py:743-754``) is what writes ``error_code`` /
     ``error_traceback_tail``, and it writes them into ``model_run_evidence``
-    (``scheduler_runtime.py:1376``), never onto a candidate row.  The node-22
-    incident shape is exactly this: pass status ``submission_failed``, candidate
+    (``scheduler_runtime.py:1376``), never onto a candidate row.  The incident shape
+    on the retired node-22 host is exactly this: pass status ``submission_failed``, candidate
     rows still ``selected``, and the traceback nowhere else — the module imports
     no logging and never prints.
 
@@ -22887,7 +22887,7 @@ def _compact_evidence_size(payload: Mapping[str, Any]) -> int:
 def test_bounded_fallback_keeps_the_model_run_failure_cause(tmp_path: Path, monkeypatch: Any) -> None:
     """#2570: the fallback rebuilt the payload WITHOUT ``model_run_evidence``.
 
-    Four node-22 passes landed as ``resource_limit_blocked`` with the crash site
+    Four passes on the retired node-22 host landed as ``resource_limit_blocked`` with the crash site
     unrecoverable, because the artifact is the only place it is ever written.
     """
 
@@ -24680,7 +24680,8 @@ def test_legacy_only_guard_alias_makes_the_scheduler_pass_lock_contended(
     assert result.status == "lock_contended"
     assert result.evidence["lock"]["reason"] == reason
     assert not Path(config.lock_path).exists()
-    # node-22 runs DB-free: its lock evidence goes through the safe-code filter, which must keep the reason intact.
+    # The compute role runs DB-free: its lock evidence goes through the safe-code filter, which must keep the
+    # reason intact.
     from services.orchestrator.scheduler_runtime import _db_free_lock_evidence
 
     db_free = SimpleNamespace(db_free_required=True)
@@ -32966,7 +32967,7 @@ def test_backfill_defers_a_newest_cycle_whose_raw_data_is_not_ready(
     """#3225: a cycle inside the window but with incomplete raw data is deferred, not submitted.
 
     The steady state a cycle lag close to the measured raw-data completion makes
-    reachable: the only gap is the newest cycle and node-22 reports it unavailable.
+    reachable: the only gap is the newest cycle and the compute role reports it unavailable.
     The pass builds nothing for it and does not count it as a blocked candidate; a
     later pass picks it up once its data completes.
     """
@@ -35916,7 +35917,7 @@ def test_no_flag_missing_temp_root_is_created_0700_and_the_pass_proceeds(
     monkeypatch: Any,
     tmp_path: Path,
 ) -> None:
-    # #3061: node-22 lost NHMS_SCHEDULER_TEMP_ROOT on 2026-10-15 and every pass was
+    # #3061: the retired node-22 host lost NHMS_SCHEDULER_TEMP_ROOT on 2026-10-15 and every pass was
     # preflight_blocked on SCHEDULER_ROOT_TEMP_ROOT_NOT_FOUND for three weeks.
     roots, _paths = _db_free_pass_env(monkeypatch, tmp_path, generated_at=_dt("2026-05-21T12:00:00Z"))
     shutil.rmtree(roots["temp_root"])
@@ -36152,7 +36153,7 @@ def test_db_free_pass_creates_missing_temp_root_with_redacted_created_evidence(
     monkeypatch: Any,
     tmp_path: Path,
 ) -> None:
-    # node-22 runs the db-free arm, whose runtime-root preflight is the pre-lock one.
+    # The compute role runs the DB-free arm, whose runtime-root preflight is the pre-lock one.
     roots, _paths = _set_db_free_scheduler_env(monkeypatch, tmp_path)
     shutil.rmtree(roots["temp_root"])
 
@@ -39188,7 +39189,7 @@ def _write_db_free_file_provider_fixtures(
         # (``forcing/<source>/<cycle>/<basin_version_id>/<model_id>/``).  Since
         # #1826 a candidate restarted at ``forecast`` must have one -- the restart
         # SKIPS the forcing stage -- so a DB-free fixture that models a cycle whose
-        # forcing already completed has to carry it, exactly as node-22 does.
+        # forcing already completed has to carry it, exactly as the compute role does.
         # ``seed_forcing_package=False`` is the incident geometry (republished
         # ``model_id``, no package of its own).
         _seed_producer_forcing_sidecar(
@@ -42054,7 +42055,7 @@ def test_cycle_completion_verdict_init_state_record_truth_table(
 
 
 # #1775: the strict resolution that could not resolve a state at all.  Production
-# shape on node-22 for the 7 wedged new-basin models: the checkpoint the
+# shape on the retired node-22 host for the 7 wedged new-basin models: the checkpoint the
 # candidate would have needed is missing, so the resolution is NOT ready and
 # names nothing to compare the terminal row against.
 _NOT_READY_STRICT_EVIDENCE = {
@@ -42789,7 +42790,7 @@ def test_terminal_init_state_verdict_conflicts_for_non_allowlisted_not_ready_rea
 def test_terminal_init_state_unverifiable_allowlist_is_exactly_one_reason() -> None:
     """The allowlist's membership is itself the contract (#1775).
 
-    Node-22's full-window probe (1280 rows) shows exactly one not-ready reason
+    The full-window probe on the retired node-22 host (1280 rows) shows exactly one not-ready reason
     in production — ``state_snapshot_index_exact_checkpoint_missing``, 392 rows,
     14 of them the wedged terminal candidates this change unwedges.  Widening
     the set is a deliberate act that has to edit this pin.
@@ -42855,7 +42856,7 @@ def test_candidate_loop_skips_terminal_success_before_warm_admission(
     warm-admission branch BEFORE ``classify_candidate_state()`` ran, so a
     candidate that had already reached terminal success was appended to
     ``blocked`` on an admission gate for a run it never needed to start — 28
-    such rows per pass on node-22.  Classification now happens first and a
+    such rows per pass on the retired node-22 host.  Classification now happens first and a
     terminal candidate leaves through the existing terminal skip exit,
     carrying its own reason.
     """
@@ -42908,8 +42909,8 @@ def test_candidate_loop_skips_terminal_success_before_warm_admission(
         ),
         # The positive half, and the production unblock itself: a usable
         # successor checkpoint IS the physical proof the cycle ran to
-        # completion, so the terminal skip stands.  All 14 wedged node-22
-        # candidates have this shape.
+        # completion, so the terminal skip stands.  All 14 wedged candidates
+        # on the retired node-22 host have this shape.
         pytest.param(
             {"ready": True},
             ["terminal_hydro_success"],
@@ -42974,7 +42975,7 @@ def test_candidate_loop_terminal_skip_exit_still_gates_on_successor_state(
     [
         # The one allowlisted reason — "there is genuinely no predecessor state
         # here".  With a usable successor this is the production unblock: all
-        # 392 not-ready rows in the node-22 window carry this reason and the 14
+        # 392 not-ready rows in the window of the retired node-22 host carry this reason and the 14
         # wedged candidates have a ready successor, so they still skip.
         pytest.param(
             "state_snapshot_index_exact_checkpoint_missing",
@@ -43544,7 +43545,7 @@ _ID_ONLY_LADDER_UNSET = object()
 def _proving_run_manifest(selected_state: Mapping[str, Any]) -> dict[str, Any]:
     """The four-field ``run_manifest_initial_state`` a forecast run records.
 
-    Measured on node-22: the manifest carries ``checksum`` / ``ic_file_uri`` /
+    Measured on the retired node-22 host: the manifest carries ``checksum`` / ``ic_file_uri`` /
     ``valid_time`` alongside the id, which is exactly the proof the id-only
     ``hydro_run`` row lacks.
     """
@@ -43710,7 +43711,7 @@ def test_db_free_id_only_terminal_row_is_reused_when_run_manifest_proves_the_ini
 ) -> None:
     """#1736 positive row: the perpetual recompute stops when the manifest proves the quadruple.
 
-    node-22 pass ``scheduler_2026082207_dc7374b257be`` decided 30/30 candidates
+    The pass ``scheduler_2026082207_dc7374b257be`` on the retired node-22 host decided 30/30 candidates
     ``strict_warm_start_terminal_init_state_mismatch`` with
     ``skipped_candidate_count: 0`` and resubmitted 1.82 h of SHUD for models that
     had been ``succeeded`` since 2026-08-13.  The recorded row carries the
@@ -47810,7 +47811,7 @@ def test_scheduler_slurm_preflight_does_not_leak_library_secrets(
     assert "password" not in json.dumps(result.evidence)
 
 
-# --- M23-7 (#258): node-22 Slurm gateway preflight ---------------------------
+# --- M23-7 (#258): Slurm gateway preflight of the compute role ---------------
 
 
 def _gateway_config(tmp_path: Path, *, db_free: bool | None = None, **kwargs: Any) -> ProductionSchedulerConfig:
@@ -47965,8 +47966,8 @@ def test_slurm_gateway_check_real_backend_remote_host_is_not_self_reference(
     monkeypatch: pytest.MonkeyPatch,
     gateway_url: str,
 ) -> None:
-    # never-break reverse: a real backend pointed at a genuine remote node-22
-    # host (with or without scheme) must NOT be flagged as a self-reference,
+    # never-break reverse: a real backend pointed at a genuine remote
+    # compute control host (with or without scheme) must NOT be flagged as a self-reference,
     # even when the port matches the service's own listen port.
     monkeypatch.setattr(scheduler_module, "_slurm_gateway_backend", lambda: "slurm")
     config = _gateway_config(tmp_path, db_free=True, slurm_gateway_url=gateway_url, service_port=8000)
@@ -51380,7 +51381,7 @@ def test_scheduler_run_once_rotates_a_full_cycle_journal_instead_of_parking(
     tmp_path: Path,
     monkeypatch: Any,
 ) -> None:
-    """2.2 — the live node-22 incident geometry, end to end.
+    """2.2 — the live incident geometry of the retired node-22 host, end to end.
 
     A reserved-unbound forecast row whose cycle log sits just under the byte
     limit used to abort restart reconcile on every pass
@@ -61975,7 +61976,7 @@ def test_breaker_reentry_on_the_non_strict_lane_stays_blocked_with_the_repair_fl
     # The db-free runtime preflight adjudicates the raw-manifest authority roots
     # against the configured containment bases. The DB-free env (#3252) already
     # points the copyback root, the NFS raw-manifest root and prefix, and the
-    # node-22 raw authority root at its object store, inside the approved roots;
+    # raw authority root of the compute hosts at its object store, inside the approved roots;
     # without the ready raw manifest the pass never reaches candidate
     # construction at all (``status: preflight_blocked``, zero source cycles)
     # and the family would assert nothing.

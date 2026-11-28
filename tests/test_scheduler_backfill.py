@@ -2542,7 +2542,7 @@ def test_db_free_never_published_index_is_quiet_no_lineage(
     ``status == "blocked"`` shape a corrupt index produces.  Classifying on
     ``status`` alone would make every ``(model_id, source_id)`` on a db-free
     deployment that has simply never cloned raise and warn on every pass,
-    forever, and never converge: noise dressed as signal on node-22's
+    forever, and never converge: noise dressed as signal on the compute role's
     production plane.  "No index" and "this pair is not in the index" are the
     same answer — no lineage — so it resolves quietly AND memoizes.
     """
@@ -3333,7 +3333,7 @@ def test_db_free_lineage_resolver_reads_the_published_state_index(
     """1.2: production wiring — the db-free plane resolves from the loaded index.
 
     No fake provider: the scheduler builds its own
-    ``FileStateSnapshotIndexRepository`` from env exactly as a node-22 pass
+    ``FileStateSnapshotIndexRepository`` from env exactly as a pass of the compute role
     does.  Also pins that the per-pass memo is cleared with the other file
     providers, so a recalibration landing mid-run is not invisible until
     process restart.

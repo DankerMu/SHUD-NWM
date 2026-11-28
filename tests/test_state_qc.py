@@ -629,7 +629,7 @@ def _flat_river_rows(count: int) -> list[list[float]]:
 def test_basins_dth_yj_onboarding_river_residuals_are_projected_to_the_dry_bed(
     tmp_path: Path,
 ) -> None:
-    """The exact shape that stalled the #1699 backfill on node-22.
+    """The exact shape that stalled the #1699 backfill on the retired node-22 host.
 
     Five negative ``Stage`` values in an 8,622-reach basin, worst -0.105880 m.
     """
@@ -700,7 +700,7 @@ def test_single_tolerated_river_residual_passes_on_the_smallest_production_basin
 
 
 def test_basins_dth_yj_ifs_lone_decimetre_residual_is_clamped(tmp_path: Path) -> None:
-    """The exact shape that falsified the 0.2 m ceiling on node-22 (job 33072_4).
+    """The exact shape that falsified the 0.2 m ceiling on the retired node-22 host (job 33072_4).
 
     One ``Stage`` of -0.216031 m in the same 8,622-reach basin under IFS forcing:
     the single largest negative river value anywhere in the 4,327-file published

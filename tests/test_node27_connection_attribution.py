@@ -911,7 +911,7 @@ DISPLAY_UNIT_CONNECT_CLOSURE: tuple[tuple[str, str, str], ...] = (
         UNREACHABLE,
         "import-only through services/orchestrator/chain_forecast_execution.py, itself behind the deferred "
         "chain import in services/orchestrator/__init__.py:51; display routes never call the node-27 importer "
-        "and the node-22 publisher path opens no database connection",
+        "and the compute role's publisher path opens no database connection",
     ),
 )
 

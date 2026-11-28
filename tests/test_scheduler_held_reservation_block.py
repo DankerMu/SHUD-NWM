@@ -1,6 +1,6 @@
 """A held reservation blocks the candidate-state retry decision (#2666).
 
-Production shape (node-22, 2026-09-27, IFS 0925 12Z): the forecast array submit of
+Production shape (the retired node-22 host, 2026-09-27, IFS 0925 12Z): the forecast array submit of
 a convert cohort timed out at the gateway while Slurm had accepted it (57553). The
 journal row stayed ``reserved`` / ``submit_result_ambiguous`` / ``slurm_job_id``
 null; forcing had succeeded and every member's ``hydro_run`` was ``created``. In
@@ -178,7 +178,7 @@ def _first_pass(
 
 
 def _forcing_witness(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, candidates: Sequence[Any]) -> None:
-    """The producer's forcing sidecar per member, as on node-22 (forcing succeeded)."""
+    """The producer's forcing sidecar per member, as on the retired node-22 host (forcing succeeded)."""
 
     from tests.test_production_scheduler import _seed_producer_forcing_sidecar
 

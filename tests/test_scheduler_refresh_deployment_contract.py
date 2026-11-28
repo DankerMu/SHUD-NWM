@@ -1,4 +1,4 @@
-"""The node-22 deployment surface: preflight, config, units, installer, wrapper.
+"""The compute role's deployment surface: preflight, config, units, installer, wrapper.
 
 Partition (#1101 partition of the 9614-line / 315-case
 tests/test_scheduler_file_provider_refresh.py). This is the partition that
@@ -660,7 +660,7 @@ def test_wrapper_refuses_when_systemctl_is_missing_without_refreshing(tmp_path: 
 def test_wrapper_waits_out_a_pass_longer_than_the_former_bound_then_refreshes(tmp_path: Path) -> None:
     # The wrapper's own bound and poll, not substituted ones: 361 answers of
     # `activating` are 5415 s of waiting, past the former bound of 5400 s
-    # (node-22, 2026-10-08: a pass of 126 minutes lost that day's refresh).
+    # (the retired node-22 host, 2026-10-08: a pass of 126 minutes lost that day's refresh).
     wrapper, marker = _write_wrapper_execution_fixture(
         tmp_path, scheduler_states=("activating",) * 361 + ("inactive",)
     )

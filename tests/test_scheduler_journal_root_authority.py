@@ -184,7 +184,7 @@ def test_alias_ancestor_root_refused_typed_by_from_env(monkeypatch: Any, tmp_pat
 
 
 def test_realpath_root_at_production_depth_constructs(monkeypatch: Any, tmp_path: Path) -> None:
-    """node-22's shape: six real components verify to themselves and construct."""
+    """The shape of the compute hosts: six real components verify to themselves and construct."""
 
     _set_db_free_scheduler_env(monkeypatch, tmp_path)
     workspace_root = Path(os.environ["WORKSPACE_ROOT"])
@@ -300,7 +300,7 @@ def test_plan_production_surfaces_the_refusal_as_code_message_exit_1(
     capsys: pytest.CaptureFixture[str],
     entrypoint: str,
 ) -> None:
-    """Under the node-22 oneshot unit this stderr line is what the operator reads."""
+    """Under the compute role's oneshot unit this stderr line is what the operator reads."""
 
     alias_root, real_root, alias_base, real_base = _alias_ancestor_root(monkeypatch, tmp_path)
     before_real = _tree_snapshot(real_base)

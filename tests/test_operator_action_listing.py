@@ -168,7 +168,7 @@ def _unrelated_blocked_row() -> dict[str, Any]:
 #: What the scheduler writes on a pass that looked everywhere: backfill on
 #: (``scheduler_runtime.py:1396``) and the four-key filter mapping at its empty
 #: defaults (``scheduler_evidence.py:248``).  The mapping is NON-empty on such a
-#: pass -- every live node-22 pass measured on 2026-09-16 (EF-8) carries it that
+#: pass -- every live pass on the retired node-22 host measured on 2026-09-16 (EF-8) carries it that
 #: way, without exception -- which is why scope-completeness is read from the
 #: filter VALUES.
 _SCOPE_COMPLETE_BACKFILL: dict[str, Any] = {"enabled": True, "lookback_hours": 48, "audit": []}
@@ -186,7 +186,7 @@ _SCOPE_COMPLETE_OPERATOR_FILTERS: dict[str, Any] = {
 _SCOPE_COMPLETE_SOURCES: list[str] = ["gfs", "IFS"]
 #: The fourth scope dimension, in the producer's own five-key shape
 #: (``scheduler_evidence.py:270-276``, written unconditionally in
-#: ``base_evidence``).  Only ``lookback_hours`` is read; the live node-22 value is
+#: ``base_evidence``).  Only ``lookback_hours`` is read; the live value on the retired node-22 host was
 #: 96 on every pass without exception (measured 2026-09-16, EF-8), and the two
 #: timestamps are derived from it plus ``cycle_lag_hours``
 #: (``scheduler_evidence.py:244-245``).
@@ -200,7 +200,7 @@ _SCOPE_COMPLETE_CYCLE_WINDOW: dict[str, Any] = {
 #: #2443: the counter block, in the producer's own shape
 #: (``scheduler_runtime.py:1346-1350``, the same dict literal that carries
 #: ``blocked_candidates``).  ``selected_model_count`` is ``len(models)``; every
-#: live node-22 pass measured 2026-09-16 carried 76, without exception.  Only
+#: live pass on the retired node-22 host measured 2026-09-16 carried 76, without exception.  Only
 #: the model count is read, so the other counters are kept at a plain shape.
 _SCOPE_COMPLETE_COUNTS: dict[str, Any] = {
     "candidate_count": 0,
@@ -212,7 +212,7 @@ _SCOPE_COMPLETE_COUNTS: dict[str, Any] = {
 #: The sixth scope dimension's carrier, in the producer's own shape
 #: (``scheduler_evidence.py:293-297``, written unconditionally in ``base_evidence``
 #: and never overwritten).  Only ``allowed_cycle_hours_utc`` is read; every live
-#: node-22 pass measured 2026-09-16 carried ``[0, 12]``, the code default.  The
+#: pass on the retired node-22 host measured 2026-09-16 carried ``[0, 12]``, the code default.  The
 #: other entries are kept because the reader must tolerate them, not because it
 #: reads them -- each is a copy of a key judged elsewhere or a throughput knob.
 _SCOPE_COMPLETE_RUNTIME_CONFIG: dict[str, Any] = {
@@ -1934,7 +1934,7 @@ def test_an_unnarrowed_pass_carrying_the_empty_filter_mapping_is_scope_complete(
     """D2, measured: production writes a NON-empty four-key mapping whose values are all empty.
 
     A rule keyed on the mapping's presence or size would classify every live
-    node-22 pass as narrowed and could never reach exit 0.
+    pass of the compute role as narrowed and could never reach exit 0.
     """
 
     path = _write_pass(
@@ -2451,7 +2451,7 @@ def test_operator_action_decisions_are_closed_over_every_manual_retry_writer() -
     #     go through ``_artifact_blocker_evidence`` (``scheduler_state_failure.py:909``):
     #     it writes its own ``decision`` (``:927``) and its own
     #     ``manual_retry_required: False`` (``:947``) and inherits neither, so the
-    #     production main path (every live blocked candidate measured on node-22)
+    #     production main path (every live blocked candidate measured on the retired node-22 host)
     #     does not leak through it either.
     expression_decisions, expression_unresolved = _written_manual_action_decisions(literal_true=False)
 

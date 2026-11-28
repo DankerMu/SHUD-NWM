@@ -8695,7 +8695,7 @@ def _segment_paths(journal_root: Path, cycle_time: datetime) -> list[str]:
 def _tight_repository(journal_root: Path, path: Path, *, headroom: int) -> FileOrchestrationJournalRepository:
     """Repository whose byte limit sits just above the current cycle log.
 
-    Mirrors the live node-22 geometry (#1165): the incident file was 727 bytes
+    Mirrors the geometry seen live on the retired node-22 host (#1165): the incident file was 727 bytes
     under the 16 MiB limit, so the next event line could not be appended.
     """
     return FileOrchestrationJournalRepository(journal_root, max_bytes=path.stat().st_size + headroom)
@@ -14944,7 +14944,7 @@ def test_flat_direct_surface_is_filtered_by_filename_with_fall_open(tmp_path: Pa
     """#1734 D2a: skip only names resolving to a DIFFERENT (source, cycle).
 
     The flat directory holds one file per cohort master and per non-forecast
-    stage row for all retained history (4,303 files / 12.29 MiB on node-22), so
+    stage row for all retained history (4,303 files / 12.29 MiB on the retired node-22 host), so
     reading it whole would dominate the cycle slice and leave the growth law
     intact. The filter fails toward reading too much: an unresolvable name is
     read, never skipped.
@@ -15165,7 +15165,7 @@ def test_direct_cycle_records_skip_flat_files_of_another_cycle(tmp_path: Path) -
 
     ``_iter_direct_pipeline_job_records_for_cycle`` used to ``_read_optional_
     json`` every file in the flat ``pipeline-jobs/`` directory before any
-    content check — 13.18 MB across 4,375 files on node-22 per cache miss.
+    content check — 13.18 MB across 4,375 files on the retired node-22 host per cache miss.
     Its flat leg now shares ONE filter definition with
     ``_iter_flat_direct_pipeline_job_records_for_cycle``.
     """
@@ -15503,7 +15503,7 @@ def test_journal_read_counter_attributes_bytes_to_the_driving_entrypoint(
 ) -> None:
     """#1734 D11: the read counter ships in the repo and is on by default.
 
-    node-22 pulls from GitHub, so a monkeypatched probe is not an option. The
+    The checkout of the compute hosts pulls from GitHub, so a monkeypatched probe is not an option. The
     counter must name the entrypoint AND the lane (A full-tree replay / B flat
     direct scan / C cycle-scoped replay) so the design's A/B/C split is
     directly readable off a pass artifact.
@@ -15637,8 +15637,8 @@ def test_direct_cycle_read_lanes_separate_flat_from_by_cycle(tmp_path: Path) -> 
     flat directory with the already-partitioned
     ``pipeline-jobs/by-cycle/<source>/<cycle>/`` tree. One tag over the merged
     list graded partitioned bytes against the flat directory's size: measured
-    at 33.5% of the lane in this fixture, and roughly two thirds at node-22's
-    tree sizes (26 MB by-cycle / 13 MB flat).
+    at 33.5% of the lane in this fixture, and roughly two thirds at the tree sizes
+    of the retired node-22 host (26 MB by-cycle / 13 MB flat).
     """
 
     populated = _populate_narrowing_journal(tmp_path)
@@ -16290,7 +16290,7 @@ def test_recovery_cli_attests_a_wedged_row_and_is_idempotent(
     """#1748 -- the operator-facing channel: attest, then attest again.
 
     A typed method with no invocation surface is not a recovery channel; an
-    operator on node-22 has a shell, not a Python REPL.  Second invocation must
+    operator on the compute control host has a shell, not a Python REPL.  Second invocation must
     report ``already_attested`` and leave the row byte-identical.
     """
 
@@ -16388,7 +16388,7 @@ def test_released_identity_blocked_listing_survives_a_whole_tree_budget(tmp_path
 
     The shipped query replayed the whole tree, so its aggregate
     ``_RecordBudget`` counted every retained ``journal/`` line in every cycle.
-    On node-22 that is 71,213 records against a 100,000 cap that history had
+    On the retired node-22 host that was 71,213 records against a 100,000 cap that history had
     already crossed, and the operator-facing FIND half returned
     ``file_journal_record_limit_exceeded`` instead of the wedge.
 
@@ -16530,7 +16530,7 @@ def test_released_identity_blocked_listing_never_replays_the_whole_tree(tmp_path
     The budget pin above proves the read fits; this proves it is the SHAPE the
     design chose and not an accident of fixture size.  D9 recorded that the
     obvious alternative -- one cycle-scoped replay per distinct cycle -- did not
-    finish in 40 minutes against the real node-22 journal, so the lane split is
+    finish in 40 minutes against the real journal of the retired node-22 host, so the lane split is
     load-bearing: enumerate the flat directory ONCE, confirm per candidate.
     """
 
@@ -16637,7 +16637,7 @@ def test_released_identity_blocked_confirm_does_not_relist_the_flat_directory_pe
 
     The scoped confirm reaches ``_flat_direct_pipeline_job_paths_for_cycle``,
     which lists the ENTIRE unpartitioned ``pipeline-jobs/`` directory (4,557
-    files on node-22) and only then filters by file name.  Called once per
+    files on the retired node-22 host) and only then filters by file name.  Called once per
     candidate, that is the same O(N x flat-directory) growth law design D9
     measured at ">40 minutes for 230 cycles" and rejected.  N is not bounded by
     anything: the admitted shape (reservation_lost + identity_mismatch_released

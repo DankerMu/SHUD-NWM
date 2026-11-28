@@ -1,4 +1,4 @@
-"""Pin: node-22's DB-free automatic forecast retry keeps the DB-free runtime contract (#3157 PR 2).
+"""Pin: the compute role's DB-free automatic forecast retry keeps the DB-free runtime contract (#3157 PR 2).
 
 The scenario "automatic forecast retry runs without database url" (requirement "DB-free
 scheduler retry manifests preserve runtime mode") used to be pinned only by two
@@ -68,7 +68,7 @@ _DB_FREE_SELECTOR_KEYS = (
 
 
 def _set_db_free_scheduler_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, str]:
-    """The node-22 DB-free scheduler environment; returns the manifest values it must produce."""
+    """The DB-free scheduler environment of the compute role; returns the manifest values it must produce."""
 
     scheduler_root = tmp_path / "object-store" / "scheduler"
     expected = {

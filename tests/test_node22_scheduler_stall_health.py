@@ -1,4 +1,4 @@
-"""Behaviour pins for the node-22 DB-free scheduler stall probe (issue #2570).
+"""Behaviour pins for the stall probe of the compute role's DB-free scheduler (issue #2570).
 
 Every test drives the probe through a fake ``systemctl`` shim that records each
 invocation, a pinned clock (``--now``), a real on-disk evidence tree under
@@ -22,7 +22,7 @@ pass shape, the in-flight time gate and the frontier suppression bypass.  Its
 freeze fixture is a RECONSTRUCTION, not a replay.  The real pass artifacts of
 the #2655 freeze (2026-09-25T16:45Z onwards) and the tracker of that moment
 were deleted by evidence retention before this change was written, so the
-fixture is rebuilt from the values measured on node-22 and recorded in the
+fixture is rebuilt from the values measured on the retired node-22 host and recorded in the
 issue body: 96 candidates per pass, 94 skipped as ``active_duplicate_pipeline``
 and 2 as ``terminal_hydro_success``, all at cycle 2026-09-25T00Z for sources
 ``gfs`` and ``IFS``, zero blocked, zero submitted, ``status=planned`` with a
@@ -37,7 +37,7 @@ measured instants are evenly spaced, which is an assumption.
 Issue #2912 adds the ``j``-series after it (OpenSpec change
 ``node22-config-hygiene``, task 2.1): the root-blocked run predicate, its
 threshold, the ``scheduler_root_blocked`` verdict slot and the receipt block.
-Its real-artifact case is likewise a RECONSTRUCTION: no node-22 artifact is
+Its real-artifact case is likewise a RECONSTRUCTION: no artifact of the compute role is
 checked into this repository, so the pass is rebuilt from the writer's key set
 (``services/orchestrator/scheduler_runtime.py`` root-preflight branch).
 
@@ -76,7 +76,7 @@ MUTATION_VERBS = re.compile(
     r"\b(start|stop|enable|disable|restart|reload|daemon-reload)\b", re.IGNORECASE
 )
 
-# The libpq selector set the node-22 units clear.  Written out literally rather
+# The libpq selector set the compute role's units clear.  Written out literally rather
 # than read from the precedent probe's unit file.
 PG_ENVIRONMENT_VARIABLES = (
     "DATABASE_URL",
@@ -188,7 +188,7 @@ def _systemd_timestamp(moment: datetime) -> str:
     """Render an instant the way ``systemctl show`` does.
 
     Built in the *local* zone so the string round-trips through the probe's
-    parser on any host, exactly as it does on node-22.
+    parser on any host, exactly as it does on the compute control host.
     """
 
     return moment.astimezone().strftime("%a %Y-%m-%d %H:%M:%S %Z")
@@ -222,7 +222,7 @@ def _service_properties(
     sub_state: str = "dead",
     result: str = "success",
 ) -> dict[str, str]:
-    """The idle geometry measured on node-22 between passes."""
+    """The idle geometry measured on the retired node-22 host between passes."""
 
     return {
         "UnitFileState": unit_file_state,
@@ -1987,7 +1987,7 @@ def test_f10c_a_catch_up_sized_evidence_root_is_graded_under_the_default_bound(
 ) -> None:
     """Issue #3120: the old 4096 default blinded the probe on a catch-up burst.
 
-    node-22 measured 6185 entries, every one inside the 90-day retention
+    6185 entries were measured on the retired node-22 host, every one inside the 90-day retention
     window.  With NO override the default must cover that volume; f10 keeps
     proving that an explicit bound below the entry count still fails closed.
     """
@@ -2411,7 +2411,7 @@ PARITY_NAMES = (
     "scheduler_2026092223_000000000000.json",
     # A governed pre-execution snapshot.
     "scheduler_2026092312_7e6955b406ba.pre_execution.json",
-    # Real non-pass entries of the node-22 evidence root.
+    # Real non-pass entries of the evidence root on the retired node-22 host.
     "no-progress-tracker.json",
     "no-progress-tracker.json.tmp",
     "repair_stale_gfs_2026071200.json",
@@ -2799,7 +2799,7 @@ OLD_GFS_SUBJECT = "job_cycle_gfs_2026091212_convert_cohort_6ae61a5780d2_forecast
 FRONTIER_IFS_SUBJECT = "job_cycle_ifs_2026092500_convert_cohort_34e13d82a8a5_forecast"
 FRONTIER_GFS_SUBJECT = "job_cycle_gfs_2026092500_convert_cohort_caaad82942af_forecast"
 
-# The shipped node-22 values, spelled as literals for the same reason s8 spells
+# The shipped values of the compute role, spelled as literals for the same reason s8 spells
 # them: if a default moves these tests must be re-derived, not silently moved.
 SHIPPED_CONFIG = {
     probe.ENV_NO_SUBMISSION_PASSES: "20",
@@ -3949,9 +3949,9 @@ ARTIFACT_NOW = datetime(2026, 10, 14, 3, 0, tzinfo=UTC)
 
 
 def _reconstructed_root_blocked_artifact(started_at: datetime, pass_id: str) -> dict[str, object]:
-    """A post-2026-10-13 node-22 pass, rebuilt from the writer's key set.
+    """A post-2026-10-13 pass of the compute role, rebuilt from the writer's key set.
 
-    Reconstructed, not replayed: no node-22 artifact is in this repository.
+    Reconstructed, not replayed: no artifact of the compute role is in this repository.
     The keys and values follow the root-preflight branch of
     ``services/orchestrator/scheduler_runtime.py`` (``status``, ``lock``,
     ``root_preflight``, ``counts`` from ``empty_counts()``, empty candidate
@@ -4105,7 +4105,7 @@ def test_j11_the_root_blocked_boundary_is_the_literal_the_scheduler_writes() -> 
 
 def _assert_writer_parity(writer: str) -> None:
     pin = rf'"execution_boundary":\s*"{re.escape(probe.ROOT_BLOCKED_EXECUTION_BOUNDARY)}"'
-    # One writer site: the pre-lock DB-free branch node-22 runs (#3256 deleted
+    # One writer site: the pre-lock DB-free branch the compute role runs (#3256 deleted
     # the post-lock non-DB-free branch).  A new or removed site must be
     # reviewed against the probe, not silently absorbed.
     assert len(re.findall(pin, writer)) == 1, "scheduler_runtime.py root-blocked writer sites changed"

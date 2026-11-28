@@ -1,10 +1,10 @@
-"""Shared node-22 entrypoint-invariant helpers (non-collectible support module).
+"""Shared helpers of the compute role's entrypoint invariant (non-collectible support module).
 
 #1103 partitioned the 1003-line ``tests/test_node22_entrypoint_invariant.py``
 into ``tests/test_node22_entrypoint_invariant.py`` (governed surfaces) and
 ``tests/test_node22_entrypoint_invariant_python_scan.py`` (the substituted-python
 classifier). This is that monolith's module prefix (line 9-16: the repo root,
-the node-22/node-27 root constants and the surface reader), moved here verbatim
+the root constants of the compute hosts and node-27, and the surface reader), moved here verbatim
 so both partitions import one owner instead of copying it.
 
 The filename deliberately does not start with ``test_``: pytest must not

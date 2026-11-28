@@ -2166,8 +2166,8 @@ def test_publish_qdown_cycle_public_entry_happy_path(tmp_path: Any) -> None:
 
 def test_publish_qdown_cycle_public_entry_translates_engine_failure(tmp_path: Any) -> None:
     # A malformed/unopenable database_url must be translated into QDOWN_PUBLISH_FAILED
-    # by the public entry's exception boundary (real postgres happy paths are
-    # additionally covered on node-22).
+    # by the public entry's exception boundary (real postgres happy paths were
+    # additionally covered on the retired node-22 host).
     bad_dir = tmp_path / "missing-dir"
     publisher = _publisher(tmp_path, database_url=f"sqlite:///{bad_dir / 'no.db'}")
 
@@ -3834,7 +3834,7 @@ def test_canonical_copyback_trees_take_the_source_roots_group(tmp_path: Any) -> 
     """#2100 D3: the mirror inherits `canonical/<S>/`'s group, it never imposes one.
 
     Production needs `<cycle>/` and `prcp_rate_or_amount/` to end up in gid 1107
-    (`nwmuser`, shared by node-22's writer and node-27's retention account)
+    (`nwmuser`, shared by the compute role's writer and node-27's retention account)
     without the publisher naming any gid: the lane sets `0o2775` and the *group*
     comes from the swept `canonical/<S>/` above it.
 

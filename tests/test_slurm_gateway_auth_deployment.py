@@ -97,7 +97,7 @@ def test_uvicorn_run_pins_http_h11_and_preserves_host_port(monkeypatch) -> None:
     """The module entrypoint must deterministically pin the pure-Python h11
     protocol implementation.
 
-    node-22's maintained active Python 3.12.7 environment has a live-proven
+    The Python 3.12.7 environment that was active on the retired node-22 host had a live-proven
     broken optional native httptools (``AttributeError: module 'httptools.parser'
     has no attribute '__all__'``), and uvicorn's ``http="auto"`` default selects
     it, so a ``uvicorn.run(..., http="h11")`` keyword is the only deterministic

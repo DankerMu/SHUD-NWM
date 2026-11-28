@@ -241,7 +241,7 @@ live or is read by a spec).
 | two OpenAPI description chains (the retired retry lane; the "compute_control runbook on node 22" sentence), each patching code → `openapi/nhms.v1.yaml` → generated types | name the compute role | display API restart; `check:api-types` |
 | messages and help of scripts and services (one asserted by two tests) | §1 | next sync of the production checkout |
 | `Description=` of 16 manifest units: 14 say "NHMS node-22 …", and the scheduler and gateway units under `infra/systemd/node22/` end with "(node 22 user)"; unit comments (one more manifest unit, `nhms-w3-journal-backup.service`, changes by a comment only: 17 files) | "NHMS compute …"; "(compute role user)" | manifest shas; redeploy on the compute control host at a pass boundary; `daemon-reload`, no restart (a description is metadata); drift probe before and after; operator receipt in the PR (the pattern of #3401) |
-| the example unit `infra/systemd/nhms-slurm-gateway.service` (two comments, its `Description=`) | §1 | none: not installed |
+| the example unit `infra/systemd/nhms-slurm-gateway.service` (its comments and its `Description=`: eight lines, first counted as two comments) | §1 | none: not installed |
 | alert mail subject `[NHMS node-22] unit failed: …` and the `HOST` fallback `node-22` | `[NHMS compute] unit failed: …`; fallback `compute` | next sync of the production checkout (the script runs from it; it is not an installed file); a mail filter on the old subject stops matching (the owner chose to change it) |
 
 - The alert test's sender string is the test's own input and stays.
@@ -356,3 +356,39 @@ the exclusions), so no two slices generate a block for the same requirement from
   narration by form (the retired-host phrase, the gate's vocabulary files, a date), a guard is cheap;
   if not, it would be a list that only grows. Until then the requirement's scenario "live text does
   not use the codename as a place" is evidenced by the counter and by review, not by a test.
+
+## Close-out (slice 11, 2026-11-28)
+
+What the last slice decided, and what the sweep leaves.
+
+- **The requirement gains one class: scenario titles.** §3 already ruled that a scenario title which
+  carries the codename stays until its requirement is removed and added again, and is listed in the
+  residue; the delta's list of classes did not say so. Ten scenario titles are in that position
+  (five use the codename for the role, four are about the retired host's database, one uses the
+  shorthand "22"). The spec tooling refuses a MODIFIED block that retitles a scenario, and refuses a
+  requirement that is removed and added under the same title in one change (both rehearsed), so a
+  retitle costs a renamed requirement. The delta now lists the class and has the scenario "A
+  scenario title is a key". The text under every such title is free of the codename as a name for
+  the role. The class of the gate's vocabulary is also made exact: the gate's finding texts list
+  the names it matches ("the compute role (node-22 / w3 / w2)"), which is a mention of the
+  vocabulary, not a place.
+- **Two specs the counter could not see.** `qhh-latest-product-identity` and
+  `published-artifact-log-reader` used a bare "22" for the compute role in six sentences (found in
+  the review of 10.1; the counter's shorthand pattern matches "22 节点", "22-node" and
+  "22 compute-control" only). They are rewritten in this change's own delta, generated like the
+  deltas of group 10. "27" in the same sentences is left: the sweep is about the compute side.
+- **Tests (11.1).** 188 comment and docstring lines in 77 files are rewritten and 3 kept; 8 message
+  strings (assertion messages and reason texts that no assertion compares) follow, and two stale
+  corpus comments are corrected (82 files in all). No code token
+  changes: the token streams of every changed file, comments aside, are equal before and after
+  except for docstrings and those 8 strings. Past incidents and measurements are statements about
+  the retired host; standing behaviour names the role or today's hosts, and each such host fact was
+  read on `w3` (one was false of today's host: systemd there prints `UTC`, not `CST`; the docstring
+  says so now).
+- **Residue (11.2).** `residue.md` files every remaining line where the codename or its shorthand
+  stands alone under a class, generated from the tree after the archive. Lines the classes are
+  assigned to by reading, not by form, are listed in it with the reason.
+- **The guard question** ("Not yet specified") stays the owner's. What the residue shows: the
+  retired-host phrase, the gate's own files, applied migrations, the two pages declared not current
+  and the spec titles can be told by form; dated observations whose date is on a neighbouring line,
+  a test's own inputs, compared values and the defining sentences cannot, and would need a list.

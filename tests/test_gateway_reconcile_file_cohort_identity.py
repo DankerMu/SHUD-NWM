@@ -164,7 +164,7 @@ def test_file_cohort_terminal_projects_when_hydro_run_rows_lack_planning_identit
     manifest and run context carry none of them). Absent means "not stored",
     not "different job": a fully proven sacct terminal must project
     ``matched_bound`` instead of wedging on ``identity_mismatch_blocked``
-    forever (IFS 2026071100 incident, node-22, 2026-08-03)."""
+    forever (IFS 2026071100 incident, the retired node-22 host, 2026-08-03)."""
     from services.orchestrator.reconcile import SacctRecord, reconcile_inflight_jobs
 
     repository = _file_cohort_repository(tmp_path, with_runtime_rows=False)
@@ -250,7 +250,7 @@ def test_file_cohort_present_but_different_runtime_identity_still_blocks(
 # submission that *created* its row, and ``_write_hydro_run`` freezes that row
 # unless it is ``failed``/``cancelled``. Whenever a cohort's member set changes
 # the indices are renumbered, so surviving rows carry an index from the old
-# layout. Measured on node-22 (``gfs_2026080712``, issue #1749 triage): the
+# layout. Measured on the retired node-22 host (``gfs_2026080712``, issue #1749 triage): the
 # same ``run_id`` was task 10 in a 17-member cohort, 8 in a 15-member one, and
 # 12 in the 22-member one; 20 of 22 members disagreed with the new layout.
 # ---------------------------------------------------------------------------

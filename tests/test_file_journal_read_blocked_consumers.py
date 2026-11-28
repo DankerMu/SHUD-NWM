@@ -8,7 +8,7 @@ runtime-root provenance readers) are two consumer ends of that ONE family, so
 they live in one module against ONE discriminator: a later producer-side change
 must not be able to satisfy one end and silently break the other.  #3157 retired
 the API retry submit lane, so the selector is driven here through its surviving
-public entry, the node-22 manual-repair marker lane ``record_manual_repair``.
+public entry, the manual-repair marker lane of the compute role, ``record_manual_repair``.
 
 Governing invariant (design D1): a refused journal read is never reported as an
 answer about the work.  Each consumer owes the row exactly one of two
@@ -278,7 +278,7 @@ def test_blocked_by_run_read_refuses_with_retry_evidence_invalid(
     _root, repository, service = _seeded_journal(tmp_path)
     _refuse_scoped_job_records(monkeypatch, repository)
 
-    # #3157: the selector's surviving public entry is the node-22 marker lane.
+    # #3157: the selector's surviving public entry is the marker lane of the compute role.
     with pytest.raises(journal.RetryEvidenceInvalidError) as repair_error:
         service.record_manual_repair(_RUN_ID, trusted_internal=True)
     assert repair_error.value.code == "RETRY_EVIDENCE_INVALID"

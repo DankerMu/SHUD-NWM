@@ -1,4 +1,4 @@
-"""#3121: node-22 state-index prune-retention auto-enforce at the scheduler pass boundary.
+"""#3121: the compute role's state-index prune-retention auto-enforce at the scheduler pass boundary.
 
 Seams: the module's ``main`` (exit code, stdout receipt, receipt files, stderr
 log) driven through three fakes only at system boundaries:

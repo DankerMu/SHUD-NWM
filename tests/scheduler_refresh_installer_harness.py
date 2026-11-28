@@ -14,7 +14,7 @@ copy of it) under a bash >= 4 against:
   0 hides a failing command substitution, which is exactly the shape the
   exactly-one-restore scenarios exist to exercise;
 * models ``static``: ``enable`` / ``disable`` leave a ``static`` unit static, as
-  a real user manager does (node-22's refresh service baseline is ``static``);
+  a real user manager does (the refresh service baseline on the compute control host is ``static``);
 * a fake receipt validator standing in for the ``--validate-current-receipt``
   process (the real validator is covered by the deployment-contract lifecycle
   case); ``validate_rc`` sets its exit status.
@@ -57,7 +57,7 @@ STATUS = {
     "--enable": '{"status":"enabled_active","scheduler_unchanged":true}\n',
     "--rollback": '{"status":"rolled_back","scheduler_unchanged":true}\n',
 }
-# node-22's live install state, byte-exact (design Context, 2026-09-25).
+# The live install state on the retired node-22 host, byte-exact (design Context, 2026-09-25).
 NODE22_REFRESH_BEFORE = b"disabled\tinactive\nstatic\tinactive\n"
 NODE22_SCHEDULER_BEFORE = b"enabled\tinactivestatic\tinactive"
 # The restore signature: `disable <refresh timer>` WITHOUT `--now` is issued only
@@ -319,7 +319,7 @@ def write_env(rig: Rig, lines: Sequence[str], *, mode: int = 0o600) -> None:
 
 
 def installed_and_armed(rig: Rig) -> None:
-    """Install, then enable: the steady state node-22 is in."""
+    """Install, then enable: the steady state the compute control host is in."""
     installed = rig.run("--install")
     assert installed.stdout == STATUS["--install"], installed.stderr
     enabled = rig.run("--enable")

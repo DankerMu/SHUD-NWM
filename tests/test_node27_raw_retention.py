@@ -278,7 +278,7 @@ def test_summary_discloses_the_watermark_anchor_decision(tmp_path: Path) -> None
         "backfill cycles older than watermark - retention_days are unprotected"
     )
     assert anchor["reference_time"] == "2026-06-27T06:00:00Z"
-    # node-27 cannot reach the node-22 pass receipts, so no frontier bound exists.
+    # node-27 cannot reach the pass receipts of the compute role, so no frontier bound exists.
     assert anchor["frontier_active_lower_bound"] is None
 
 

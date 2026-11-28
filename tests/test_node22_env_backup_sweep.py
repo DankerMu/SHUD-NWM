@@ -1,4 +1,4 @@
-"""#2918: the node-22 env backup sweep (`scripts/ops/node22_env_backup_sweep.sh`).
+"""#2918: the env backup sweep of the compute hosts' production checkout (`scripts/ops/node22_env_backup_sweep.sh`).
 
 Every case builds a fake home under ``tmp_path`` (``NWM/infra/env`` as the env
 dir, ``.config/systemd/user`` as the unit dir, a separate backup root), runs

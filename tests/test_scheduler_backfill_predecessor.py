@@ -1474,7 +1474,7 @@ def test_cutover_boundary_predecessor_admitted_despite_operator_action_flag(
 # clone row makes ``exists_any_generation`` True at EVERY cycle, so a pre-``t*``
 # submission blocks as ``block_predecessor_pending`` and this path answers by
 # synthesizing a candidate at an even earlier cycle — the backward-recursion
-# dead chain observed on node-22 (four ``M1'`` blocks at ``2026080700``, a
+# dead chain observed on the retired node-22 host (four ``M1'`` blocks at ``2026080700``, a
 # cycle outside the 336h window and reachable only by prepending).
 # ---------------------------------------------------------------------------
 

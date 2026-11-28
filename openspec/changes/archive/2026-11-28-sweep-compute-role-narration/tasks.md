@@ -239,10 +239,12 @@ Minimal mergeable slice: 10.1 - one or two sentences per spec, and no spec in it
 
 ## 11. Tests
 
-- [ ] 11.1 Comments and docstrings (about 200 lines); literals left over from groups 2 to 10.
-- [ ] 11.2 Final counter in the PR: every remaining `bare` line by the classes of `design.md` §3; the
-  residue list is the input the owner needs for the guard question.
-- [ ] 11.3 Archive this change in the PR's last push. Precondition: 8.3 and 9.2 are ticked, and the PR
+- [x] 11.1 Comments and docstrings (about 200 lines); literals left over from groups 2 to 10; the
+  six sentences of two specs that use a bare "22" for the compute role
+  (`qhh-latest-product-identity`, `published-artifact-log-reader`; this change's own delta).
+- [x] 11.2 Final counter in the PR: every remaining `bare` line by the classes of `design.md` §3; the
+  residue list (`residue.md`) is the input the owner needs for the guard question.
+- [x] 11.3 Archive this change in the PR's last push. Precondition: 8.3 and 9.2 are ticked, and the PR
   body links their receipts.
 
 Suggested fixture level: none - comments and docstrings in tests; no assertion changes except leftover literals that follow already-merged text.

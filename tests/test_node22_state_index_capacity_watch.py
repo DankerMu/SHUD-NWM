@@ -1,4 +1,4 @@
-"""#2653: node-22 state-index capacity watch (``prune-retention`` dry-run only).
+"""#2653: the compute role's state-index capacity watch (``prune-retention`` dry-run only).
 
 Seams: the wrapper's ``main`` (its exit code, stdout verdict and receipt files)
 and, for the end-to-end cases, the real ``repair_state_index`` over real

@@ -679,7 +679,7 @@ def test_clone_scope_is_single_source_only(
 ) -> None:
     """Per-source scope: cloning for source_A must not touch source_B rows.
 
-    The SUB-2 function takes ONE source_id and its caller (the node-22 clone
+    The SUB-2 function takes ONE source_id and its caller (the compute role's clone
     CLI) iterates per basin/source unit. Seed two qualified `(M0, source, t*)` snapshots differing only
     on source_id; invoke the clone with source_A; assert only the source_A
     (M1, source_A, t*) row appears and source_B remains a single (M0) row

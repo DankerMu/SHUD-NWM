@@ -1,4 +1,4 @@
-"""Node-22 refresh-timer probe: runbook liveness rows and the environment surface.
+"""The compute role's refresh-timer probe: runbook liveness rows and the environment surface.
 
 Partition (#2532 partition of the 3456-line / 202-case
 tests/test_node22_refresh_timer_health.py).
@@ -519,7 +519,7 @@ def test_a_disabled_timer_with_a_stale_manifest_reports_timer_not_enabled(
 # ---------------------------------------------------------------------------
 
 # `systemctl show --timestamp=utc` is deliberately NOT adopted: measured on
-# node-22 (systemd 255, Asia/Shanghai) it converts `InactiveEnterTimestamp` but
+# the retired node-22 host (systemd 255, Asia/Shanghai) it converts `InactiveEnterTimestamp` but
 # leaves `NextElapseUSecRealtime` in local time, so it produces a MIXED-zone
 # surface rather than a uniform one.  The zone-token parser below handles both.
 
@@ -551,7 +551,7 @@ def test_r8c_a_utc_token_is_read_as_utc_on_any_host(host_zone: str, token: str) 
 
 
 def test_r8c_a_non_local_zone_abbreviation_is_read_as_the_emitting_hosts_zone() -> None:
-    """`CST` is what systemd prints on node-22 (Asia/Shanghai).
+    """`CST` is what systemd printed on the retired node-22 host (Asia/Shanghai); `w3` prints `UTC`.
 
     `%Z` in `strptime` only accepts the RUNNING machine's abbreviations, so the
     probe reads any non-UTC token as the local zone instead -- which is what

@@ -1,4 +1,4 @@
-"""#2910: the node-22 live user units are tracked byte-exactly with a manifest.
+"""#2910: the live user units of the compute control host are tracked byte-exactly with a manifest.
 
 `infra/systemd/node22/` holds byte-exact copies of seven deployed files: six
 recorded in the read-only receipt
@@ -367,7 +367,7 @@ def test_every_node22_file_is_listed_in_the_manifest() -> None:
     assert on_disk <= listed, sorted(on_disk - listed)
 
 
-# --- (c) node22/ copies equal the receipt --------------------------------------
+# --- (c) `node22/` copies equal the receipt ------------------------------------
 
 
 def test_the_receipts_are_listed_in_the_order_of_their_dates() -> None:

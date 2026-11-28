@@ -2,7 +2,7 @@
 
 Production shape (#2666 / #2667): the forecast array submit timed out at the
 gateway while Slurm accepted it, so the master stays ``reserved`` /
-``submit_result_ambiguous``.  On node-22 (comment-less accounting) restart
+``submit_result_ambiguous``.  On the compute role's cluster (comment-less accounting) restart
 reconcile can only use the name-window fallback, and two shapes never resolve:
 
 * (a) ``ambiguous_fallback_match`` -- two in-window masters, no provable key;
@@ -90,7 +90,7 @@ def _held_production_shape(
     candidates = _candidates(raw_models)
     repository = FileOrchestrationJournalRepository(tmp_path / "journal")
     orchestrator = _orchestrator(tmp_path / "first-pass", repository, _Runtime("forecast"))
-    # The fallback needs the owner the node-22 scheduler records on every master.
+    # The fallback needs the owner the compute role's scheduler records on every master.
     orchestrator.config = dataclasses.replace(
         orchestrator.config, reconcile_slurm_user="scheduler", reconcile_slurm_account="account"
     )

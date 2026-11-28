@@ -1,4 +1,4 @@
-"""Node-22 refresh-timer probe: the installer and the probe's unit files.
+"""The compute role's refresh-timer probe: the installer and the probe's unit files.
 
 Partition (#2532 partition of the 3456-line / 202-case
 tests/test_node22_refresh_timer_health.py).
@@ -109,8 +109,8 @@ def test_probe_units_declare_the_documented_shape() -> None:
         line.strip().startswith("PrivateTmp") for line in service.splitlines()
     )
     assert "scripts/node22_refresh_timer_health.py" in service
-    # Same DB selector clearing the refresh service uses -- node-22 is
-    # permanently DB-free and the probe must not inherit a libpq selector.
+    # Same DB selector clearing the refresh service uses -- the compute role is permanently DB-free
+    # and the probe must not inherit a libpq selector.
     probe_unset = next(
         line for line in service.splitlines() if line.startswith("UnsetEnvironment=")
     )

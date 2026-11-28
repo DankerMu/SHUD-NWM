@@ -2,7 +2,9 @@
 
 ## Purpose
 TBD - created by archiving change m22-two-node-docker-readonly-display. Update Purpose after archive.
+
 ## Requirements
+
 ### Requirement: Latest product strict identity filters
 
 The QHH latest-product API SHALL support strict identity filters for cross-plane E2E without breaking source-only browsing.
@@ -25,7 +27,7 @@ The QHH latest-product API SHALL support strict identity filters for cross-plane
 
 ### Requirement: Latest product response identity completeness
 
-The latest-product response SHALL carry enough identity fields to bind 22 compute evidence to 27 display evidence.
+The latest-product response SHALL carry enough identity fields to bind the compute role's evidence to 27 display evidence.
 
 #### Scenario: Ready product identity fields
 - **WHEN** latest-product returns ready
@@ -45,10 +47,10 @@ The latest-product response SHALL carry enough identity fields to bind 22 comput
 
 ### Requirement: Cross-plane E2E latest proof
 
-Cross-plane E2E SHALL prove that 27 consumed the same run identity produced by 22.
+Cross-plane E2E SHALL prove that 27 consumed the same run identity produced by the compute role.
 
 #### Scenario: Matching 22 and 27 evidence
-- **WHEN** 22 evidence records `run_id/source/cycle_time/model_id`
+- **WHEN** the compute role's evidence records `run_id/source/cycle_time/model_id`
 - **THEN** 27 latest-product API evidence can use those exact filters
 - **AND** the returned product identity contains all four values needed by later browser/E2E validation.
 

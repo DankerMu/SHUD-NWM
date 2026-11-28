@@ -1,4 +1,4 @@
-"""#2911: the read-only, manifest-driven node-22 unit drift probe.
+"""#2911: the read-only, manifest-driven drift probe for the units of the compute control host.
 
 Every case builds a fake repository under ``tmp_path`` with the real
 ``MANIFEST.json`` and the twenty-four tracked files it names copied to the same

@@ -1,6 +1,6 @@
 """#2655: comment-less fallback binds by the exact idempotency key in SubmitLine.
 
-node-22 is explicitly comment-less (``AccountingStoreFlags=(null)``), so the
+The compute role's Slurm cluster is explicitly comment-less (``AccountingStoreFlags=(null)``), so the
 #1565 name-window fallback can only count ``nhms_forecast`` masters. When the
 gfs and IFS forecast cohorts are submitted seconds apart each reserved-unbound
 master sees both arrays and stays ``ambiguous_fallback_match`` forever, even
@@ -9,7 +9,7 @@ array-task row. These tests drive the real restart-reconcile seam (fake sacct
 stdout through ``_bounded_sacct_stdout``) against a real
 ``FileOrchestrationJournalRepository``.
 
-Fixture rows mirror the production shape measured on node-22 (2026-09-27):
+Fixture rows mirror the production shape measured on the retired node-22 host (2026-09-27):
 every array-task allocation row (``56823_0``) carries
 ``/usr/bin/sbatch --array=0-46%15 --comment=nhms_idem:<key> /tmp/nhms_<x>.sbatch``,
 and ``.batch`` / ``.extern`` step rows carry an empty SubmitLine and no user.
@@ -404,7 +404,7 @@ def test_pipeline_jobs_residue_quarantines_a_classified_bind_and_keeps_the_basis
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The node-22 rehearsal shape: a non-``.json`` operator residue under
+    """The rehearsal shape on the retired node-22 host: a non-``.json`` operator residue under
     ``pipeline-jobs/`` makes the commit-time claimant scan raise AFTER the
     window classified ``submitline_exact``. The row is ``journal_quarantined``
     (fail-closed, held tuple unchanged) and pass evidence still names the

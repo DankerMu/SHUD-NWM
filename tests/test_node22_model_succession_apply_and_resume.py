@@ -1,4 +1,4 @@
-"""Model succession on node-22: the full apply, the step order, resume and hard stops (#2739).
+"""Model succession on the compute control host: the full apply, the step order, resume and hard stops (#2739).
 
 The timer, the begin wait, the refresh and the abort are in
 ``tests/test_node22_model_succession_timer_and_refresh.py``; the copyback, the

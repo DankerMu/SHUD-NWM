@@ -261,7 +261,7 @@ def test_a_formerly_legacy_routed_forcing_version_is_treated_like_any_other(rege
     paths —
 
     * same checksum: the rows are written to the narrow table (the cure);
-    * a node-22 REGENERATION with a different checksum: ``_upsert_forcing_version``'s
+    * a REGENERATION by the compute role with a different checksum: ``_upsert_forcing_version``'s
       ``ON CONFLICT ... WHERE (checksum IS NULL OR checksum = EXCLUDED.checksum)``
       returns no row and the apply fails with the ordinary
       ``HANDOFF_APPLY_FORCING_VERSION_CONFLICT``, before any DELETE, exactly as
@@ -1184,7 +1184,7 @@ def _fake_execute_values(
         return returned if kwargs.get("fetch") else None
     if "insert into met.forcing_station_timeseries" in normalized:
         # #1991 (task 7.3): the NARROW column list. The handoff PAYLOAD keeps its
-        # ten-column shape (`FORCING_STATION_TIMESERIES_COLUMNS`, the node-22 ->
+        # ten-column shape (`FORCING_STATION_TIMESERIES_COLUMNS`, the compute role ->
         # node-27 wire protocol); only the INSERT narrows, and `basin_version_id`
         # / `source_id` are derived by joining the two authority tables rather
         # than stored per row.

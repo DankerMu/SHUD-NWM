@@ -198,7 +198,7 @@ def test_legal_tree_censuses_to_zero_and_reports_every_surface(
     """Two legal rows across two cycles, plus one hand-written anchor.
 
     An absent directory is REPORTED absent (``present: false``), never omitted:
-    node-22 has no ``active-reconcile/`` today and the receipt must say so.
+    the retired node-22 host had no ``active-reconcile/`` and the receipt must say so.
     """
 
     root = tmp_path / "journal"
@@ -349,7 +349,7 @@ def test_anchor_only_divergent_id_counts_once_with_no_row_surfaces(tmp_path: Pat
 
 
 def test_divergent_row_in_the_legacy_active_reconcile_directory_is_counted(tmp_path: Path) -> None:
-    """node-22 has no ``active-reconcile/`` today; the canonical lookup still reads it."""
+    """The retired node-22 host had no ``active-reconcile/``; the canonical lookup still reads it."""
 
     root = tmp_path / "journal"
     _mint_legal_journal(root)
@@ -597,7 +597,7 @@ def test_unwritable_output_still_publishes_the_receipt_on_stdout(
 ) -> None:
     """An unwritable ``--output`` costs the file, never the census.
 
-    On node-22 the census takes minutes over the live tree; an unguarded
+    On the retired node-22 host the census took minutes over the live tree; an unguarded
     ``write_text`` would leak an ``OSError`` traceback AND discard the run,
     leaving the operator with nothing.  The receipt is echoed first, so stdout
     still carries the complete JSON and the failure is one typed line.
@@ -635,7 +635,7 @@ def test_unwritable_output_after_a_divergent_census_exits_1_not_2(
     """Process exit is 1, and the divergence verdict lives inside the receipt.
 
     The receipt is emitted before ``--output`` is written (deliberately: on
-    node-22 the run costs minutes), so a typed failure raised AFTER the emit
+    the retired node-22 host the run cost minutes), so a typed failure raised AFTER the emit
     replaces the ``2`` the census computed with the typed-failure ``1``.  Both
     facts are true at once and an operator scripting on ``$?`` alone would read
     "no divergent rows" from a run that found some; the receipt's own
@@ -719,7 +719,7 @@ def test_relative_output_under_a_removed_working_directory_is_its_own_typed_code
     """#2454: ``os.path.realpath`` of a relative ``--output`` needs the cwd.
 
     With the process working directory removed, ``abspath`` raises
-    ``FileNotFoundError`` -- the node-22 shape of a census run from a scratch
+    ``FileNotFoundError`` -- the shape on the compute hosts of a census run from a scratch
     directory a cleanup job deleted.  No entrypoint arm caught it, so a command
     that documents "1 on a typed failure" printed a traceback.  It is a
     BEFORE-census refusal like ``CENSUS_OUTPUT_UNEXPANDABLE``: empty stdout,
@@ -799,7 +799,7 @@ def test_unresolvable_output_code_is_listed_in_help_and_distinct_from_unwritable
 
 
 # ---------------------------------------------------------------------------
-# 6. Record budget: the live node-22 tree needs the override
+# 6. Record budget: the live tree of the retired node-22 host needed the override
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize("entrypoint", _ENTRYPOINTS)
 def test_record_budget_trip_fails_loud_with_the_documented_token(
@@ -807,7 +807,7 @@ def test_record_budget_trip_fails_loud_with_the_documented_token(
     capsys: pytest.CaptureFixture[str],
     entrypoint: str,
 ) -> None:
-    """The exact failure node-22 hit on 2026-09-02 with the default budget.
+    """The exact failure the retired node-22 host hit on 2026-09-02 with the default budget.
 
     The whole-tree replay charges ONE budget: one unit per pipeline-job row
     materialised from each latest view (a view can carry many rows) plus one per

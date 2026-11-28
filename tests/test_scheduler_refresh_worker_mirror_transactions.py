@@ -253,7 +253,7 @@ def _direct_grid_mirror_fixture(
     *,
     models: list[dict[str, object]],
 ) -> tuple[refresh.RefreshConfig, dict[str, Path]]:
-    """#1926: the live node-22 shape — direct-grid authority plus a worker
+    """#1926: the compute role's live shape — direct-grid authority plus a worker
     registry mirror that is a byte-copy of the canonical registry.
 
     Real bytes land on both destinations and the REAL preimage capture is
