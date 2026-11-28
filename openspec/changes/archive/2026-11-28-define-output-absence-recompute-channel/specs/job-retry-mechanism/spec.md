@@ -74,8 +74,8 @@ The scenario "Multi-member cohort permanent state_save_qc failure blocks members
 
 #### Scenario: A state without a failure signal is not recomputed
 
-- **WHEN** a candidate's pipeline and hydro status are `cancelled`, its state names failed stage `state_save_qc`
-  and code `NODE_FAILURE`, and no durable SHUD forecast output exists
+- **WHEN** no earlier rung decides the candidate, its pipeline and hydro status are `cancelled`, its state names
+  failed stage `state_save_qc` and code `NODE_FAILURE`, and no durable SHUD forecast output exists
 - **THEN** the decision is not `recompute_forecast_after_missing_output` and no evidence with
   `decision: retry_missing_forecast_output` is produced; the cancelled-candidate rung decides (`blocked`, reason
   `manual_retry_required_after_cancelled`)
