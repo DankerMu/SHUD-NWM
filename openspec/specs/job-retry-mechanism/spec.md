@@ -3022,10 +3022,11 @@ The channel's decision is a forecast restart like any other and SHALL pass the u
 upstream artifacts SHALL demote failure-state retries to a stable repair-eligible blocker". When the guard
 refuses, the candidate's decision is the guard's blocker and not the recompute.
 
-A failure outside the geometry is not the channel's. When the failed stage is not one of the four (a `forecast`
-failure, for example), when durable SHUD forecast output exists, or when the reason code is outside the approved
-code set — including a state that carries no error code anywhere, for which the reader supplies a stage-derived
-placeholder — the channel SHALL emit nothing and the remaining channels and the permanent-failure guard decide.
+A state outside the geometry is not the channel's. When the state carries no failure signal (a cancelled
+pipeline, for example), when the failed stage is not one of the four (a `forecast` failure, for example), when
+durable SHUD forecast output exists, or when the reason code is outside the approved code set — including a state
+that carries no error code anywhere, for which the reader supplies a stage-derived placeholder — the channel
+SHALL emit nothing and the remaining rungs of the ladder decide.
 The scenario "Multi-member cohort permanent state_save_qc failure blocks members" of
 `production-scheduler-orchestration` is such a case: the members' forecast output is durable there.
 
@@ -3052,18 +3053,27 @@ The scenario "Multi-member cohort permanent state_save_qc failure blocks members
 
 #### Scenario: A forecast-stage failure is not the recompute geometry
 
-- **WHEN** a candidate's failed stage is `forecast`, no durable SHUD forecast output exists, the recorded code is
-  `OUT_OF_MEMORY`, and the candidate's forcing witness is found
-- **THEN** the channel emits nothing and the decision is the permanent-failure guard's (`blocked`, reason
-  `permanent_failure_guard`, manual retry required)
+- **WHEN** no earlier rung decides the candidate, its failed stage is `forecast`, no durable SHUD forecast output
+  exists, the recorded code is `OUT_OF_MEMORY`, and the candidate's forcing witness is found
+- **THEN** the channel emits nothing and, absent another channel's claim, the decision is the permanent-failure
+  guard's (`blocked`, reason `permanent_failure_guard`, manual retry required)
 
 #### Scenario: A code outside the approved code set is not recomputed
 
-- **WHEN** a candidate's pipeline or hydro status is `failed`, its failed stage is `state_save_qc`, no durable
-  SHUD forecast output exists, its forcing witness is found, and its failure code is outside the approved code
-  set — a recorded `OUTPUT_INCOMPLETE`, or no error code anywhere in the state
+- **WHEN** no earlier rung decides the candidate, its pipeline or hydro status is `failed`, its failed stage is
+  `state_save_qc`, no durable SHUD forecast output exists, its forcing witness is found, and its failure code is
+  outside the approved code set — a recorded `OUTPUT_INCOMPLETE`, or no error code anywhere in the state
 - **THEN** the decision is not `recompute_forecast_after_missing_output`, no evidence with
-  `decision: retry_missing_forecast_output` is produced, and the decision is the permanent-failure guard's
+  `decision: retry_missing_forecast_output` is produced, and, absent another channel's claim, the decision is the
+  permanent-failure guard's
+
+#### Scenario: A state without a failure signal is not recomputed
+
+- **WHEN** a candidate's pipeline and hydro status are `cancelled`, its state names failed stage `state_save_qc`
+  and code `NODE_FAILURE`, and no durable SHUD forecast output exists
+- **THEN** the decision is not `recompute_forecast_after_missing_output` and no evidence with
+  `decision: retry_missing_forecast_output` is produced; the cancelled-candidate rung decides (`blocked`, reason
+  `manual_retry_required_after_cancelled`)
 
 #### Scenario: A missing forcing package blocks the recompute
 

@@ -29836,6 +29836,24 @@ def test_code_outside_the_approved_set_is_not_recomputed_without_forecast_output
     assert decision.evidence["decision"] != "retry_missing_forecast_output"
 
 
+@pytest.mark.usefixtures("recorded_forcing_package_present")
+def test_cancelled_state_without_failure_signal_is_not_recomputed_without_forecast_output() -> None:
+    candidate = _scheduler_candidate_fixture()
+    state = {
+        **_out_of_memory_failure_state(failed_stage="state_save_qc", durable_shud_output_exists=False),
+        "hydro_status": "cancelled",
+        "pipeline_status": "cancelled",
+        "error_code": "NODE_FAILURE",
+    }
+    assert scheduler_state_failure_module._state_has_failure_signal(state) is False
+
+    decision = scheduler_module._candidate_state_decision(candidate, state)
+
+    assert decision is not None
+    assert (decision.action, decision.reason) == ("blocked", "manual_retry_required_after_cancelled")
+    assert decision.evidence.get("decision") != "retry_missing_forecast_output"
+
+
 def test_output_absence_recompute_is_blocked_when_the_recorded_forcing_package_is_absent(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,

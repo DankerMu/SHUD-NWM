@@ -18,19 +18,21 @@
 - [x] 1.2 A code outside the approved code set is not recomputed, failed stage `state_save_qc`, forcing witness
       present: a recorded `OUTPUT_INCOMPLETE`, and a state that carries no error code anywhere. Asserts: the
       decision is the permanent-failure guard's, and the evidence decision is not `retry_missing_forecast_output`.
+- [x] 1.2b A state without a failure signal — pipeline and hydro status `cancelled`, failed stage `state_save_qc`,
+      code `NODE_FAILURE`, no durable output — is not recomputed (added after the PR review).
 - [x] 1.3 The recompute geometry with an identity-bound recorded forcing reference whose package is absent:
       `blocked`, reason `missing_forcing_package_uri`,
       `artifact_guard.planned_retry_decision == "retry_missing_forecast_output"`; and through a live `run_once`:
       nothing submitted, the orchestrator not called.
 - [x] 1.4 Each new test is shown red under a mutation of the line it pins, then the mutation is reverted: the
       stage set reduced to `state_save_qc`; three codes removed from the seven; the code gate removed; the guard
-      ignored on the recompute branch; the alias map skipped. `PREEMPTED` stays green when it is removed from the
+      ignored on the recompute branch; the alias map skipped; the failure-signal check removed. `PREEMPTED` stays green when it is removed from the
       seven, because the transient retry-reason set admits it too; `NODE_FAILURE` and `SLURM_TIMEOUT` are in both
       sets likewise.
 
 ## 2. Specification
 
-- [x] 2.1 Delta: one ADDED requirement with five scenarios.
+- [x] 2.1 Delta: one ADDED requirement with six scenarios.
 - [x] 2.2 The Evidence Floor table below names the test node id for every clause.
 
 ## 3. Archive
@@ -52,6 +54,7 @@ All node ids are in `tests/test_production_scheduler.py`.
 | a `forecast` failure is not the geometry | `test_out_of_memory_failure_without_missing_output_geometry_requires_manual_retry` |
 | durable output present: the channel does not claim the candidate | `test_out_of_memory_downstream_failure_with_durable_output_blocks_downstream_resume` |
 | a code outside the approved code set, recorded or absent, with a `failed` status → the permanent-failure guard | `test_code_outside_the_approved_set_is_not_recomputed_without_forecast_output` (two cases) |
+| a state without a failure signal (cancelled) is not recomputed | `test_cancelled_state_without_failure_signal_is_not_recomputed_without_forecast_output` |
 | the guard's blocker wins over the recompute decision; a live pass without repair authorization submits nothing | `test_output_absence_recompute_is_blocked_when_the_recorded_forcing_package_is_absent` |
 
 Commands:

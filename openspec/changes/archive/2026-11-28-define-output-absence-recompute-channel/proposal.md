@@ -26,7 +26,7 @@ The removed scenarios are not pasted. They disagree with the code in three place
 ## What Changes
 
 - `job-retry-mechanism`: one ADDED requirement, "Output-absence recompute restarts a downstream failure from the
-  forecast stage", five scenarios. It refers to the exemption and to the guard requirement by title and does not
+  forecast stage", six scenarios. It refers to the exemption and to the guard requirement by title and does not
   repeat them; it fixes what "its approved code set" in the exemption means (the seven codes together with the
   transient retry-reason set) and says how it relates to the cohort scenario of
   `production-scheduler-orchestration` that has the same failure with durable output. No existing requirement is
