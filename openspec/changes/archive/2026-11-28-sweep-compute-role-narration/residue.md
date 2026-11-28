@@ -9,6 +9,9 @@ In the lists the backtick of the quoted text is written as an apostrophe.
 
 No line is unexplained.
 
+The class lists are the output of `residue.py --md` in this directory (rules in its `classify`;
+judgements made by reading in `residue-manual.tsv`, repeated in the table below).
+
 The other active change of `design.md` §7 (`fix-node22-keliya-forecast-output-recompute`) was removed in
 slice 10.3 on the owner's decision of 2026-11-28; none of its lines remain. Of the three documents the
 Non-Goals leave, one carries a line (`docs/governance/GOVERNANCE_8_FINAL_EVIDENCE_MAP.md`, listed below);
@@ -247,7 +250,7 @@ A bare "22" that the counter's shorthand pattern does not match:
 
 - 29: `--       producer's rows over the node-22 -> node-27 handoff unchanged).`
 
-## The topology gate's match vocabulary, its finding texts and the synthetic sentences its tests feed it (187)
+## The topology gate's match vocabulary (also where a finding text lists the names it matches) and the synthetic sentences its tests feed it (187)
 
 `scripts/governance/entropy_audit/check_topology.py`
 

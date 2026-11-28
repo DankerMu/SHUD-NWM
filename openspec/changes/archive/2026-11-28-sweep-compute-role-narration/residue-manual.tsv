@@ -1,0 +1,38 @@
+# path<TAB>substring of the line<TAB>class<TAB>how it was judged
+docs/ForcingReplace/CMFD 建模资产向 IFSGFS Direct-Grid 的安全迁移.md	当时 13 模型历史基线	dated	a historical baseline ("当时"), dated by the page's 2026-07-18 header
+docs/runbooks/production-ops/gateway-and-services.md	| node-22 `/volume/nwm/Basins`	dated	table under "2026-08-22 实测"
+docs/runbooks/production-ops/gateway-and-services.md	| node-22 `/ghdc/data/nwm/Basins`	dated	table under "2026-08-22 实测"
+docs/runbooks/production-ops/gateway-and-services.md	在 node-22 运行	dated	list under "2026-06-22 现场验证（历史）"; pinned verbatim by a test
+docs/runbooks/production-ops/gateway-and-services.md	- node-22 diagnostic API	dated	list under "2026-06-22 现场验证（历史）"
+docs/runbooks/production-ops/gateway-and-services.md	- node-22 `/ghdc/data/nwm/object-store`	dated	list under "2026-06-22 现场验证（历史）"
+docs/runbooks/production-ops/known-issues-state-index.md	node-22 detached worktree	dated	"实测记录" of 2026-09-02
+docs/runbooks/production-ops/known-issues-state-index.md	node-22 活树的	dated	measurement of 2026-09-14 (#1953)
+docs/runbooks/production-ops/known-issues-state-index.md	结论：node-22 当前	dated	conclusion of the 2026-09-14 measurement
+docs/runbooks/production-ops/known-issues-state-index.md	node-22 上这个 oneshot	dated	the two runs of the 2026-09-14 measurement
+docs/runbooks/production-ops/operating-scope.md	- node-22 Slurm Gateway process is active	dated	list under "2026-06-22 verification found"
+docs/runbooks/production-ops/operating-scope.md	- node-22 scheduler registry	dated	retirement record of §7.1 (2026-08-07)
+docs/runbooks/production-ops/file-provider-refresh.md	node-22 的 user-systemd mount namespace	dated	"2026-07-18 所见" on the next line; not re-tested on w3
+docs/runbooks/production-ops/artifacts-and-storage.md	node-22 的 `/ghdc/data/nwm/object-store`	dated	"2026-09-10 实测" on the next line, with the w3 reading beside it
+docs/runbooks/production-ops/artifacts-and-storage.md	node-22 实测 `stat	dated	2026-09-14 on the line before
+docs/runbooks/failed-basin-retry.md	observed on the production node-22 scheduler	dated	section "observed 2026-07-29"
+docs/runbooks/failed-basin-retry.md	measured on node-22	dated	2026-08-18 on the next line, with the w3 reading beside it
+docs/runbooks/tier-node27-timeseries-storage.md	product-regeneration horizon; node-22	dated	incident of 2026-08
+docs/spec/03_database_design.md	真正在 node-22 上跑的	dated	measurement of 2026-09-02 on the line before
+infra/env/README.md	also exists on the node-22 **login host**	dated	reading of 2026-09-02 (same list)
+infra/env/README.md	`/ghdc/data/nwm/object-store` on node-22 is an NFSv4.2 mount	dated	"measured 2026-09-10" on the next line, with the w3 reading beside it
+infra/env/README.md	node-22: `/ghdc` 755 root:root	dated	"Measured 2026-09-10" on the line before
+infra/env/README.md	At classification time the live node-22	dated	the table's title carries the date 2026-10-16
+openspec/glossary.md	Retired spellings, not to be written again	defines	the glossary lists the spellings it retires
+openspec/glossary.md	A hyphenated compound of the codename in prose	defines	the glossary's rule on compounds, quoting two
+openspec/specs/node22-unit-failure-alert/spec.md	`node22/**` contain none	defines	a path glob in code font (a name; the counter reads the glob as bare)
+openspec/specs/production-ops-readiness/spec.md	"node-22" means in it or in its pages	defines	the banner scenario speaks of the word
+scripts/node27_autopipeline.py	"node-22",	value	member of a forbidden-host set
+scripts/node27_autopipeline.py	"node22",	value	member of a forbidden-host set
+services/orchestrator/file_orchestration_migration.py	"node22",	value	member of a forbidden-host set
+services/orchestrator/file_orchestration_migration.py	"node-22",	value	member of a forbidden-host set
+tests/test_node22_unit_failure_alert.py	`node22/**`	defines	a path glob in code font (a name)
+openspec/specs/production-topology-contract/spec.md	and its shorthand (`22 节点`	defines	the requirement names the codename and its shorthand
+openspec/specs/production-topology-contract/spec.md	the codename, and the retired node-22 host	defines	the glossary scenario lists the terms
+services/orchestrator/file_orchestration_migration.py	source: str = "node22:55433"	value	the receipt source default (design.md §3)
+docs/ForcingReplace/CMFD 建模资产向 IFSGFS Direct-Grid 的安全迁移.md	当前规模口径（2026-07-18）	dated	labelled "current" as of its own date, 2026-07-18: a snapshot of that day
+docs/forcing数据处理流程与rSHUD一致性说明.md	当前生产口径（2026-07-18）	dated	labelled "current" as of its own date, 2026-07-18: a snapshot of that day
