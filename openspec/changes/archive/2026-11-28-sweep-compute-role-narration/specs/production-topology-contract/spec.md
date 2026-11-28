@@ -13,7 +13,10 @@ SHALL NOT stand for the place where compute work happens. The codename SHALL rem
 - as a persisted or compared value, and in the comment text of an applied migration;
 - in a sentence that defines the codename;
 - in a statement about the retired host `210.77.77.22`, and in a dated observation of that host;
-- in the topology gate's match vocabulary and in a test's own input;
+- in the topology gate's match vocabulary, also where a finding text lists the names it matches,
+  and in a test's own input;
+- in the title of a scenario of a capability spec: the spec tooling matches a scenario by its title,
+  so a title is changed only when its requirement is removed and added again;
 - in history records.
 
 #### Scenario: The glossary is the source of the terms
@@ -45,6 +48,12 @@ SHALL NOT stand for the place where compute work happens. The codename SHALL rem
 - **WHEN** a requirement title uses the codename for the compute role or for something the role owns
 - **THEN** the title uses a glossary term instead
 - **AND** a title about the retired host or its database keeps the codename
+
+#### Scenario: A scenario title is a key
+
+- **WHEN** the title of a scenario of a capability spec carries the codename or its shorthand
+- **THEN** the title keeps its wording until its requirement is removed and added again
+- **AND** the text under it does not use the codename or its shorthand for the compute role
 
 #### Scenario: The production-ops pages carry no command addressed to the retired host
 

@@ -1,4 +1,4 @@
-"""Node-22 refresh-timer probe: thresholds, read-only structure and the receipt.
+"""The compute role's refresh-timer probe: thresholds, read-only structure and the receipt.
 
 Partition (#2532 partition of the 3456-line / 202-case
 tests/test_node22_refresh_timer_health.py).

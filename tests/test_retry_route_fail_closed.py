@@ -3,8 +3,8 @@
 openspec change ``retire-manual-retry-submit-lanes``: the route keeps its path,
 operation and dependency order (400 ``INVALID_RUN_ID`` -> RBAC 401/403 -> the
 display_readonly 409) and then ALWAYS answers 409
-``CONTROL_PLANE_MANUAL_ACTION_REQUIRED``, pointing the operator at the node-22
-marker lane (``FileJournalRetryService.record_manual_repair`` driven by
+``CONTROL_PLANE_MANUAL_ACTION_REQUIRED``, pointing the operator at the marker lane of the compute role
+(``FileJournalRetryService.record_manual_repair`` driven by
 ``scripts/node22_manual_retry_failed_runs.py``).  It constructs no DB session,
 retry service or Slurm gateway, so a compute_control API without
 ``DATABASE_URL`` answers that 409 instead of the old 500.

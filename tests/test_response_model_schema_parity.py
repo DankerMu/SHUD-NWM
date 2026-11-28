@@ -243,7 +243,7 @@ def test_envelopes_declare_only_the_published_envelope_members() -> None:
 RETIRED_STUB_ROUTES: dict[str, str] = {
     "POST /api/v1/runs/{run_id}/retry": (
         "#3179: 409 CONTROL_PLANE_MANUAL_ACTION_REQUIRED stub kept for existing callers and "
-        "deny-write probes; recovery is the node-22 manual-repair marker lane"
+        "deny-write probes; recovery is the manual-repair marker lane of the compute role"
     ),
 }
 

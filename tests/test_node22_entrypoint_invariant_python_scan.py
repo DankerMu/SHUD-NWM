@@ -1,4 +1,4 @@
-"""node-22 bound system Python is forbidden too (#1103 partition).
+"""System Python on the surfaces of the compute role is forbidden too (#1103 partition).
 
 Line 340-852 of the pre-#1103 ``tests/test_node22_entrypoint_invariant.py``:
 the logical-line / env-launcher / executable-token classifier, the governed
@@ -17,7 +17,7 @@ from tests.node22_entrypoint_helpers import NODE22_VENV_PY, _read
 from tests.production_ops_runbook import combined_text as production_ops_text
 from tests.production_ops_runbook import surfaces as production_ops_surfaces
 
-# --- 4b. node-22 bound system Python is forbidden too ------------------------
+# --- 4b. system Python on the surfaces of the compute role is forbidden too ---
 
 _DATED_OBSERVATION = re.compile(r"20\d\d-\d\d-\d\d\s+现场验证：?")
 _ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:=(?:\"[^\"]*\"|'[^']*'|[^\s]*))")
@@ -256,7 +256,7 @@ def test_node22_current_key_entry_and_history_separate() -> None:
 
 
 def test_node22_active_surfaces_have_no_bare_system_python() -> None:
-    """Every governed node-22 surface is scanned for substituted python.
+    """Every governed surface of the compute role is scanned for substituted python.
 
     Delegates to ``_scan_for_substituted_python`` (the same classifier the
     mutation tests drive): no bare `python`/`python3` anywhere on a governed
@@ -282,7 +282,7 @@ def test_node22_active_surfaces_have_no_bare_system_python() -> None:
     for relative in surfaces:
         for lineno, line in _scan_for_substituted_python(_read(relative)):
             bad.append(f"{relative}:{lineno}: {line}")
-    assert bad == [], "node-22 bound substituted python:\n" + "\n".join(bad)
+    assert bad == [], "substituted python on surfaces of the compute role:\n" + "\n".join(bad)
 
 
 def test_python_executable_allowlist_rejects_wrong_root() -> None:

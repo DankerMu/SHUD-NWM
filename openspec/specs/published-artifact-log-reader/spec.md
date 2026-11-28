@@ -8,7 +8,7 @@ rejecting private or unsafe URIs and returning stable error codes.
 
 ### Requirement: Published artifact log reader
 
-The system SHALL read job logs through a published artifact reader instead of directly resolving 22 private workspace paths on display nodes.
+The system SHALL read job logs through a published artifact reader instead of directly resolving workspace paths private to the compute hosts on display nodes.
 
 #### Scenario: Canonical published artifact configuration
 
@@ -45,7 +45,7 @@ The system SHALL read job logs through a published artifact reader instead of di
 The compute-control production path SHALL write job log URIs that display readonly services can read.
 
 #### Scenario: New production job log URI
-- **WHEN** 22 submits or records a production pipeline job
+- **WHEN** the compute role submits or records a production pipeline job
 - **THEN** `ops.pipeline_job.log_uri` is written as a supported published artifact URI
 - **AND** the canonical MVP form is `published://logs/<source>/<cycle_time>/<run_id>/<job_id>.out` or `published://logs/<source>/<cycle_time>/<run_id>/<job_id>.err`.
 
@@ -64,7 +64,7 @@ The compute-control production path SHALL write job log URIs that display readon
 The log reader SHALL reject private compute paths and unsafe URI forms.
 
 #### Scenario: Private workspace path rejected
-- **WHEN** a job log URI points to `WORKSPACE_ROOT`, `.nhms-runs`, 22 private `/scratch`, `/tmp`, or a relative local path outside the published artifact root
+- **WHEN** a job log URI points to `WORKSPACE_ROOT`, `.nhms-runs`, `/scratch` private to the compute hosts, `/tmp`, or a relative local path outside the published artifact root
 - **THEN** `/api/v1/jobs/{job_id}/logs` returns a stable forbidden or unsupported log error
 - **AND** the response does not leak the private absolute path.
 

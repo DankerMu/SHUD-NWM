@@ -219,7 +219,7 @@ def test_a_pair_spanning_two_registry_payloads_resolves_and_clones(
 ) -> None:
     """PR deviation record 3: the two payloads MERGE, they do not compete.
 
-    The realistic node-22 shape: ``M1`` lives only in the pre-update canonical
+    The realistic shape of the compute role: ``M1`` lives only in the pre-update canonical
     registry and ``M1'`` only in the freshly provisioned one. The refusal
     without ``--baseline-registry`` is asserted first, in the same environment,
     so the merge is proven load-bearing rather than incidentally harmless.

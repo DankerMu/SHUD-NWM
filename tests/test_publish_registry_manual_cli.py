@@ -504,8 +504,8 @@ def test_cli_startup_warning_coexists_with_failure_json_payload(
 ) -> None:
     """#1104 / 2.2: on a deterministic failure the startup warning leads
     stderr and the existing JSON error payload still parses byte-for-byte
-    identically from the final stderr line — the whole suite (and node-22
-    operators) read that channel with ``strip().splitlines()[-1]``."""
+    identically from the final stderr line — the whole suite (and operators of the compute role)
+    read that channel with ``strip().splitlines()[-1]``."""
     argv = _install_cli_failure("registry_publish_error", tmp_path, monkeypatch)
 
     assert registry_script.main(argv) == 1

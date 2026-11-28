@@ -652,7 +652,7 @@ def test_audit_qualifies_a_direct_grid_variant_row_through_the_object_probe(tmp_
     """The production 36/36 shape: no inventory, qualification from the IC object.
 
     Without tier (b) this row reads as ``cold_start_no_ic`` — a false negative on
-    every production model, which is exactly what task 5.1 will hit on node-22.
+    every production model, which is exactly what task 5.1 would hit on the retired node-22 host.
     """
     fixture = _Fixture(tmp_path)
     ic_content = b"2\t1\t29626560.000000\n1\t0.1\t0.2\t0.3\t0.4\n"

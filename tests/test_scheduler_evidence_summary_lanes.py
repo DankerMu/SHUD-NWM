@@ -5,7 +5,7 @@ Pinned here:
 * tier 4b -- the candidate-list summary is retried COMPACT before the
   fail-closed fallback, so a pass whose indent-2 summary overflows but whose
   compact summary fits keeps its TRUE status (artifact, ``SchedulerPassResult``
-  and CLI) and is read by ``list-operator-actions`` and the node-22
+  and CLI) and is read by ``list-operator-actions`` and the compute role's
   stall probe exactly like the same pass written in full;
 * ``limit.lane_bytes`` -- the fallback names the overflowing top-level lanes,
   added only after the fallback product is fitted, only while ``limit`` still

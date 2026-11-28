@@ -1075,7 +1075,7 @@ def test_capacity_warning_threshold_never_fails_reads_or_publishes(
 
 
 def test_reader_answers_do_not_embed_capacity_but_state_index_evidence_does(lanes: Lanes) -> None:
-    # Node-22's largest pass evidence is 4.5 MB of a 5 MB budget with 384 nested
+    # The largest pass evidence on the retired node-22 host was 4.5 MB of a 5 MB budget with 384 nested
     # state_snapshot_index blocks: capacity must stay out of every reader answer.
     valid_time = K_END
     entries = [

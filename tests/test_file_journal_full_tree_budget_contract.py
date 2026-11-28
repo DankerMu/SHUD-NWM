@@ -2,7 +2,7 @@
 
 #1734 D4 accepted the whole-tree replay as the safe fallback for an underivable
 key on the argument that it is "merely as slow as the prior behaviour".  The
-node-22 measurement published under
+measurement on the retired node-22 host published under
 ``docs/runbooks/receipts/journal-scope-census/`` says otherwise: 54,258 latest
 rows + 94,123 segment records + 5,328 direct records = 153,709 raw budget
 consumes against a default budget of 100,000.  Every full-tree replay on that
@@ -351,7 +351,7 @@ def _budget_capped_init(original: Any) -> Any:
     """Force every repository built inside the CLI onto a one-record budget.
 
     The command offers no ``--max-records`` knob, so the budget is the only
-    boundary that can be moved to reproduce the node-22 refusal locally.
+    boundary that can be moved to reproduce locally the refusal of the retired node-22 host.
     """
 
     def wrapper(self: Any, journal_root: Any, **kwargs: Any) -> None:

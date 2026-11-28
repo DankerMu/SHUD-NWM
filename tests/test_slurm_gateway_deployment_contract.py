@@ -1,14 +1,14 @@
-"""Static producer/consumer contract for the node-22 Slurm gateway rollout.
+"""Static producer/consumer contract for the Slurm gateway rollout of the compute role.
 
 Covers issue #1684's deployment half (EVID-05 / CONTRACT-01): the checked-in
 generic systemd unit carries an ACTIVE placeholder ``EnvironmentFile=`` and no
-inline credential value; the node-22 runbook §3.2.2 executable block:
+inline credential value; the compute role's runbook §3.2.2 executable block:
 
 - creates a SEPARATE owner-only backup ROOT directory and pointer FILE (never
   the pointer-as-directory collision) and snapshots the secret + both drop-ins
   BEFORE any overwrite with exact present/absent markers;
 - creates the secret at mode 0600 BEFORE any token bytes are written, then
-  generates the credential with the exact active node-22 interpreter via
+  generates the credential with the exact active interpreter of the compute hosts via
   ``secrets.token_urlsafe`` written DIRECTLY into the 0600 file;
 - resets the inherited EnvironmentFile list, explicitly re-adds the live base
   env (compute.host.env for the gateway, compute.scheduler-dbfree.env for the
@@ -66,7 +66,7 @@ from tests.production_ops_runbook import surfaces as production_ops_surfaces
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 SECRET_PATH = "/scratch/frd_muziyao/nhms-prod/secrets/slurm-gateway.env"
-# Live node-22 base EnvironmentFiles (observed on the real user units; the
+# Live base EnvironmentFiles of the compute role (observed on the real user units; the
 # drop-ins must reset the inherited list and explicitly re-add these BEFORE the
 # shared secret so the live base config (workspace / object-store / partition /
 # runtime) survives the drop-in override).

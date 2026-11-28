@@ -143,7 +143,7 @@ def test_inventory_only_seed_on_empty_database_leaves_the_flag_for_the_first_dir
     assert summary["seed"]["details"][0]["model_activated_rows"] == 0
     assert registry.active() == {BASELINE: False}
 
-    # node-22 provisions the variant (registered inactive), then its first run lands.
+    # The compute role provisions the variant (registered inactive), then its first run lands.
     registry.register(VARIANT)
     _add_direct_grid_run(root)
     rc, summary = _run_main(capsys, root)

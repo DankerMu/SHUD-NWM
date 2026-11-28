@@ -1,4 +1,4 @@
-"""Static contract: active node-22 entrypoints preserve the shared compute-role .venv.
+"""Static contract: the compute role's active entrypoints preserve the shared .venv of the compute hosts.
 
 #1103 partition: the governed-surface guards (systemd units, the production-ops
 runbook tree, failed-basin retry, the ci-test-routing node-27 lane, the QHH
@@ -114,7 +114,7 @@ def test_slurm_gateway_unit_uses_exact_interpreter() -> None:
     unit = _read("infra/systemd/nhms-slurm-gateway.service")
     execstart = [line.strip() for line in unit.splitlines() if line.strip().startswith("ExecStart=")]
     assert execstart, "gateway unit must declare ExecStart"
-    # node-22 compute key entry: exact shared-venv interpreter, never a
+    # The compute role's key entry: exact shared-venv interpreter, never a
     # template path or bare uv.
     assert (
         execstart[0] == "ExecStart=/opt/SHUD-NWM/.venv/bin/python -m services.slurm_gateway"
@@ -124,7 +124,7 @@ def test_slurm_gateway_unit_uses_exact_interpreter() -> None:
         assert "uv sync" not in line
 
 
-# --- 2. current-production-ops node-22 active commands use exact venv -------
+# --- 2. current-production-ops: the compute role's active commands use exact venv ---
 
 
 def _command_lines(text: str) -> list[tuple[int, str]]:
@@ -166,14 +166,14 @@ def test_current_production_ops_node22_active_uses_exact_venv() -> None:
             or ("ROLLBACK_CHECKOUT" in line and "uv sync" in line)
         )
     ]
-    # Every node-22 active executable command now uses the exact venv.
-    assert remaining == [], f"node-22 active bare uv in production-ops: {remaining}"
+    # Every active executable command of the compute role now uses the exact venv.
+    assert remaining == [], f"active bare uv of the compute role in production-ops: {remaining}"
     text = production_ops_text()
     # node-27 exact-venv commands and the rollback worktree sync stay preserved.
     assert NODE27_PY in text
     assert '(cd "$ROLLBACK_CHECKOUT" && uv sync --all-extras --dev)' in text
     # #1944 §8.11: the scanner above only inspects lines containing `uv run` /
-    # `uv sync`, so a node-22 command written with a bare interpreter would pass
+    # `uv sync`, so a command of the compute role written with a bare interpreter would pass
     # it by being invisible.  Positive pin, same shape as the failed-basin
     # check: the census command must exist and must carry the exact venv.
     assert f"{NODE22_VENV_PY} -m services.orchestrator.cli census-job-id-scope" in text
@@ -218,11 +218,11 @@ def test_model_succession_commands_run_the_in_repo_interpreter_from_the_active_c
 
 def test_failed_basin_demotion_uses_exact_venv() -> None:
     text = _read("docs/runbooks/failed-basin-retry.md")
-    # Generic/local validation (fake-slurm, pytest) is not node-22 bound; the
+    # Generic/local validation (fake-slurm, pytest) is not bound to the compute hosts; the
     # demotion and recovery commands use the exact interpreter.
     for lineno, line in _command_lines(text):
         if "fake-slurm" in line or "pytest -q" in line:
-            continue  # generic validation, not node-22 active
+            continue  # generic validation, not an active command of the compute role
         if "/scratch/frd_muziyao/NWM/.venv/bin/python" in line:
             continue
         assert False, f"bare uv command in failed-basin-retry: {lineno}: {line.strip()}"
@@ -250,7 +250,7 @@ def _node27_bash_fence(text: str) -> list[str]:
 def test_ci_test_routing_uses_node27_oracle() -> None:
     text = _read("docs/runbooks/ci-test-routing.md")
     # node-27 oracle runs `uv run --no-sync` (active venv is already 3.11);
-    # the shared node-22 (compute-role) checkout must not be the execution site. The 3.11
+    # the shared checkout of the compute hosts must not be the execution site. The 3.11
     # guard must be executable, not a comment-only `python -V`.
     assert "node-27" in text
     assert "uv run --no-sync" in text
@@ -573,7 +573,7 @@ def test_sibling_scan_no_new_bare_uv_on_governed_node22_surfaces() -> None:
             if "uv run --no-sync" in line:
                 continue  # observation-only, explicitly allowed
             if "uv run --python" in line:
-                continue  # explicit cross-version, not node-22 active
+                continue  # explicit cross-version, not an active command of the compute role
             if NODE27_PY in line or "node-27" in line or "nwm@210.77.77.27" in line or "/home/nwm/" in line:
                 continue
             if "ROLLBACK_CHECKOUT" in line:
@@ -584,14 +584,14 @@ def test_sibling_scan_no_new_bare_uv_on_governed_node22_surfaces() -> None:
             if line.strip().startswith((">", "#", "-", "*")):
                 continue
             # Root-instruction "关键命令" summary lines are generic guidance,
-            # not node-22 active operations.
+            # not active operations of the compute role.
             if (
                 relative in ("instructions/agents/shared.md", "CLAUDE.md", "AGENTS.md")
                 and line.startswith("- 关键命令")
             ):
                 continue
             # conftest NHMS_RUN_INTEGRATION opt-in and failed-basin generic
-            # validation examples are local guidance, not node-22 active.
+            # validation examples are local guidance, not active commands of the compute role.
             if relative == "tests/conftest.py" and "NHMS_RUN_INTEGRATION" in line:
                 continue
             if relative == "docs/runbooks/failed-basin-retry.md" and (
@@ -599,7 +599,7 @@ def test_sibling_scan_no_new_bare_uv_on_governed_node22_surfaces() -> None:
             ):
                 continue
             bad.append(f"{relative}:{lineno}: {line.strip()}")
-    assert bad == [], "new bare uv on governed node-22 surfaces:\n" + "\n".join(bad)
+    assert bad == [], "new bare uv on governed surfaces of the compute role:\n" + "\n".join(bad)
 
 
 # --- 8. explicit non-findings stay classified (not asserted as violations) ---
@@ -613,7 +613,7 @@ def test_historical_and_generic_surfaces_not_overreached() -> None:
 # --- 9. retired compute host: no command to it; the index states the hosts --
 
 
-# #3414: the original node-22 host left NWM compute on 2026-11-23 and is a
+# #3414: the retired node-22 host left NWM compute on 2026-11-23 and is a
 # rollback archive only. The address itself stays legal in prose (the index
 # page names it); what may not occur is a command addressed to it. Digits and
 # dots cannot extend the match, so `210.77.77.227` / `1210.77.77.22` are other

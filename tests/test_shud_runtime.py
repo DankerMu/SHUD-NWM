@@ -4663,7 +4663,7 @@ def test_create_run_conflict_only_resets_retriable_statuses(monkeypatch: pytest.
 # --- Issue #257 / M23-6: SHUD executable + project-input preflight -----------
 
 
-# Mock that mirrors the REAL compiled SHUD binary observed on node-22:
+# Mock that mirrors the REAL compiled SHUD binary observed on the retired node-22 host:
 #   * any flag (--version/-v/--help/-h) -> "Unknown option", exit 1, NO token;
 #   * no argument                       -> prints the identity banner, exit 0.
 # This is the regression guard for the real-binary finding: a preflight that only
@@ -6987,7 +6987,7 @@ def test_shared_preflight_passes_for_valid_binary_and_redacts(tmp_path: Path) ->
 
 
 def test_shared_preflight_accepts_real_shud_no_arg_only_banner(tmp_path: Path) -> None:
-    """Regression for the node-22 real-binary finding.
+    """Regression for the real-binary finding on the retired node-22 host.
 
     The genuine SHUD binary rejects --version/--help ("Unknown option") and only
     prints its identity banner when run with no arguments. The preflight must NOT

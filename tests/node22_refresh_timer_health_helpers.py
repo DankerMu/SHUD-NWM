@@ -1,4 +1,4 @@
-"""Shared fakes and harnesses of the node-22 refresh-timer health probe suites.
+"""Shared fakes and harnesses of the suites of the compute role's refresh-timer health probe.
 
 Non-collectible support module (#2532 partition of the 3456-line / 202-case
 tests/test_node22_refresh_timer_health.py).
@@ -49,7 +49,7 @@ def _systemd_timestamp(moment: datetime) -> str:
     """Render an instant the way ``systemctl show`` does.
 
     Built in the *local* zone so the string round-trips through the probe's
-    parser on any host, exactly as it does on node-22.
+    parser on any host, exactly as it does on the compute control host.
     """
     return moment.astimezone().strftime("%a %Y-%m-%d %H:%M:%S %Z")
 

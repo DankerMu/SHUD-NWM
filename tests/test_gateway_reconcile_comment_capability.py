@@ -270,7 +270,7 @@ def _reconcile_warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
 @pytest.mark.parametrize(
     ("flags_line", "expected", "warning_token"),
     [
-        # node-22 renders the production value with padded spaces around "=".
+        # The compute role's Slurm cluster renders the production value with padded spaces around "=".
         # Tri-state (#1565): a present line lacking job_comment is explicit
         # False; a missing line is unknown None; a probe failure is None.
         ("AccountingStoreFlags    = (null)", False, "does not store job comments"),

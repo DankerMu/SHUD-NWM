@@ -14,7 +14,7 @@ hand-written post-state:
 Both leave the durable held tuple ``slurm_exact_comment`` /
 ``accounting_unavailable`` / ``comment_accounting_unproven``
 (``reconcile_reserved_support._record_file_reconciliation``), which is what the operator
-bind accepts.  Timestamps follow the node-22 production shape of #2655: the
+bind accepts.  Timestamps follow the production shape of #2655 on the retired node-22 host: the
 fixture anchor is ``2026-07-12T00:00:13Z`` and the arrays are accepted about two
 minutes later.
 """

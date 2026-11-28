@@ -13,7 +13,7 @@ retirement of the activation hook chain:
   NOT clone state").
 * A preflight-blocked activation writes one ``blocked`` audit row and no
   lifecycle state update.
-* A committed activation publishes nothing to the node-22 scheduler file plane
+* A committed activation publishes nothing to the scheduler file plane of the compute role
   and the store exposes no publisher registration
   (``variant-activation-cutover`` "A model lifecycle transition SHALL NOT
   publish the scheduler file plane", #3204); a standalone ``supersede`` of the

@@ -1,4 +1,4 @@
-"""The node-22 refresh installer's failure paths and restore baseline (#2294).
+"""The failure paths and restore baseline of the refresh installer on the compute control host (#2294).
 
 Behavioural cases run the real
 ``scripts/install_node22_scheduler_file_provider_refresh.sh`` against the
@@ -541,7 +541,7 @@ def test_an_interrupted_first_install_is_recaptured_without_temp_residue(rig: Ri
 
 
 def test_the_node22_legacy_baseline_bytes_are_accepted_as_is(rig: Rig) -> None:
-    """node-22's July re-install snapshot: rollback leaves the July unit files, disabled."""
+    """The July re-install snapshot of the retired node-22 host: rollback leaves the July unit files, disabled."""
     installed_and_armed(rig)
     july = {unit: f"# July {unit}\n".encode() for unit in REFRESH_UNITS}
     (rig.state_root / "refresh.before").write_bytes(NODE22_REFRESH_BEFORE)

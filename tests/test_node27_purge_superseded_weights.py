@@ -685,7 +685,7 @@ def test_a_model_the_manifest_gains_while_the_tool_takes_its_locks_is_skipped(sp
     database = space.database
 
     def rewritten(key: str) -> None:
-        # node-22 rewrites the manifest while the tool waits for the scope lock of the model: a manifest read
+        # The compute role rewrites the manifest while the tool waits for the scope lock of the model: a manifest read
         # before the transaction would still be the old one.
         if key.endswith(OLD_A):
             space.write_manifest(["dg_current", "dg_manifest", OLD_A])

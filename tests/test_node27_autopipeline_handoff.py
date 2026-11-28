@@ -378,7 +378,7 @@ def test_model_exclusion_ids_preserve_exact_case_and_ignore_empty_duplicates(
 def _replace_run_model(
     object_store_root: Path, run_id: str, model_id: str, *, baseline: str = "basins_qhh_shud",
 ) -> None:
-    """Point a run at a direct-grid variant in the layout node-22 really writes.
+    """Point a run at a direct-grid variant in the layout the compute role really writes.
 
     ``scripts/provision_direct_grid_scheduler_registry.py`` places a variant at
     ``models/direct_grid_variants/<baseline>/dg-<source>-<id>/package`` (#3057).
@@ -1686,7 +1686,7 @@ def test_stats_guard_progress_line_stays_silent_when_neither_leg_worked(
 # --------------------------------------------------------------------------- #
 # #1781 -- terminal state for a compressed-chunk-blocked recompute.
 #
-# The production loop this pins: node-22 regenerates a run's products, the tick
+# The production loop this pins: the compute role regenerates a run's products, the tick
 # correctly detects the recompute, the forcing handoff is correctly rejected
 # because its target chunk is compressed, nothing advances, and the next tick
 # repeats it forever (88 runs when this was written, 116 by deploy time -- the

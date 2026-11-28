@@ -127,7 +127,7 @@ DELEGATED_CONNECT_CLOSURE: tuple[tuple[str, str, str, str], ...] = (
         "scripts/node27_autopipeline.py",
         "services/tile_publisher/publisher.py",
         UNREACHABLE,
-        "static-only: imported by services/orchestrator/chain.py on the node-22 publisher path; "
+        "static-only: imported by services/orchestrator/chain.py on the compute role's publisher path; "
         "autopipeline never publishes tiles",
     ),
     (
@@ -199,7 +199,7 @@ DELEGATED_CONNECT_CLOSURE: tuple[tuple[str, str, str, str], ...] = (
         UNREACHABLE,
         "import-only through services/orchestrator/chain_forecast_execution.py, itself behind the deferred "
         "chain import in services/orchestrator/__init__.py:51; display routes never call the node-27 importer "
-        "and the node-22 publisher path opens no database connection",
+        "and the compute role's publisher path opens no database connection",
     ),
     (
         "scripts/node27_timeseries_retention.py",

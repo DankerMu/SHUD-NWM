@@ -35,10 +35,10 @@ pytestmark = pytest.mark.usefixtures("isolated_git_environ")
 @pytest.mark.parametrize(
     "line",
     [
-        # docs/runbooks/production-ops/recalibration-and-archive.md:15
-        # (#1103 moved it out of docs/runbooks/current-production-ops.md)
+        # frozen corpus: a sentence docs/runbooks/production-ops/recalibration-and-archive.md carried before
+        # the sweep (#3345); #1103 had moved it there from docs/runbooks/current-production-ops.md
         "node-22 本地 scratch mirror 的机器；node-22 本身 DB-free，recalibration 模式只写",
-        # openspec/specs/production-scheduler-orchestration/spec.md:103
+        # frozen corpus, pre-#3430 text of "Out-of-pass deletion surfaces respect the pipeline frontier or fail closed"
         (
             "The manual cleanup CLI SHALL NOT delete cycle-scoped artifacts with less protection than "
             "the pass-side frontier exemption, and SHALL fail closed rather than fall back to "

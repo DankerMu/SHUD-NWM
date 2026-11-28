@@ -1,4 +1,4 @@
-"""#2913: the node-22 unit-failure alert lane (template unit, handler, example).
+"""#2913: the unit-failure alert lane of the compute control host (template unit, handler, example).
 
 `infra/systemd/nhms-node22-unit-failure-alert@.service` runs
 `scripts/node22_unit_failure_alert_once.sh %i` with the failed unit's full
@@ -259,7 +259,8 @@ def test_failed_unit_hands_exactly_one_message_to_the_transport(lane: Path) -> N
 
 
 def test_journal_read_ignores_the_node27_knobs(lane: Path) -> None:
-    """node-22 drops the line-count knob and the system-scope branch: 30 lines, user journal, always."""
+    """On the compute control host the handler drops the line-count knob and the system-scope branch: 30 lines,
+    user journal, always."""
     env = _env(lane, NHMS_UNIT_FAILURE_JOURNAL_LINES="5", NHMS_UNIT_FAILURE_JOURNAL_SCOPE="system")
 
     result = _run_handler(env, UNIT)
@@ -645,10 +646,10 @@ def test_timeout_rule_function_bites() -> None:
     assert timeout_start_values(["Type=oneshot", "TimeoutStartSec=900", "TimeoutStartSec = 60"]) == ["900", "60"]
 
 
-# --- scenario: node-22 SMTPS transport wrapper (#3127) --------------------------
+# --- scenario: SMTPS transport wrapper of the compute control host (#3127) ---------
 #
 # `scripts/node22_smtp_sendmail.sh` execs the node-27 SMTPS shim under the exact
-# node-22 interpreter. Behaviour is exercised on a tmp copy whose `PY=` / `SHIM=`
+# interpreter of the compute hosts. Behaviour is exercised on a tmp copy whose `PY=` / `SHIM=`
 # constant lines are textually substituted with fakes (the wrapper has no
 # override knob). Every fake in PATH (`python3`, `python`, `uv`) touches a marker,
 # so a fallback interpreter would be caught.

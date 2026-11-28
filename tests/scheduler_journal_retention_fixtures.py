@@ -1,4 +1,4 @@
-"""Requirement tests for node-22 journal-cycle cold retention.
+"""Requirement tests for the journal-cycle cold retention of the compute role.
 
 The fixtures are intentionally small while the discovery bound is injectable;
 this exercises boundary semantics without synthesising a production-sized tree.
@@ -29,8 +29,8 @@ NOW = datetime(2026, 8, 31, 12, 0, tzinfo=UTC)
 OLD_CYCLE = datetime(2026, 5, 1, 0, 0, tzinfo=UTC)
 NEW_CYCLE = datetime(2026, 8, 31, 0, 0, tzinfo=UTC)
 
-# node-22 production requires GNU tar; macOS CI fixtures use BSD tar only to
-# exercise archive publication and verification without claiming node-22 proof.
+# The compute role's production requires GNU tar; macOS CI fixtures use BSD tar only to
+# exercise archive publication and verification without claiming proof for the compute control host.
 os.environ.setdefault("NHMS_JOURNAL_RETENTION_TEST_ALLOW_BSD_TAR", "true")
 
 

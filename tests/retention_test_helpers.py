@@ -191,7 +191,7 @@ def _pass_scheduler(*, db_free_journal_root: Path | None = None, **config_kwargs
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
-# Enabled, executing, additional-root gate open: the node-22 db-free shape that
+# Enabled, executing, additional-root gate open: the compute role's db-free shape that
 # made this change non-latent.
 DELETING_CONFIG = replace(EXTRA_CONFIG, dry_run=False)
 

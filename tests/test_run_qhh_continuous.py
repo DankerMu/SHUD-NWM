@@ -20,7 +20,7 @@ def _candidate() -> runner.CandidateCycle:
 
 
 def test_detached_checkout_guard_rejects_canonical_active_root() -> None:
-    """QHH chain must fail closed on the canonical active node-22 checkout."""
+    """QHH chain must fail closed on the canonical active checkout of the compute hosts."""
     assert str(runner.CANONICAL_ACTIVE_ROOT) == "/scratch/frd_muziyao/NWM"
     with pytest.raises(SystemExit, match="BLOCKED: the QHH diagnostic chain cannot run"):
         runner._require_detached_diagnostic_checkout(runner.CANONICAL_ACTIVE_ROOT)

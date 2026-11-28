@@ -1,6 +1,6 @@
 """#2541: file state-index writes must not pay a per-entry filesystem walk.
 
-node-22 array state saves serialize on the index lock; each hold re-validates the
+Array state saves of the compute role serialize on the index lock; each hold re-validates the
 whole index (load, then again in publish).  Validation used to construct a
 ``LocalObjectStore`` -- which walks the object root no-follow from ``/`` -- once
 per entry, so on the NFS-backed production index every hold issued O(entries)

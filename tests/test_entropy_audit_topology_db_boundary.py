@@ -1,6 +1,6 @@
-"""Topology guardrails: the node-22/node-27 database boundary (#1823 partition).
+"""Topology guardrails: the ``node-22``/node-27 database boundary (#1823 partition).
 
-Active drift categories, node-27 reading node-22's active primary, the
+Active drift categories, node-27 reading an active primary of ``node-22``, the
 coordinated/explicit negative forms that must be allowed, the writer-claim
 wordings that must still be flagged, and the display-env authority chain
 (indirect sources, normalized source paths, writer entrypoints and psql

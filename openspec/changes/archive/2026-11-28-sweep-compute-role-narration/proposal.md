@@ -54,7 +54,8 @@ several PRs, first slice first; every PR goes through the issue workflow.
 ## Capabilities
 
 This change carries one delta of its own: the end state, which becomes true with the last slice and
-is archived then. A slice that changes a capability spec writes its own OpenSpec change, generates
+is archived then. (Since the last slice it also carries the deltas of two specs the counter could
+not see; row 11 of the table.) A slice that changes a capability spec writes its own OpenSpec change, generates
 its deltas from the main spec text of that day, and archives it in its PR's last push (`design.md`
 §7). A capability has one owning task, or an order between the tasks that touch it (`design.md` §6). The table is the expected set; a slice's fixture is where the exact blocks are decided.
 
@@ -73,6 +74,7 @@ its deltas from the main spec text of that day, and archives it in its PR's last
 | 9 | `node22-unit-tracking` | MODIFIED, RENAMED | which receipt records which tracked file; the spec's narration and title. No spec text states the mail subject or the host fallback, so 9.1 has no delta |
 | 10 | about 45 capability specs (`appendix-inventory.md` Appendix B, `appendix-titles.md`) | MODIFIED, RENAMED, Purpose edits | present-tense location statements; the renamed requirement titles (14 of the 18 that carry the codename, less the one 9.2 owns) |
 | 11 | none | | comments and docstrings |
+| 11 | `qhh-latest-product-identity`, `published-artifact-log-reader` | MODIFIED | six sentences that use a bare "22" for the compute role; the counter's shorthand pattern does not match them (found in the review of 10.1) |
 
 ## Not in this change
 

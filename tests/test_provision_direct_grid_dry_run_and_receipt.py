@@ -769,7 +769,7 @@ def test_receipts_stay_usable_by_the_other_node_under_a_restrictive_umask(
     workspace: Workspace,
     restrictive_umask: None,
 ) -> None:
-    """Written by ``nwm`` on node-27; node-22 reads it and adds its own receipt as another group member."""
+    """Written by ``nwm`` on node-27; the compute role reads it and adds its own receipt as another group member."""
 
     existing = workspace.receipt_dir / "s-old"
     existing.mkdir(parents=True)

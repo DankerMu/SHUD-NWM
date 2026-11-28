@@ -614,7 +614,7 @@ def test_backfill_cli_publishes_on_node22_without_database_import(
         return {"status": "published", "runs": [{"run_id": IFS_RUN_ID, "status": "published"}]}
 
     def import_forbidden(**_kwargs: Any) -> dict[str, Any]:
-        raise AssertionError("node-22 publication must not invoke the importer")
+        raise AssertionError("publication by the compute role must not invoke the importer")
 
     monkeypatch.setattr(provenance_backfill, "publish_runs_pipeline_job_provenance", publish)
     monkeypatch.setattr(provenance_backfill, "import_runs_pipeline_job_provenance", import_forbidden)

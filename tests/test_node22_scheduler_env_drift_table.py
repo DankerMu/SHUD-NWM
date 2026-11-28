@@ -1,7 +1,7 @@
-"""#2917 -- the node-22 scheduler env live-drift table matches the loaders.
+"""#2917 -- the live-drift table of the compute role's scheduler env matches the loaders.
 
-``infra/env/README.md`` classifies the seven keys the live node-22
-``compute.scheduler-dbfree.env`` lacked at classification time (#3146 has since
+``infra/env/README.md`` classifies the seven keys the live
+``compute.scheduler-dbfree.env`` of the retired node-22 host lacked at classification time (#3146 has since
 set the lease key live). Each row states the value the loader
 applies when only that key is absent. These cases parse the table out of the
 real README and call the real loaders with that key removed from the process
@@ -209,7 +209,7 @@ def test_operator_action_is_a_bare_assignment_or_keep_unset(rows: list[DriftRow]
 
 
 def test_lease_action_is_the_live_assignment_and_never_names_the_legacy_key(rows: list[DriftRow]) -> None:
-    # #3146 set the key live on node-22 to the example value; the legacy alias is retired.
+    # #3146 set the key live on the retired node-22 host to the example value; the legacy alias is retired.
     action = _row(rows, "NHMS_SCHEDULER_LEASE_GUARD_MODE").action
     assert action == "`NHMS_SCHEDULER_LEASE_GUARD_MODE=atomic`"
     assert LEGACY_LEASE_KEY not in action

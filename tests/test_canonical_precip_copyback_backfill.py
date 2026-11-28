@@ -12,7 +12,7 @@ Contract (canonical-precip-copyback spec, Requirement 2):
 * exit 0 with no failure, 1 when something failed, 2 for unusable roots;
 * imports the standard library plus exactly one in-tree module,
   ``packages.common.copyback_guard`` (#2035), whose own import closure is
-  standard library only, so node-22's frozen checkout can run it as
+  standard library only, so the frozen checkout of the compute hosts can run it as
   ``<pinned python> -m scripts.canonical_precip_copyback_backfill`` without
   triggering an environment build;
 * refuses a symlinked *tree root* (``canonical/``, ``canonical/<S>/grid/``,
@@ -27,7 +27,7 @@ Contract (canonical-precip-copyback spec, Requirement 2):
   written through;
 * leaves every directory it creates under ``--copyback-root`` group/world
   readable, and every file it promotes there ``0o644``, regardless of the
-  process umask (node-22 writes as one account, node-27 reads the same NFS as
+  process umask (the compute role writes as one account, node-27 reads the same NFS as
   another) -- while leaving directories it did not create and files it did not
   write at the mode they already had. Two modes, not one (#2100): the mirror
   root ``canonical/`` is ``0o755`` when this script creates it, everything it
@@ -581,7 +581,7 @@ def test_backfill_created_directories_stay_readable_under_a_restrictive_umask(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """node-22 writes as one account; node-27 reads -- and since #2100 prunes -- as another.
+    """The compute role writes as one account; node-27 reads -- and since #2100 prunes -- as another.
 
     Two buckets, not one. Below the mirror root `DIR_MODE` is `0o2775`, not
     `0o755`: node-27's retention account has to be able to remove a mirrored
@@ -1238,7 +1238,7 @@ def test_backfill_source_root_without_canonical_tree_exits_zero(
 # is identified by a lock *path*, and a second copy of that constant inside this
 # script is exactly how two writers end up flocking two different files while
 # believing they are serialized. Sharing the module is the point; the guarantee
-# node-22's frozen checkout needs -- "no environment build" -- is preserved by
+# the frozen checkout of the compute hosts needs -- "no environment build" -- is preserved by
 # asserting the whole closure below is otherwise standard library.
 ALLOWED_IN_TREE_IMPORTS = {"packages.common.copyback_guard"}
 
@@ -1263,7 +1263,7 @@ def _module_imports(path: Path) -> tuple[set[str], set[str]]:
 
 
 def test_backfill_module_imports_only_the_standard_library_and_the_copyback_guard() -> None:
-    """node-22 runs this with a pinned interpreter and a frozen environment."""
+    """The compute role runs this with a pinned interpreter and a frozen environment."""
 
     roots, modules = _module_imports(SCRIPT_PATH)
 

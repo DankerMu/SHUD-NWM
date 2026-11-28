@@ -1,7 +1,7 @@
 """Fakes, a fake ``systemctl`` and the workspace shared by the node-27 basin retirement suites (#2757).
 
 Everything is in ``tmp_path``: an object store (the canonical manifest and the
-succession receipts of the node-22 half), a real env file of mode 0600 with a
+succession receipts of the compute role's half), a real env file of mode 0600 with a
 real lock file beside it, and a directory for the fake ``systemctl``.
 
 The fake database is strict: its cursor knows exactly the statements written
@@ -745,7 +745,7 @@ def _seed(database_: FakeDatabase) -> None:
 
 @pytest.fixture
 def space(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> Space:
-    """A node-27 after the node-22 removal of ``basins_huai`` and ``basins_tao``: nothing retired yet."""
+    """A node-27 after the compute role's removal of ``basins_huai`` and ``basins_tao``: nothing retired yet."""
 
     database_ = FakeDatabase()
     _seed(database_)

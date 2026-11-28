@@ -1,4 +1,4 @@
-"""Node-22 refresh-timer probe: the verdict table rows R1-R9c.
+"""The compute role's refresh-timer probe: the verdict table rows R1-R9c.
 
 Partition (#2532 partition of the 3456-line / 202-case
 tests/test_node22_refresh_timer_health.py).
@@ -164,7 +164,7 @@ def test_r5_active_timer_with_next_beyond_the_dwell_is_not_scheduled(
 # R4b -- a timer whose triggered refresh is still running (#3132)
 # ---------------------------------------------------------------------------
 # systemd leaves `NextElapseUSecRealtime` empty while the triggered service is
-# active (`SubState=running`, measured on node-22 2026-11-13); the ~2.7 h
+# active (`SubState=running`, measured on the retired node-22 host 2026-11-13); the ~2.7 h
 # 02:15Z refresh made the hourly probe false-alarm `timer_not_scheduled`.
 
 

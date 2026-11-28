@@ -4299,7 +4299,7 @@ def _precip_chain_orchestrator(
     *,
     copyback_root: Path | None,
 ) -> ForecastOrchestrator:
-    """node-22's live shape: the chain ends at `state_save_qc`, whose sibling
+    """The compute role's live shape: the chain ends at `state_save_qc`, whose sibling
     run-tree copyback is stubbed so only the canonical lane touches the root."""
 
     from services.orchestrator import chain_forecast_execution
@@ -18358,7 +18358,7 @@ def test_run_tree_copyback_lock_timeout_records_a_failed_event_and_propagates(
     [
         # The two configurations in which `_stage_should_copyback_run_trees`
         # is true: with no terminal stage only `parse` (`state_save_qc` returns
-        # False); with `forecast_state_save_qc` -- node-22's live setting --
+        # False); with `forecast_state_save_qc` -- the compute role's live setting --
         # only `state_save_qc`, because `chain_stages.stages_through` drops
         # `parse` from the cycle's stage list. Both must leave the stage
         # un-advanced.

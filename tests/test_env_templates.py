@@ -1,7 +1,7 @@
 """Guard: tracked env templates satisfy their documented required-key blocks.
 
 Issue #2075.  ``infra/env/compute.scheduler-dbfree.env.example`` is the only
-tracked source for the node-22 DB-free scheduler environment, and it shipped
+tracked source for the DB-free scheduler environment of the compute role, and it shipped
 without ``NHMS_ORCHESTRATOR_TERMINAL_STAGE`` — a node rebuilt from it runs the
 orchestrator chain into the ``publish`` stage and fails ``DATABASE_URL_MISSING``
 every cycle on a database-free host.
@@ -179,7 +179,7 @@ def test_the_guard_bites_on_a_missing_key(
 def test_the_template_gateway_timeout_is_the_node22_value_and_loads(
     template_values: dict[str, str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """#3094: node-22 runs a 300 s gateway client timeout; the documented value
+    """#3094: the compute role runs a 300 s gateway client timeout; the documented value
     must be one the strict loader accepts, not one that fails the pass."""
     from services.orchestrator.chain import OrchestratorConfig
 

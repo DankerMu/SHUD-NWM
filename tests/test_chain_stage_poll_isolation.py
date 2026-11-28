@@ -1,6 +1,6 @@
 """A transient gateway or persistence failure inside a stage poll is governed (#2570 group A).
 
-node-22 lost whole cohort chains to one exception escaping
+The retired node-22 host lost whole cohort chains to one exception escaping
 ``chain_stage_execution.poll_cycle_stage_until_terminal``: the gateway status query and the
 two repository writes of the poll loop had no isolation, so ``orchestrate_cycle`` raised,
 ``scheduler_execution`` recorded every member ``submission_failed``, the remaining stages

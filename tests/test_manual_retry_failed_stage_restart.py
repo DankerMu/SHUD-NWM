@@ -1,6 +1,6 @@
 """A manual-retry marker restarts a candidate at its failed stage (#2600).
 
-Production incident (node-22, 2026-09-23): ``basins_hlj`` IFS 2026092212 failed only its
+Production incident (the retired node-22 host, 2026-09-23): ``basins_hlj`` IFS 2026092212 failed only its
 ``state_save_qc``; the operator marked the model-less cohort master
 ``cycle_ifs_2026092212_convert_dg_...`` (``record_manual_repair``) and the next pass reran
 convert -> forcing -> forecast -> state_save_qc (19 minutes for a 9-second stage).
