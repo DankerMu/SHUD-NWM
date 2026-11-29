@@ -220,8 +220,8 @@ AND `lineage_json` 记录 `{"accumulation_type": "since_cycle", "unit_conversion
 #### Scenario: 降水转换数值验证
 
 WHEN IFS tp 在 f003=0.003m，f006=0.006m，step_hours=3
-THEN f006 的 canonical 降水 = (0.006 - 0.003) × 1000 = 3.0 mm/step
-AND unit = `"mm"`，quality_flag = `"ok"`
+THEN f006 的 canonical 降水 = (0.006 - 0.003) × 1000 × 24 / 3 = 24.0 mm/day
+AND unit = `"mm/day"`，quality_flag = `"ok"`
 
 #### Scenario: 辐射转换（ssr + str → net_radiation）
 

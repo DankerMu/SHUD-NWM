@@ -5,7 +5,9 @@ Guarantee that imported Basins models are consumable end to end: a Basins-backed
 workspace under dry-run without a live solver, model and river-segment endpoints expose the imported assets once a
 model is explicitly activated, and model detail responses, OpenAPI and generated frontend types carry real asset
 metadata for the asset-management page instead of placeholder data.
+
 ## Requirements
+
 ### Requirement: Basins packages are consumable by SHUD runtime staging
 
 The system SHALL verify that at least one Basins-backed `model_package_uri` can be staged by `SHUDRuntime` into a run workspace without requiring a live SHUD solver.
@@ -17,7 +19,7 @@ The system SHALL verify that at least one Basins-backed `model_package_uri` can 
 
 ### Requirement: Basins-backed API surfaces expose model and river data
 
-The system SHALL provide API smoke coverage showing imported Basins models and their river segments can be listed and inspected through existing model and river-segment endpoints.
+The system SHALL provide API smoke coverage showing imported Basins models can be listed and inspected through the existing model endpoints, and their river segments can be inspected through the river-segment detail endpoint and drawn from the river-network vector tiles.
 
 #### Scenario: Active model discovery can include Basins model
 
@@ -27,8 +29,8 @@ The system SHALL provide API smoke coverage showing imported Basins models and t
 
 #### Scenario: River map pages can load Basins segments
 
-- **WHEN** frontend map loading requests river segments for an imported Basins basin version
-- **THEN** the backend returns paginated river features with stable IDs and geometry suitable for MapLibre rendering
+- **WHEN** a map client requests a river-network vector tile `/api/v1/tiles/river-network/{basin_version_id}/{z}/{x}/{y}.pbf` for an imported Basins basin version
+- **THEN** the backend returns MVT features that each carry the segment's stable `river_segment_id` and a line geometry suitable for MapLibre rendering
 
 ### Requirement: Frontend asset-management work has real Basins data
 
@@ -44,4 +46,3 @@ The system SHALL provide enough Basins-backed metadata for the planned model ass
 
 - **WHEN** Basins asset detail fields are added or exposed through model APIs
 - **THEN** `openapi/nhms.v1.yaml` and generated frontend API types are updated so frontend code does not rely on local placeholder-only type patches
-

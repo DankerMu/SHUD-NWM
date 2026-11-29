@@ -5,7 +5,9 @@ Define how basins, basin versions, river network versions with their segments, m
 registered and linked, with ID conventions and reference checks that reject duplicate, incomplete or dangling records.
 It also covers model package validation, the active flag that makes a model eligible for forecast runs, the river
 segment crosswalk to external identifiers, paginated model listing, and an idempotent demo bootstrap.
+
 ## Requirements
+
 ### Requirement: Basin and basin version registration
 
 The system SHALL allow registration of a basin (`core.basin`) and one or more basin versions (`core.basin_version`). A basin_version MUST reference an existing basin_id. The `basin_version_id` MUST follow the convention defined in `docs/appendices/A_id_and_versioning_convention.md` (e.g., `{basin_id}_v{N}`). The `geom` column MUST be a valid `geometry(MultiPolygon, 4490)`.
@@ -120,10 +122,11 @@ A model instance uses `active_flag` (BOOLEAN) to indicate whether it is eligible
 - **THEN** the `active_flag` column MUST be updated to `false`
 - **THEN** the response MUST return HTTP 200
 
-#### Scenario: Reject activation of already active model
+#### Scenario: Activation of an already active model is idempotent
 
-- **WHEN** a client sends `PUT /api/v1/models/{model_id}/active` with body `{"active": true}` for a model instance with `active_flag = true`
-- **THEN** the system MUST return HTTP 409 Conflict with a message indicating the model is already active
+- **WHEN** a client sends `PUT /api/v1/models/{model_id}/active` with body `{"active": true}` for a model instance with `active_flag = true` whose activation preflight reports no blocker
+- **THEN** the system MUST return HTTP 200 with `data.status` = `already_current`
+- **THEN** the `active_flag` column MUST remain `true`
 
 #### Scenario: Reject forecast run with inactive model
 
@@ -183,4 +186,3 @@ For M1, the system SHALL provide a bootstrap script or API sequence that creates
 - **THEN** a mesh version row MUST be created referencing the basin_version
 - **THEN** a `core.model_instance` row MUST be created referencing the basin_version, river_network_version, and mesh_version, with `active_flag = true` and a valid `model_package_uri`
 - **THEN** the bootstrap MUST be idempotent (safe to run multiple times)
-

@@ -541,7 +541,8 @@ The node-27 timeseries retention runner's default drop window (`DEFAULT_RETENTIO
 
 ### Requirement: Window and mechanism
 
-Retention SHALL use TimescaleDB `drop_chunks` with a 14-day default window,
+Retention SHALL use TimescaleDB `drop_chunks` with the default window
+`DEFAULT_RETENTION_WINDOW_DAYS` (30 days),
 targeting exactly `hydro.river_timeseries` and
 `met.forcing_station_timeseries`; chunks are dropped only when their entire
 range is older than the window relative to the latest forecast cycle accepted

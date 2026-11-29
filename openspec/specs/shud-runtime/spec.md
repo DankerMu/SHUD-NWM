@@ -5,7 +5,9 @@ Define how the SHUD runtime adapter executes one run from a manifest: workspace 
 precipitation-unit checks, configuration generation for the simulation window, SHUD execution with captured logs,
 output completeness verification, upload of outputs and logs to object storage, and the status lifecycle of the run.
 The initial-condition time shift refuses malformed headers instead of corrupting the file.
+
 ## Requirements
+
 ### Requirement: Workspace preparation
 
 The SHUD runtime adapter MUST prepare a local workspace directory before execution by pulling all required artifacts from object storage, verifying forcing package checksums, and applying a best-effort assertion that the forcing package's declared `PRCP` unit is `mm/day` before staging forcing into the SHUD `PRCP` column. The unit assertion MUST reuse the package manifest already fetched for checksum verification and MUST NOT introduce an additional network fetch. The assertion MUST fail the run ONLY when `units["PRCP"]` is explicitly present and, after case/whitespace normalisation, is not `mm/day`; every other condition (manifest unreadable, manifest over the read cap, manifest not valid JSON, `units` block absent, `PRCP` key absent, or `PRCP` value `None`) MUST be tolerated and the run MUST proceed, because package content integrity is already guaranteed by the checksum verified before the assertion.
@@ -146,7 +148,9 @@ Upon successful execution and output verification, the adapter MUST upload all o
 
 ### Requirement: Run record management
 
-The adapter MUST create and maintain a `hydro.hydro_run` record. Required columns: `run_id` (PK), `run_type` (hydro.run_type ENUM, value `'forecast'`), `scenario_id`, `model_id` (FK), `basin_version_id` (FK), `forcing_version_id` (FK), `init_state_id` (NULL for M1 cold-start), `source_id` (FK), `cycle_time`, `start_time`, `end_time`, `status` (hydro.run_status ENUM), `slurm_job_id`, `run_manifest_uri`, `output_uri`, `log_uri`, `error_code`, `error_message`, `created_at`, `updated_at`. Status transitions follow the hydro.run_status ENUM: `created` → `staged` → `submitted` → `running` → `succeeded` (or `failed` at any stage). Each status transition MUST update `updated_at`. The `run_id` MUST follow the ID convention.
+In DB-backed mode the adapter MUST create and maintain a `hydro.hydro_run` record. Required columns: `run_id` (PK), `run_type` (hydro.run_type ENUM, value `'forecast'`), `scenario_id`, `model_id` (FK), `basin_version_id` (FK), `forcing_version_id` (FK), `init_state_id` (NULL for M1 cold-start), `source_id` (FK), `cycle_time`, `start_time`, `end_time`, `status` (hydro.run_status ENUM), `slurm_job_id`, `run_manifest_uri`, `output_uri`, `log_uri`, `error_code`, `error_message`, `created_at`, `updated_at`. Status transitions follow the hydro.run_status ENUM: `created` → `staged` → `submitted` → `running` → `succeeded` (or `failed` at any stage). Each status transition MUST update `updated_at`. The `run_id` MUST follow the ID convention.
+
+The clauses above, and every other clause of this capability that writes `hydro.hydro_run` — the status transitions, the `failed` status with `error_code` / `error_message`, and the `output_uri` / `log_uri` columns named by "Result upload to object storage" — apply to DB-backed mode only. In the DB-free runtime (`NHMS_SHUD_DB_FREE` or `NHMS_SCHEDULER_DB_FREE_REQUIRED` set to `1`, `true`, `yes` or `on`, with no repository injected and no dry run) the adapter MUST NOT write a `hydro.hydro_run` row and MUST NOT open a database connection: its run-record repository is the no-op `DbFreeHydroRunRepository` and it builds no state manager.
 
 #### Scenario: Run record lifecycle for a successful forecast
 
@@ -168,7 +172,7 @@ The adapter MUST create and maintain a `hydro.hydro_run` record. Required column
 
 #### Scenario: Run record is created before any work begins
 
-- **WHEN** the adapter receives a manifest and begins workspace preparation
+- **WHEN** the adapter, in DB-backed mode, receives a manifest and begins workspace preparation
 - **THEN** the `hydro.hydro_run` record MUST be inserted with `status = 'created'` BEFORE any file downloads or execution begins
 - **THEN** this ensures that even if workspace preparation crashes, the run attempt is recorded in the database
 
@@ -234,4 +238,3 @@ visible error channel.
 - **GIVEN** a workspace whose `.cfg.ic` is absent or zero-length
 - **WHEN** the IC time-shift step runs
 - **THEN** the step is a no-op exactly as before this change
-

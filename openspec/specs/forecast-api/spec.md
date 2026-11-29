@@ -35,7 +35,7 @@ The API SHALL provide `GET /api/v1/basin-versions/{basin_version_id}/river-segme
 - **WHEN** a client calls `GET /api/v1/basin-versions/{basin_version_id}/river-segments/{segment_id}/forecast-series` with an invalid segment_id
 - **THEN** the response MUST return HTTP 404 with error code `SEGMENT_NOT_FOUND`
 
-#### Scenario: Query for non-existent source returns 404
+#### Scenario: Query for non-existent basin version returns 404
 
 - **WHEN** a client calls the forecast-series endpoint with an invalid basin_version_id
 - **THEN** the response MUST return HTTP 404 with error code `SOURCE_NOT_FOUND`

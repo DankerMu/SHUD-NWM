@@ -6,18 +6,20 @@ one-at-a-time submission after polling `sacct`, a `pipeline_job` record and stat
 states that stop downstream submission, crash recovery from persisted state, and independent concurrent cycles. A
 mixed-cohort forced-resubmit veto emits one bounded typed record in scheduler evidence without changing eligibility or
 the journal.
+
 ## Requirements
-### Requirement: Five-stage lazy submit orchestration
+
+### Requirement: Six-stage lazy submit orchestration
 
 The orchestrator SHALL submit stages one at a time, polling sacct for completion before deciding whether to submit the next stage. Stages are NOT submitted upfront.
 
-#### Scenario: All five stages are submitted lazily in sequence
+#### Scenario: All six stages are submitted lazily in sequence
 
 - **WHEN** the orchestrator triggers a forecast cycle
 - **THEN** stage 1 (`convert_canonical`) MUST be submitted first, using raw source data already produced by node-27 and staged into the compute-visible object store
 - **THEN** the orchestrator MUST poll sacct until stage 1 reaches a terminal state
 - **THEN** if stage 1 succeeds, stage 2 (`produce_forcing_array`) MUST be submitted
-- **THEN** this pattern MUST repeat for all 5 stages in order: `convert_canonical` → `produce_forcing_array` → `run_shud_forecast_array` → `parse_output_array` → `publish_tiles`
+- **THEN** this pattern MUST repeat for all 6 stages in order: `convert_canonical` → `produce_forcing_array` → `run_shud_forecast_array` → `parse_output_array` → `save_state_snapshot_array` → `publish_tiles`
 - **THEN** each stage's `pipeline_job` record MUST be created at the time of submission, not upfront
 
 #### Scenario: Orchestrator polls sacct for stage completion
@@ -29,10 +31,10 @@ The orchestrator SHALL submit stages one at a time, polling sacct for completion
 
 #### Scenario: Array job completion triggers aggregation before next submit
 
-- **WHEN** stage 3 (`produce_forcing_array`) is submitted as a job array and receives master job_id `12345`
+- **WHEN** stage 2 (`produce_forcing_array`) is submitted as a job array and receives master job_id `12345`
 - **THEN** the orchestrator MUST poll sacct for job `12345` until all array tasks reach terminal states
 - **THEN** the orchestrator MUST aggregate task-level results (succeeded/failed/cancelled counts)
-- **THEN** only after aggregation MUST the orchestrator decide whether to submit stage 4
+- **THEN** only after aggregation MUST the orchestrator decide whether to submit stage 3
 
 ---
 
@@ -93,9 +95,9 @@ If any stage fails entirely (all tasks fail), the orchestrator SHALL NOT submit 
 
 #### Scenario: Stage failure prevents downstream submission
 
-- **WHEN** stage 3 (`produce_forcing_array`) transitions to `FAILED` (all tasks failed)
-- **THEN** the orchestrator MUST NOT submit stages 4-7
-- **THEN** no `pipeline_job` records SHALL be created for stages 4-7 (since they are never submitted)
+- **WHEN** stage 2 (`produce_forcing_array`) transitions to `FAILED` (all tasks failed)
+- **THEN** the orchestrator MUST NOT submit stages 3-6
+- **THEN** no `pipeline_job` records SHALL be created for stages 3-6 (since they are never submitted)
 - **THEN** the orchestrator MUST update the `met.forecast_cycle` status to the corresponding `failed_*` state (e.g., `failed_forcing`)
 
 #### Scenario: Failure state mapping per stage
@@ -105,7 +107,8 @@ If any stage fails entirely (all tasks fail), the orchestrator SHALL NOT submit 
   - stage 2 (`produce_forcing_array`) fails → `failed_forcing`
   - stage 3 (`run_shud_forecast_array`) fails → `failed_run`
   - stage 4 (`parse_output_array`) fails → `failed_parse`
-  - stage 5 (`publish_tiles`) fails → `failed_publish`
+  - stage 5 (`save_state_snapshot_array`) fails → `failed_publish`
+  - stage 6 (`publish_tiles`) fails → `failed_publish`
 
 #### Scenario: Failure event includes diagnostic detail
 
@@ -121,10 +124,10 @@ The orchestrator SHALL persist its orchestration state such that after a crash o
 
 #### Scenario: Orchestrator restarts and resumes from next unsubmitted stage
 
-- **WHEN** the orchestrator process crashes after stage 4 (`run_shud_forecast_array`) has completed successfully
+- **WHEN** the orchestrator process crashes after stage 3 (`run_shud_forecast_array`) has completed successfully
 - **THEN** on restart, it MUST query `ops.pipeline_job` for the cycle's completed stages
-- **THEN** it MUST identify that the last completed stage is stage 4
-- **THEN** it MUST resume by submitting stage 5 (`parse_output_array`), continuing the lazy submit sequence
+- **THEN** it MUST identify that the last completed stage is stage 3
+- **THEN** it MUST resume by submitting stage 4 (`parse_output_array`), continuing the lazy submit sequence
 
 #### Scenario: Orchestrator restarts while a stage is still running
 

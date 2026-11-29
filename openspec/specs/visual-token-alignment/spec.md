@@ -5,7 +5,9 @@ Keep frontend visuals on shared design tokens: navigation, panels, controls, typ
 and overlay stacking come from shared tokens or shared component styles rather than one-off page styles, with
 documented exceptions. Screenshot evidence for this baseline runs on deterministic fixtures and stubbed external map
 hosts and is pinned to the checked-out commit.
+
 ## Requirements
+
 ### Requirement: Visual token alignment
 The frontend SHALL align shared tokens for nav, panels, cards, controls, typography, colors, shadows, timeline, warnings, and chart defaults with 06B.
 
@@ -15,7 +17,7 @@ THEN the implementation documents current token mappings and updates shared CSS/
 
 #### Scenario: Status colors
 WHEN status levels render
-THEN colors match the shared status palette consistently across overview, basin, and monitoring pages
+THEN colors match the shared status palette consistently across the single-map page and monitoring page
 
 #### Scenario: Shared component precedence
 WHEN a route-specific visual issue is fixed
