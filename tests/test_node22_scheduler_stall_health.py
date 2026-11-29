@@ -55,6 +55,18 @@ with the unit", not which stream carries the token; that the token lands in the
 stderr file is an inference (the circuit has not opened on the compute control
 host since the cutover), see ``docs/runbooks/receipts/
 2026-11-29-issue-3443-no-progress-token-location.md``.
+
+Issue #3480 adds the ``z``-series at the end (OpenSpec change
+``name-where-a-leftover-compute-env-lives``, tasks 3.1-3.4): the stall probe's
+copy of ``parse_systemd_timestamp`` under a pinned host zone (``TZ``), and the
+probe end to end on the literal ``... UTC`` timestamps the compute control host
+(``Etc/UTC``) prints.  Every other fixture in this module renders through
+``_systemd_timestamp``, i.e. with the test host's own ``%Z``, so without this
+series the UTC-token branch the production host walks is unpinned.  Mutants it
+was built to red on: the UTC-token branch removed (z1 under the two non-UTC
+zones, z3 and z4 under ``America/New_York`` and ``Asia/Shanghai``); the
+local-zone branch replaced by UTC (z2); ``Z`` dropped from the UTC token set
+(z1, ``Z`` under the two non-UTC zones).
 """
 
 from __future__ import annotations
@@ -66,7 +78,9 @@ import re
 import shlex
 import subprocess
 import sys
-from collections.abc import Callable
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -5102,3 +5116,141 @@ def test_n7_each_mutant_turns_its_checks_red(mutant: str, tmp_path: Path) -> Non
         match = "is no longer append:" if check == "unit_routing" else None
         with pytest.raises(AssertionError, match=match):
             NO_PROGRESS_CHECKS[check](text, unit_text, tmp_path / check)
+
+
+# ---------------------------------------------------------------------------
+# Issue #3480 -- the zone token, asserted under a pinned host zone
+# ---------------------------------------------------------------------------
+
+#: The host zones every z-case runs under: east of UTC, west of UTC (with DST),
+#: and the compute control host's own `Etc/UTC`.
+HOST_ZONES = ("Asia/Shanghai", "America/New_York", "UTC")
+
+
+@contextmanager
+def _host_zone(name: str) -> Iterator[None]:
+    """Pin the process's local zone, so the assertion does not depend on the
+    zone the test host happens to be in.  Restored even when the body raises."""
+
+    previous = os.environ.get("TZ")
+    os.environ["TZ"] = name
+    time.tzset()
+    try:
+        yield
+    finally:
+        if previous is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = previous
+        time.tzset()
+
+
+def _utc_systemd_timestamp(moment: datetime) -> str:
+    """Render an instant the way ``systemctl show`` prints it on the compute
+    control host (``Etc/UTC``): a literal ``UTC`` token, whatever the test host's zone."""
+
+    return moment.astimezone(UTC).strftime("%a %Y-%m-%d %H:%M:%S UTC")
+
+
+@pytest.mark.parametrize("host_zone", HOST_ZONES)
+@pytest.mark.parametrize("token", ["UTC", "GMT", "Z"])
+def test_z1_a_utc_token_is_read_as_utc_on_any_host(host_zone: str, token: str) -> None:
+    with _host_zone(host_zone):
+        parsed = probe.parse_systemd_timestamp(f"Fri 2026-11-27 06:11:18 {token}")
+
+    assert parsed == datetime(2026, 11, 27, 6, 11, 18, tzinfo=UTC)
+
+
+def test_z2_a_non_utc_token_is_read_as_the_pinned_hosts_zone() -> None:
+    """`CST` is what systemd printed on the retired node-22 host (Asia/Shanghai).
+
+    Any token outside the UTC set is ignored by name and the wall time is read
+    in the local zone.  Both instants are hardcoded, not derived from the test
+    host.
+    """
+
+    string = "Fri 2026-08-28 00:11:18 CST"
+
+    with _host_zone("Asia/Shanghai"):
+        shanghai = probe.parse_systemd_timestamp(string)
+    with _host_zone("America/New_York"):
+        new_york = probe.parse_systemd_timestamp(string)
+
+    assert shanghai == datetime(2026, 8, 27, 16, 11, 18, tzinfo=UTC)
+    assert new_york == datetime(2026, 8, 28, 4, 11, 18, tzinfo=UTC)
+
+
+def _run_under_each_host_zone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, last_trigger_minutes_ago: int
+) -> dict[str, tuple[int, dict]]:
+    """The probe end to end, once per host zone, on a `UTC`-rendered last trigger.
+
+    Each run gets its own directory so no receipt or fake from one zone is read
+    by the next.  Returns `{zone: (exit status, receipt)}`.
+    """
+
+    results: dict[str, tuple[int, dict]] = {}
+    for index, zone in enumerate(HOST_ZONES):
+        run_dir = tmp_path / f"zone-{index}"
+        run_dir.mkdir()
+        root = _evidence_root(run_dir)
+        _healthy_passes(root)
+        _write_tracker(root, [])
+        with _host_zone(zone):
+            status, receipts, _log = _run(
+                run_dir,
+                monkeypatch,
+                evidence_root=root,
+                timer_properties=_timer_properties(
+                    last_trigger=_utc_systemd_timestamp(
+                        NOW - timedelta(minutes=last_trigger_minutes_ago)
+                    )
+                ),
+            )
+        results[zone] = (status, _receipt(receipts))
+    return results
+
+
+def _graded(results: dict[str, tuple[int, dict]]) -> dict[str, tuple[int, str, float | None]]:
+    """`{zone: (exit status, verdict, last trigger age)}`, compared in one go so a
+    red run shows every zone's misread, not only the first assertion's."""
+
+    return {
+        zone: (status, receipt["verdict"], receipt["timer"]["last_trigger_age_minutes"])
+        for zone, (status, receipt) in results.items()
+    }
+
+
+def test_z3_a_utc_rendered_recent_trigger_is_ok_under_every_host_zone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The v12 healthy geometry with the trigger two minutes old, printed as `... UTC`.
+
+    The age is pinned as well as the verdict: a host west of UTC that read the
+    wall time locally would put the trigger in the future, which verdict 5
+    does not grade, so under `America/New_York` only the age shows the misread.
+    Under `Asia/Shanghai` the misread ages the trigger by eight hours and the
+    verdict leaves `ok`.
+    """
+
+    results = _run_under_each_host_zone(tmp_path, monkeypatch, last_trigger_minutes_ago=2)
+
+    assert {zone: receipt["timer"]["last_trigger"] for zone, (_s, receipt) in results.items()} == {
+        zone: "Wed 2026-09-23 11:58:00 UTC" for zone in HOST_ZONES
+    }
+    assert _graded(results) == {zone: (0, "ok", 2.0) for zone in HOST_ZONES}
+
+
+def test_z4_a_utc_rendered_overdue_trigger_is_not_triggering_under_every_host_zone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The v5 geometry, printed as `... UTC`: the trigger is 400 minutes old (bound 360).
+
+    The verdict-level pin for a host west of UTC: a local reading under
+    `America/New_York` (EDT on this date, four hours) makes it 160 minutes old
+    and grades the dead lane `ok`.
+    """
+
+    results = _run_under_each_host_zone(tmp_path, monkeypatch, last_trigger_minutes_ago=400)
+
+    assert _graded(results) == {zone: (1, "scheduler_not_triggering", 400.0) for zone in HOST_ZONES}

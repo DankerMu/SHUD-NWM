@@ -5,7 +5,8 @@ tests/test_node22_refresh_timer_health.py).
 R11c probe-timer liveness and the runbook's probe
 section; B1 / R11b the clock has no environment seam and the probe reads
 exactly the enumerated environment surface; R4b unparseable next elapse; D2
-grading order; R8c host-zone independence; the stopped-dwell bound (B2); B3 no
+grading order; R8c host-zone independence (#3480: also on the `... UTC`
+strings the compute control host prints); the stopped-dwell bound (B2); B3 no
 env file on the probe unit; and R11b each tunable effective through its env
 path.
 """
@@ -592,6 +593,45 @@ def test_r8c_a_hardcoded_stopped_geometry_grades_the_same_in_any_host_zone(
 
     assert status != 0
     assert _verdict(root) == "timer_stopped"
+
+
+def test_r8c_a_utc_rendered_stopped_geometry_grades_the_same_in_any_host_zone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The stopped geometry as the compute control host (`Etc/UTC`) prints it: `... UTC`.
+
+    The idle is 10 h against the default 8 h stopped-dwell, so it sits inside
+    one New York offset of the bound: a host west of UTC that read the wall
+    time locally (EDT on this date, four hours) would see 6 h and grade `ok`.
+    The 15-day idle of the CST capture above could not show that misread.
+    """
+    now = datetime(2026, 9, 12, 15, 34, tzinfo=UTC)
+    properties = {
+        "UnitFileState": "enabled",
+        "ActiveState": "inactive",
+        "SubState": "dead",
+        "InactiveEnterTimestamp": "Sat 2026-09-12 05:34:00 UTC",
+        "NextElapseUSecRealtime": "",
+        "LastTriggerUSec": "Sat 2026-09-12 02:35:58 UTC",
+    }
+    outcomes = {}
+    for index, zone in enumerate(("America/New_York", "UTC")):
+        run_dir = tmp_path / f"zone-{index}"
+        run_dir.mkdir()
+        with _host_zone(zone):
+            status, root, _log = _run(
+                run_dir,
+                monkeypatch,
+                properties=properties,
+                now=now,
+                receipt=_write_refresh_receipt(run_dir, manifest_age_hours=5.0),
+            )
+        outcomes[zone] = (status != 0, _verdict(root))
+
+    assert outcomes == {
+        "America/New_York": (True, "timer_stopped"),
+        "UTC": (True, "timer_stopped"),
+    }
 
 
 # ---------------------------------------------------------------------------
