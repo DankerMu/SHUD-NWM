@@ -176,6 +176,16 @@ DEFAULT_RECEIPT_ROOT = "/scratch/frd_muziyao/nhms-prod/workspace/scheduler-stall
 DEFAULT_MAX_TRIGGER_AGE_MINUTES = 360
 DEFAULT_MAX_PASS_AGE_MINUTES = 360
 MIN_AGE_MINUTES = 240
+# The two age bounds above are upper bounds only, and an instant ahead of `now`
+# gives a negative age that no upper bound can fail on (#3484).  The last
+# trigger and the newest pass's `started_at` are written by this host's own
+# clock, so an instant more than this far after `now` means the probe's clock
+# and the clock (or zone) behind the instant disagree: unreadable evidence,
+# precedence 1, whether or not a pass is running.  Five minutes keeps the
+# sub-second negative ages of a probe firing in the same second as the
+# scheduler timer inside; a zone misread is at least fifteen minutes.  A
+# constant, not a tunable.
+FUTURE_INSTANT_TOLERANCE_MINUTES = 5
 # `resource_limit_blocked` holds only while its pass is the newest one, which
 # was measured at 4.5-27 minutes of idle lane.  The lookback floor must cover
 # the probe period (15 minutes) plus `RandomizedDelaySec=60` plus margin, or a
@@ -738,6 +748,22 @@ def parse_aware_iso8601(raw: str) -> datetime:
 
 def _age_minutes(now: datetime, moment: datetime) -> float:
     return round((now - moment).total_seconds() / 60.0, 4)
+
+
+def future_instant_error(label: str, moment: datetime, now: datetime) -> str | None:
+    """Name ``moment`` when it lies more than the tolerance after ``now``.
+
+    Strictly more: an instant exactly at the tolerance is graded as before.
+    Compared on the instants, not on a rounded age.
+    """
+
+    if moment - now <= timedelta(minutes=FUTURE_INSTANT_TOLERANCE_MINUTES):
+        return None
+    instant = moment.astimezone(UTC).isoformat().replace("+00:00", "Z")
+    return (
+        f"{label} {instant} is {_age_minutes(moment, now)} minutes after now, beyond the "
+        f"{FUTURE_INSTANT_TOLERANCE_MINUTES}-minute tolerance"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1661,7 +1687,9 @@ def grade(*, now: datetime, config: Config, observations: Observations) -> str:
     the operator has to fix now.
     """
 
-    # 1. Unreadable evidence can never fall through to healthy.
+    # 1. Unreadable evidence can never fall through to healthy.  That includes
+    #    a graded instant ahead of `now` beyond the tolerance, which `collect`
+    #    records ungated by `running` (#3484).
     if observations.evidence_errors:
         return VERDICT_PROBE_FAILED
 
@@ -1906,6 +1934,9 @@ def build_receipt(
             "last_trigger": _clip(observations.timer_properties.get("LastTriggerUSec", "")),
             "last_trigger_age_minutes": observations.last_trigger_age_minutes,
             "max_trigger_age_minutes": config.max_trigger_age_minutes,
+            # A last trigger more than this many minutes after `generated_at`
+            # is probe-failed evidence (#3484); `errors` names it.
+            "future_tolerance_minutes": FUTURE_INSTANT_TOLERANCE_MINUTES,
         },
         "service": {
             "unit": _clip(config.service_unit),
@@ -1929,6 +1960,8 @@ def build_receipt(
             ),
             "newest_pass_age_minutes": observations.newest_pass_age_minutes,
             "max_pass_age_minutes": config.max_pass_age_minutes,
+            # The same rule for `newest_started_at` (#3484).
+            "future_tolerance_minutes": FUTURE_INSTANT_TOLERANCE_MINUTES,
             "unreadable": unreadable_rows,
             "unreadable_truncated": unreadable_truncated,
         },
@@ -2190,8 +2223,15 @@ def collect(*, now: datetime, config: Config) -> Observations:
         )
     except ValueError as error:
         observations.evidence_errors.append(f"timer: LastTriggerUSec is unparseable: {error}")
+    # An instant ahead of `now` is checked here, at collection, and not in
+    # `grade`: verdicts 5 and 7 are gated on the service not running, and this
+    # rule must hold while a pass runs too (#3484).  The age stays as computed,
+    # negative, so the receipt shows the number.
     if observations.last_trigger is not None:
         observations.last_trigger_age_minutes = _age_minutes(now, observations.last_trigger)
+        ahead = future_instant_error("LastTriggerUSec", observations.last_trigger, now)
+        if ahead is not None:
+            observations.evidence_errors.append(f"timer: {ahead}")
 
     try:
         observations.records, observations.unreadable = read_pass_records(
@@ -2205,7 +2245,11 @@ def collect(*, now: datetime, config: Config) -> Observations:
         f"pass evidence: {message}" for message in observations.unreadable
     )
     if observations.records:
-        observations.newest_pass_age_minutes = _age_minutes(now, observations.records[0].started_at)
+        newest = observations.records[0]
+        observations.newest_pass_age_minutes = _age_minutes(now, newest.started_at)
+        ahead = future_instant_error(f"{newest.name} started_at", newest.started_at, now)
+        if ahead is not None:
+            observations.evidence_errors.append(f"pass evidence: {ahead}")
 
     try:
         observations.tracker_entries, observations.tracker_present = read_tracker_entries(

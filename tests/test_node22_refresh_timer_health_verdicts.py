@@ -6,6 +6,17 @@ The healthy lane, the stopped-vs-not-enabled split and
 the operator dwell, the unscheduled active timer, manifest freshness and
 precedence, and fail-closed grading of unreadable systemd or receipt evidence.
 
+Issue #3484 adds R8d (OpenSpec change
+``future-instants-are-untrustworthy-probe-evidence``): an inactive-enter time
+or a manifest instant more than five minutes after ``now`` is ``probe_failed``,
+first in the precedence order, and an instant at or under five minutes ahead
+grades as before.  The history-fallback source is covered by the R8d cases in
+``test_node22_refresh_timer_health_history.py``.  Mutants it was built to red
+on: the inactive-enter check removed; the manifest check removed; the
+comparison made ``>=`` (the exactly-at cases); the manifest check moved below
+the stopped-timer step (the outranks case); the tolerance widened to 300
+minutes.
+
 Every test drives the probe through a fake ``systemctl`` shim that records each
 invocation, a pinned clock (``--now``), and a temporary receipt root.  No real
 systemd, no production path, no network. Test anchors are the Invariant Matrix
@@ -20,6 +31,7 @@ from pathlib import Path
 
 import pytest
 
+from scripts import node22_refresh_timer_health as probe
 from tests.node22_refresh_timer_health_helpers import (
     NOW,
     _properties,
@@ -375,6 +387,111 @@ def test_r8b_inactive_without_a_parseable_instant_is_probe_failed(
 
     assert status != 0
     assert _verdict(root) == "probe_failed"
+
+
+# ---------------------------------------------------------------------------
+# R8d -- an instant ahead of the probe's clock is untrustworthy evidence (#3484)
+# ---------------------------------------------------------------------------
+
+
+def _receipt_document(root: Path) -> dict:
+    return json.loads((root / "latest.json").read_text())
+
+
+def test_r8d_a_timer_that_became_inactive_in_the_future_is_probe_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two hours ahead: the idle time is -2 h, never past the dwell, so before
+    #3484 this graded `ok`.  Neither `timer_stopped` nor `ok` may answer."""
+    inactive_enter = _systemd_timestamp(NOW + timedelta(hours=2))
+    status, root, _log = _run(
+        tmp_path,
+        monkeypatch,
+        properties=_properties(
+            active_state="inactive", sub_state="dead", inactive_enter=inactive_enter, next_elapse=""
+        ),
+    )
+    receipt = _receipt_document(root)
+
+    assert (status, receipt["verdict"]) == (1, "probe_failed")
+    assert receipt["inactive_enter_timestamp"] == inactive_enter
+    assert receipt["generated_at"] == "2026-09-12T15:34:00Z"
+    assert receipt["future_tolerance_minutes"] == 5
+
+
+def test_r8d_a_manifest_dated_in_the_future_is_probe_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Timer healthy, manifest six minutes ahead: age -0.1 h, which no upper
+    bound fails on."""
+    status, root, _log = _run(
+        tmp_path,
+        monkeypatch,
+        receipt=_write_refresh_receipt(
+            tmp_path, manifest_age_hours=0.0, anchor=NOW + timedelta(minutes=6)
+        ),
+    )
+    receipt = _receipt_document(root)
+
+    assert (status, receipt["verdict"]) == (1, "probe_failed")
+    assert receipt["manifest_age_hours"] == -0.1
+    assert receipt["manifest_source"] == "latest"
+    assert receipt["future_tolerance_minutes"] == 5
+
+
+def test_r8d_a_future_manifest_outranks_a_stopped_timer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Untrustworthy evidence goes first, above `timer_stopped` (step 3), even
+    though the stopped timer alone would also fail the tick."""
+    status, root, _log = _run(
+        tmp_path,
+        monkeypatch,
+        properties=_properties(
+            active_state="inactive",
+            sub_state="dead",
+            inactive_enter=_systemd_timestamp(NOW - timedelta(days=6)),
+            next_elapse="",
+        ),
+        receipt=_write_refresh_receipt(
+            tmp_path, manifest_age_hours=0.0, anchor=NOW + timedelta(hours=2)
+        ),
+    )
+
+    assert status == 1
+    assert _verdict(root) == "probe_failed"
+
+
+@pytest.mark.parametrize("minutes_ahead", [4, 5], ids=["inside", "exactly_at"])
+@pytest.mark.parametrize("instant", ["manifest", "inactive_enter"])
+def test_r8d_an_instant_ahead_by_the_tolerance_or_less_is_graded_as_before(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, instant: str, minutes_ahead: int
+) -> None:
+    """Strictly more than five minutes is untrustworthy; at or under it the
+    signals grade exactly as for an instant in the past: here `ok`."""
+    ahead = NOW + timedelta(minutes=minutes_ahead)
+    if instant == "manifest":
+        properties = _properties()
+        receipt = _write_refresh_receipt(tmp_path, manifest_age_hours=0.0, anchor=ahead)
+    else:
+        properties = _properties(
+            active_state="inactive",
+            sub_state="dead",
+            inactive_enter=_systemd_timestamp(ahead),
+            next_elapse="",
+        )
+        receipt = _write_refresh_receipt(tmp_path)
+
+    status, root, _log = _run(tmp_path, monkeypatch, properties=properties, receipt=receipt)
+
+    assert status == 0
+    assert _verdict(root) == "ok"
+
+
+def test_r8d_the_tolerance_is_a_five_minute_constant_with_no_env_seam() -> None:
+    assert probe.FUTURE_INSTANT_TOLERANCE_MINUTES == 5
+    env_values = [value for name, value in vars(probe).items() if name.startswith("ENV_")]
+    assert not [value for value in env_values if "TOLERANCE" in value or "FUTURE" in value]
 
 
 def test_r9c_missing_refresh_receipt_with_no_history_is_manifest_unavailable(
