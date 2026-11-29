@@ -22,6 +22,11 @@ coexist in desktop form. The mobile sheet form is stated by `mobile-curve-sheet`
 - **AND** popup 不为 `Press` 绘制可用曲线，除非未来 route 明确重新提供该变量
 - **AND** in desktop form the window is draggable by its header or drag handle
 
+#### Scenario: 代站曲线的质量标记如实显示
+- **WHEN** 某变量某来源的 station-series 带有非 ok 的质量标记、被截断，或渲染点数少于上报点数
+- **THEN** popup 在该变量上为该来源显示 `<源> QC <标记>`、`<源> truncated` 或 `<源> capped <渲染点数>/<上报点数>` 徽标
+- **AND** 没有这些情况的来源不显示徽标
+
 #### Scenario: 代站身份不符空态
 - **WHEN** station-series 的 station_id/model_id/source_id/cycle_time 与选中产品身份不一致
 - **THEN** popup 显示身份不符空态，不绘制曲线

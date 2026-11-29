@@ -75,4 +75,4 @@ Pre-M26 `/hydro-met` legacy redirect-era station list/search/variable-filter evi
 
 #### Scenario: 新流域自动纳入全国总览
 - **WHEN** 后端发现接口返回新增流域，用户打开当前 `/` 单图展示入口或通过 `/hydro-met` legacy redirect alias 进入
-- **THEN** 该流域与其余流域一同纳入全国总览：气象代站图层的取数范围和点击流域边界定位的范围都包含它；前端代码无需修改
+- **THEN** 该流域与其余流域一同纳入全国总览：气象代站图层的取数范围包含它；前端代码无需修改

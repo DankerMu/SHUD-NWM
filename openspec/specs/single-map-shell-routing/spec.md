@@ -44,7 +44,7 @@ gating.
 
 #### Scenario: 缺 basin 上下文的 segment 深链 honest 处理
 - **WHEN** 用户访问 `/segments/:segmentId` 但无法从 query 解析出所属 basin
-- **THEN** 落到 `/?segmentId=:segmentId`，单页以 honest 空态提示需选择流域，MUST NOT 伪造选中河段或乱指流域
+- **THEN** 落到 `/?segmentId=:segmentId`，单页渲染全国总览，不打开河段曲线窗，MUST NOT 伪造选中河段或乱指流域
 
 ### Requirement: 运维路由保留且 RBAC 不变
 

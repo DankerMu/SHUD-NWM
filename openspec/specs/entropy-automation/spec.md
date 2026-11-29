@@ -90,15 +90,15 @@ with a mirror — SHALL be unchanged.
 
 ### Requirement: Initial governance CI is non-blocking
 
-The first governance automation workflow SHALL report entropy findings without failing PRs for known existing issues.
+The `entropy-audit` job of `.github/workflows/governance.yml` SHALL run the audit in report mode and SHALL NOT fail a PR on any finding. In that workflow only the `production-topology-hard-gate` job fails a PR, on the findings the next requirement names.
 
 #### Scenario: known legacy token exists during initial rollout
-- **WHEN** the governance workflow detects an existing legacy token
-- **THEN** it records the finding in the report but does not fail CI during non-blocking rollout
+- **WHEN** the `entropy-audit` job detects an existing legacy token
+- **THEN** it records the finding in the report and does not fail CI
 
 ### Requirement: Stable role-boundary violations can become hard gates
 
-After baseline cleanup, selected stable invariants SHALL be eligible for hard-fail enforcement.
+Hard-gate mode (`--mode hard-gate`, run by the `production-topology-hard-gate` job) SHALL fail on a finding that carries no allowlist reason and whose check id is in `HARD_GATE_CHECK_IDS`.
 
 #### Scenario: display env includes compute-only env
 - **WHEN** a display env file contains compute-only env such as `WORKSPACE_ROOT`, `SHUD_EXECUTABLE`, or `SLURM_GATEWAY_URL`
@@ -118,16 +118,16 @@ After baseline cleanup, selected stable invariants SHALL be eligible for hard-fa
 
 #### Scenario: OpenAPI and generated frontend types drift
 - **WHEN** generated frontend types do not match `openapi/nhms.v1.yaml`
-- **THEN** the hard-gate mode fails or delegates to the existing contract drift gate and reports the failure under `shared_contract`
+- **THEN** the hard-gate mode fails only when either file is missing (`openapi-frontend-types-presence`); a content mismatch is not detected by the audit, which records an allowlisted `openapi-frontend-types-delegated` finding under `shared_contract` pointing at `tests/test_openapi_drift.py` and `pnpm check:api-types`, the gates that fail CI on drift
 
 #### Scenario: paused CI job uses hidden false condition
 - **WHEN** a workflow job is disabled by `&& false`
-- **THEN** the hard-gate mode fails after the non-blocking rollout period
+- **THEN** the hard-gate mode fails the check (`paused-workflow-condition`)
 
 #### Scenario: Makefile command discipline regresses
 - **WHEN** Makefile Python/lint targets invoke system `python`, `pytest`, or `ruff` instead of `uv run`
-- **THEN** the hard-gate mode fails after Governance-0 has landed
+- **THEN** the hard-gate mode fails the check (`makefile-toolchain-discipline`)
 
 #### Scenario: tracked agent or frontend artifact ownership drifts
 - **WHEN** `.agents`, `.codex`, or frontend artifact paths conflict with the documented ownership policy
-- **THEN** the hard-gate mode fails after Governance-3 has landed
+- **THEN** the hard-gate mode fails the check (`agent-artifact-ownership-policy`)

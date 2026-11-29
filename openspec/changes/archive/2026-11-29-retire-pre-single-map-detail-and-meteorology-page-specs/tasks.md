@@ -34,6 +34,13 @@
   `responsive-screenshot-evidence` and of `visual-regression-governance` by hand.
   `responsive-screenshot-evidence` keeps both of its requirements under the block.
 
+- [x] 2.4 After review, by hand in the main specs: `single-map-shell-routing` scenario "缺 basin 上下文的 segment 深链
+  honest 处理" no longer promises a prompt to pick a basin (there is no selector; the page renders the national
+  overview and opens no river window); `hydromet-multibasin-display` scenario "新流域自动纳入全国总览" drops the
+  basin-boundary click (no boundary is drawn); `map-feature-popups` gains scenario "代站曲线的质量标记如实显示" (the QC,
+  truncated and capped badges of the station popup, whose only statement was in the retired
+  `meteorology-station-page`); the Purpose of `responsive-screenshot-evidence` puts the #2436 rule in the past.
+
 ## Evidence Floor
 
 - [x] `openspec validate retire-pre-single-map-detail-and-meteorology-page-specs --strict --no-interactive`

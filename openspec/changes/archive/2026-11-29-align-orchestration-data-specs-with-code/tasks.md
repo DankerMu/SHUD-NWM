@@ -57,6 +57,10 @@ archive, in the same push.
 - [x] 2.4 `node27-raw-retention`: scenario "unset selects every lane" retitled "unset selects the
   three legacy lanes and not forcing" in the main spec.
 
+- [x] 2.5 `dependency-chain-automation`, "Six-stage lazy submit orchestration": one paragraph added to the body of
+  the main spec after review — a configured terminal stage cuts the chain as `stages_through` does, and the stage
+  numbers name positions in the uncut chain.
+
 Tasks 2.2 to 2.4 are applied together as exact-once replacements, and nothing is written unless all
 three apply.
 

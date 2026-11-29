@@ -13,6 +13,8 @@ the journal.
 
 The orchestrator SHALL submit stages one at a time, polling sacct for completion before deciding whether to submit the next stage. Stages are NOT submitted upfront.
 
+With no terminal stage configured the chain is the six stages of `M3_STAGES`. A configured terminal stage cuts it the way `stages_through` does: a stage name ends the chain at that stage, and `forecast_state_save_qc` (the production setting of the compute role) submits `convert_canonical`, `produce_forcing_array`, `run_shud_forecast_array` and `save_state_snapshot_array` only. The stage numbers in this capability name positions in the uncut chain.
+
 #### Scenario: All six stages are submitted lazily in sequence
 
 - **WHEN** the orchestrator triggers a forecast cycle

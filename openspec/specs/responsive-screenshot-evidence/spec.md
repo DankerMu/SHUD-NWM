@@ -2,9 +2,9 @@
 
 ## Purpose
 Define the screenshot evidence that visual conformance produces: a named route and viewport matrix, per-artifact
-metadata with manifest entries, overlap assertions, and a bounded evidence directory. Live browser receipts for maps
-that use an external basemap provider declare whether their origin is on the provider key allowlist, never contain the
-key, and cannot count a visible map-source error as a pass.
+metadata with manifest entries, overlap assertions, and a bounded evidence directory. It also keeps the #2436 rule for
+live browser receipts of maps on an external basemap provider (origin authorization declared, key never recorded, a
+visible map-source error never a pass), written before the same-origin basemap proxy (#2550).
 
 Archive status:
 - status: historical baseline

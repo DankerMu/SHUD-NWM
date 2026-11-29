@@ -57,6 +57,12 @@ archive.
   `#### Scenario: IFS 降水 mm/step 转 mm/day` to
   `#### Scenario: IFS 降水 canonical mm/day 直通`.
 
+- [x] 2.6 `openspec/specs/entropy-automation/spec.md`, after review: the two
+  re-added requirements say what the two jobs of `governance.yml` do today
+  (report mode never fails; hard-gate mode fails on unallowlisted findings
+  of `HARD_GATE_CHECK_IDS`); the OpenAPI scenario says the audit checks
+  presence only and delegates drift; the rollout-relative wording is gone.
+
 ## Evidence Floor
 
 - `openspec validate align-api-model-ifs-governance-specs-with-code --strict --no-interactive`
