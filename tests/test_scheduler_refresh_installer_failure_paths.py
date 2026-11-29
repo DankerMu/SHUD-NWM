@@ -568,3 +568,114 @@ def test_a_failed_reinstall_is_backed_out_to_the_recorded_baseline(rig: Rig) -> 
     assert result.stdout == ""
     assert {unit: (rig.unit_dir / unit).read_bytes() for unit in REFRESH_UNITS} == seeded
     assert rig.unit(TIMER) == ("disabled", "inactive")
+
+
+# ---------------------------------------------------------------------------
+# #3446 -- a host with no restore baseline: armed by hand, no state root at all
+# (the compute control host as of 2026-11-27).  Each case starts from that
+# geometry afresh: every action creates the state root before anything else, so
+# one refused call already removes the "directory absent" of the next.
+# ---------------------------------------------------------------------------
+
+# The marker the runbook section states for the first `--install` after a
+# manual disarm (`disabled\tinactive\nstatic\tinactive\n`), typed from the text.
+FIRST_PROCEDURE_REFRESH_BEFORE = b"disabled\tinactive\nstatic\tinactive\n"
+
+
+def _armed_without_a_baseline(rig: Rig) -> dict[str, bytes]:
+    """Timer armed by hand, service static/inactive, the repository's units
+    deployed, and no `install-state/` directory.  Returns the deployed bytes."""
+    rig.unit_dir.mkdir(mode=0o700)
+    deployed = {}
+    for unit in REFRESH_UNITS:
+        deployed[unit] = (rig.repo / "infra" / "systemd" / unit).read_bytes()
+        (rig.unit_dir / unit).write_bytes(deployed[unit])
+    assert rig.operator_systemctl("enable", "--now", TIMER) == 0
+    assert rig.unit(TIMER) == ("enabled", "active")
+    assert rig.unit(SERVICE) == ("static", "inactive")
+    assert not rig.state_root.exists()
+    return deployed
+
+
+def _deployed(rig: Rig) -> dict[str, bytes]:
+    return {unit: (rig.unit_dir / unit).read_bytes() for unit in REFRESH_UNITS}
+
+
+def test_first_procedure_install_on_an_armed_host_without_a_baseline_refuses(rig: Rig) -> None:
+    deployed = _armed_without_a_baseline(rig)
+    before = rig.snapshot()
+
+    refused = rig.run("--install")
+
+    assert refused.returncode == 1
+    assert refused.stdout == ""
+    assert f"refusing --install: {TIMER} is enabled/active; run --rollback first" in refused.stderr
+    assert refused.mutating() == [], refused.trace
+    assert _deployed(rig) == deployed
+    assert rig.snapshot() == before
+    assert rig.unit(TIMER) == ("enabled", "active")
+    assert rig.unit(SERVICE) == ("static", "inactive")
+    # The state root is created at the start of the action, even a refused one.
+    assert rig.state_root.is_dir()
+    assert list(rig.state_root.iterdir()) == []
+
+
+def test_first_procedure_rollback_on_an_armed_host_without_a_baseline_refuses(rig: Rig) -> None:
+    deployed = _armed_without_a_baseline(rig)
+    before = rig.snapshot()
+
+    refused = rig.run("--rollback")
+
+    assert refused.returncode == 1
+    assert refused.stdout == ""
+    assert f"no recorded refresh baseline at {rig.state_root / 'refresh.before'}" in refused.stderr
+    assert refused.mutating() == [], refused.trace
+    assert _deployed(rig) == deployed
+    assert rig.snapshot() == before
+    assert rig.unit(TIMER) == ("enabled", "active")
+    assert rig.unit(SERVICE) == ("static", "inactive")
+    assert rig.state_root.is_dir()
+    assert list(rig.state_root.iterdir()) == []
+
+
+def test_first_procedure_manual_disarm_then_install_enable_rollback_records_and_restores_the_disarmed_lane(
+    rig: Rig,
+) -> None:
+    deployed = _armed_without_a_baseline(rig)
+    scheduler = {unit: rig.unit(unit) for unit in (SCHEDULER_TIMER, SCHEDULER_SERVICE)}
+
+    assert rig.operator_systemctl("disable", "--now", TIMER) == 0
+    assert rig.unit(TIMER) == ("disabled", "inactive")
+    installed = rig.run("--install")
+
+    assert installed.returncode == 0, installed.stderr
+    assert installed.stdout == STATUS["--install"]
+    assert (rig.state_root / "refresh.before").read_bytes() == FIRST_PROCEDURE_REFRESH_BEFORE
+    for unit in REFRESH_UNITS:
+        assert (rig.state_root / f"{unit}.before").is_file(), unit
+        assert (rig.state_root / f"{unit}.before").read_bytes() == deployed[unit], unit
+    assert rig.unit(TIMER) == ("disabled", "inactive")
+    assert {unit: rig.unit(unit) for unit in scheduler} == scheduler
+
+    enabled = rig.run("--enable")
+
+    assert enabled.returncode == 0, enabled.stderr
+    assert enabled.stdout == STATUS["--enable"]
+    assert rig.unit(TIMER) == ("enabled", "active")
+
+    rolled_back = rig.run("--rollback")
+
+    assert rolled_back.returncode == 0, rolled_back.stderr
+    assert rolled_back.stdout == STATUS["--rollback"]
+    assert rig.unit(TIMER) == ("disabled", "inactive")
+    assert rig.unit(SERVICE) == ("static", "inactive")
+    assert [line for line in rolled_back.mutating() if line.split()[0] in {"enable", "start"}] == []
+    for unit in REFRESH_UNITS:
+        assert (rig.unit_dir / unit).is_file(), unit
+        assert (rig.unit_dir / unit).read_bytes() == (rig.state_root / f"{unit}.before").read_bytes(), unit
+    assert (rig.state_root / "refresh.before").read_bytes() == FIRST_PROCEDURE_REFRESH_BEFORE
+    assert {unit: rig.unit(unit) for unit in scheduler} == scheduler
+    for result in (installed, enabled, rolled_back):
+        for line in result.trace:
+            if SCHEDULER_TIMER in line or SCHEDULER_SERVICE in line:
+                assert line.split()[0] in {"is-enabled", "is-active"}, line

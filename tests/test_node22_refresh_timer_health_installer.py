@@ -961,3 +961,118 @@ def test_the_main_shell_guard_keeps_a_substitution_failure_from_restoring(tmp_pa
     assert _restores(after) == [f"--user disable {PROBE_TIMER}", f"--user stop {PROBE_TIMER}"], after
     for query in PROTECTED_QUERIES:
         assert after.count(query) == 1, (query, after)
+
+
+# ---------------------------------------------------------------------------
+# #3446 -- a host with no restore baseline: probe armed by hand, service
+# static/inactive, the repository's probe units deployed, and no state root at
+# all (the compute control host as of 2026-11-27).  Each case starts from that
+# geometry afresh: every action creates the state root first.
+# ---------------------------------------------------------------------------
+
+# The fake shares one state between both probe units; the service's own answer
+# is pinned per call to what a real user manager reports for it.
+STATIC_PROBE_SERVICE = {"is-enabled": "static", "is-active": "inactive"}
+
+
+def _operator_systemctl(tmp_path: Path, *args: str) -> int:
+    """One `systemctl --user <args>` typed by an operator, outside any installer run."""
+    script, _log = _installer_fake_systemctl(tmp_path)
+    environment = {key: value for key, value in os.environ.items() if not key.startswith("NHMS_FAKE_")}
+    return subprocess.run(
+        [str(script), "--user", *args], env=environment, capture_output=True, text=True, check=False
+    ).returncode
+
+
+def _probe_armed_without_a_baseline(tmp_path: Path) -> dict[str, bytes]:
+    systemd_root = Path(__file__).resolve().parents[1] / "infra" / "systemd"
+    (tmp_path / "units").mkdir()
+    deployed = {}
+    for unit in PROBE_UNITS:
+        deployed[unit] = (systemd_root / unit).read_bytes()
+        (tmp_path / "units" / unit).write_bytes(deployed[unit])
+    assert _operator_systemctl(tmp_path, "enable", "--now", PROBE_TIMER) == 0
+    assert _probe_timer_state(tmp_path) == ("enabled", "active")
+    assert not (tmp_path / "install-state").exists()
+    (tmp_path / "installer-systemctl.log").write_text("")  # the fake appends; drop the operator's calls
+    return deployed
+
+
+def _probe_units_on_disk(tmp_path: Path) -> dict[str, bytes]:
+    return {
+        unit: (tmp_path / "units" / unit).read_bytes() for unit in PROBE_UNITS if (tmp_path / "units" / unit).exists()
+    }
+
+
+def test_first_procedure_probe_install_on_an_armed_host_without_a_baseline_refuses(tmp_path: Path) -> None:
+    deployed = _probe_armed_without_a_baseline(tmp_path)
+
+    completed, log = _run_installer(tmp_path, "--install", service_answers=STATIC_PROBE_SERVICE)
+    mutated = [line for line in log.read_text().splitlines() if line.split()[1] in MUTATING_PROBE_VERBS]
+
+    assert completed.returncode == 1
+    assert completed.stdout == ""
+    assert f"refusing --install: {PROBE_TIMER} is enabled/active; run --rollback first" in completed.stderr
+    assert mutated == []
+    assert _probe_units_on_disk(tmp_path) == deployed
+    assert _probe_timer_state(tmp_path) == ("enabled", "active")
+    # The state root is created at the start of the action; the refusal comes
+    # before the protected capture, so not even `protected.before` is written.
+    assert (tmp_path / "install-state").is_dir()
+    assert list((tmp_path / "install-state").iterdir()) == []
+
+
+def test_rollback_without_a_baseline_deletes_the_live_probe_units(tmp_path: Path) -> None:
+    """WARNING pinned on purpose (#3446, owner decision 2026-11-29): with no
+    `install.baseline`, `--rollback` checks nothing, disarms the watching probe
+    and deletes both deployed unit files, then reports success.  The runbook's
+    first-baseline procedure therefore never runs it there; if this behaviour
+    changes, that runbook section has to change with it."""
+    deployed = _probe_armed_without_a_baseline(tmp_path)
+    assert set(_probe_units_on_disk(tmp_path)) == set(deployed)
+
+    completed, log = _run_installer(tmp_path, "--rollback", service_answers=STATIC_PROBE_SERVICE)
+
+    assert completed.returncode == 0, completed.stderr
+    assert json.loads(completed.stdout) == {"status": "rolled_back", "protected_unchanged": True}
+    assert f"--user disable --now {PROBE_TIMER}" in log.read_text().splitlines()
+    assert _probe_units_on_disk(tmp_path) == {}
+    assert _probe_timer_state(tmp_path) == ("disabled", "inactive")
+    assert sorted(path.name for path in (tmp_path / "install-state").iterdir()) == ["protected.before"]
+
+
+def test_first_procedure_probe_manual_disarm_then_install_enable_rollback_restores_the_files(
+    tmp_path: Path,
+) -> None:
+    deployed = _probe_armed_without_a_baseline(tmp_path)
+    state_root = tmp_path / "install-state"
+
+    assert _operator_systemctl(tmp_path, "disable", "--now", PROBE_TIMER) == 0
+    assert _probe_timer_state(tmp_path) == ("disabled", "inactive")
+    installed, _log = _run_installer(tmp_path, "--install", service_answers=STATIC_PROBE_SERVICE)
+
+    assert installed.returncode == 0, installed.stderr
+    assert json.loads(installed.stdout) == {"status": "installed_stopped", "protected_unchanged": True}
+    assert (state_root / "install.baseline").is_file()
+    for unit in PROBE_UNITS:
+        assert (state_root / f"{unit}.before").is_file(), unit
+        assert (state_root / f"{unit}.before").read_bytes() == deployed[unit], unit
+    assert _probe_timer_state(tmp_path) == ("disabled", "inactive")
+
+    enabled, enable_log = _run_installer(tmp_path, "--enable", service_answers=STATIC_PROBE_SERVICE)
+
+    assert enabled.returncode == 0, enabled.stderr
+    assert json.loads(enabled.stdout)["status"] == "enabled_active"
+    assert _probe_timer_state(tmp_path) == ("enabled", "active")
+
+    enable_log.write_text("")  # the fake appends; read only the rollback
+    rolled_back, log = _run_installer(tmp_path, "--rollback", service_answers=STATIC_PROBE_SERVICE)
+
+    assert rolled_back.returncode == 0, rolled_back.stderr
+    assert json.loads(rolled_back.stdout) == {"status": "rolled_back", "protected_unchanged": True}
+    assert _probe_timer_state(tmp_path) == ("disabled", "inactive")
+    assert [line for line in log.read_text().splitlines() if line.startswith(("--user enable", "--user start"))] == []
+    assert _probe_units_on_disk(tmp_path) == {
+        unit: (state_root / f"{unit}.before").read_bytes() for unit in PROBE_UNITS
+    }
+    assert set(_probe_units_on_disk(tmp_path)) == set(PROBE_UNITS)
