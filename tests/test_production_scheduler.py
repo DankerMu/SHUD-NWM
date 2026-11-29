@@ -29893,6 +29893,99 @@ def test_output_absence_recompute_is_blocked_when_the_recorded_forcing_package_i
     assert blocked[candidate.candidate_id]["reason"] == "missing_forcing_package_uri"
 
 
+def _output_absence_recompute_state(*, failed_stage: str, **extra: Any) -> dict[str, Any]:
+    # The recompute geometry with a code in the approved set and an unexhausted budget (#3478 question 2).
+    return {
+        **_out_of_memory_failure_state(failed_stage=failed_stage, durable_shud_output_exists=False),
+        "error_code": "NODE_FAILURE",
+        **extra,
+    }
+
+
+@pytest.mark.usefixtures("recorded_forcing_package_present")
+@pytest.mark.parametrize(
+    "marker",
+    [{"permanent": True}, {"retryable": True, "permanent": True}],
+    ids=["permanent", "retryable_and_permanent"],
+)
+def test_explicit_top_level_permanent_stops_the_output_absence_recompute(marker: dict[str, Any]) -> None:
+    candidate = _scheduler_candidate_fixture()
+    state = _output_absence_recompute_state(failed_stage="state_save_qc", **marker)
+
+    decision = scheduler_module._candidate_state_decision(candidate, state)
+
+    assert decision is not None
+    assert (decision.action, decision.reason) == ("blocked", "permanent_failure_guard")
+    assert decision.evidence.get("decision") != "retry_missing_forecast_output"
+    assert (
+        scheduler_state_failure_module._missing_forecast_output_recompute_evidence(
+            candidate, state, {"candidate_id": candidate.candidate_id}
+        )
+        is None
+    )
+
+
+@pytest.mark.usefixtures("recorded_forcing_package_present")
+@pytest.mark.parametrize("permanent", [False, "true", None], ids=["false", "non_boolean_true", "absent"])
+def test_output_absence_recompute_reads_only_an_explicit_boolean_permanent_key(permanent: object) -> None:
+    candidate = _scheduler_candidate_fixture()
+    extra = {} if permanent is None else {"permanent": permanent}
+    state = _output_absence_recompute_state(failed_stage="state_save_qc", **extra)
+    assert ("permanent" in state) is (permanent is not None)
+
+    decision = scheduler_module._candidate_state_decision(candidate, state)
+
+    assert decision is not None
+    assert (decision.action, decision.reason) == ("retry", "recompute_forecast_after_missing_output")
+    assert decision.evidence["decision"] == "retry_missing_forecast_output"
+    assert decision.evidence["restart_stage"] == "forecast"
+
+
+@pytest.mark.usefixtures("recorded_forcing_package_present")
+@pytest.mark.parametrize(
+    ("failed_stage", "expected_reason"),
+    [
+        ("parse", "permanent_failure_guard"),
+        ("state_save_qc", "permanent_failure_guard"),
+        ("publish", "permanent_failure_guard"),
+        ("copyback", "missing_copyback_source"),
+    ],
+)
+def test_explicit_top_level_permanent_stops_the_recompute_for_each_downstream_stage(
+    failed_stage: str, expected_reason: str
+) -> None:
+    candidate = _scheduler_candidate_fixture()
+    state = _output_absence_recompute_state(failed_stage=failed_stage, permanent=True)
+
+    decision = scheduler_module._candidate_state_decision(candidate, state)
+
+    assert decision is not None
+    assert (decision.action, decision.reason) == ("blocked", expected_reason)
+    assert decision.evidence.get("decision") != "retry_missing_forecast_output"
+    if failed_stage == "copyback":
+        # The helper records no copyback source; the guard now guards the ordinary failure retry.
+        assert decision.evidence["artifact_guard"]["planned_retry_decision"] == "retry_failed"
+
+
+def test_explicit_top_level_permanent_stops_the_recompute_before_the_forcing_package_guard(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    # The empty store of ``test_output_absence_recompute_is_blocked_when_the_recorded_forcing_package_is_absent``:
+    # without the marker this state is ``missing_forcing_package_uri``.
+    object_store_root = tmp_path / "object-store"
+    object_store_root.mkdir()
+    monkeypatch.setenv("OBJECT_STORE_ROOT", str(object_store_root))
+    candidate = _scheduler_candidate_fixture()
+    state = _output_absence_recompute_state(failed_stage="state_save_qc", permanent=True)
+
+    decision = scheduler_module._candidate_state_decision(candidate, state)
+
+    assert decision is not None
+    assert (decision.action, decision.reason) == ("blocked", "permanent_failure_guard")
+    assert decision.evidence.get("decision") != "retry_missing_forecast_output"
+
+
 def test_completed_upstream_stage_channel_never_sees_a_failure_state() -> None:
     # Seam 10 / design D2b: the completed-upstream-stage channel excludes itself
     # from failure states via ``_state_has_failure_signal``, which is why it needs
