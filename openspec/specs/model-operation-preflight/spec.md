@@ -1,7 +1,10 @@
 # model-operation-preflight Specification
 
 ## Purpose
-TBD - created by archiving change m18-model-asset-operations. Update Purpose after archive.
+Define the preflight that every model lifecycle operation runs before changing active or deprecated state: its output
+of scope, lineage, package evidence, downstream impact, blockers and warnings, and the conditions that block mutation,
+namely incompatible lineage, unsafe package sources, leaving a required basin without an active model, and the
+legacy-reactivation guard.
 ## Requirements
 ### Requirement: Model Operation Preflight
 

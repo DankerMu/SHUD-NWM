@@ -1,7 +1,10 @@
 # map-first-layout-conformance Specification
 
 ## Purpose
-TBD - created by archiving change m15-frontend-visual-conformance. Update Purpose after archive.
+Pin the desktop layout of map-first pages: header and bottom control bar heights, map dominance, no horizontal body
+scroll, panels, legend and notices that never cover the control bar or map controls, and a control bar clear of the
+map attribution. Operational pages scroll inside their own container while the window stays still, and the timeline
+stays within the control bar's box.
 
 ## Requirements
 

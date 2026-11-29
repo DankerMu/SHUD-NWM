@@ -1,7 +1,10 @@
 # latest-product-multibasin Specification
 
 ## Purpose
-TBD - created by archiving change m25-multibasin-frontend-production. Update Purpose after archive.
+Define the latest-product query across basins: it selects the product by `basin_id`, defaults to `basins_qhh` when
+none is given so existing callers keep working, hard-codes no basin in filters or responses, and matches a strict
+identity exactly within the requested basin. A basin without a ready run, or a strict identity absent from that basin,
+answers unavailable, never another basin's product or another run.
 ## Requirements
 ### Requirement: latest-product 按 basin_id 参数化
 

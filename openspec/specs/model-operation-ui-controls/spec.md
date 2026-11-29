@@ -1,7 +1,9 @@
 # model-operation-ui-controls Specification
 
 ## Purpose
-TBD - created by archiving change m18-model-asset-operations. Update Purpose after archive.
+Define how the model asset page exposes lifecycle controls: activate, deactivate, switch and rollback appear only for
+authorized roles and according to current state and preflight availability, other roles see them hidden or disabled
+while backend denial stays authoritative, and a preflight blocker is shown in detail with model state left unchanged.
 ## Requirements
 ### Requirement: Model Operation UI Controls
 The model asset UI SHALL expose lifecycle controls only for authorized roles and show preflight/audit outcomes clearly.

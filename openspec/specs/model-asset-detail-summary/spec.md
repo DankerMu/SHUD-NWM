@@ -1,7 +1,10 @@
 # model-asset-detail-summary Specification
 
 ## Purpose
-TBD - created by archiving change m14-model-asset-management-ui. Update Purpose after archive.
+Define the detail summary for a selected model asset: six KPI cards in a fixed order plus metadata fields, mapped from
+the public model response. Local paths and sensitive URI components are redacted wherever lineage appears, including
+nested structures and tooltips, and missing values display as unavailable instead of invented identifiers, checksums
+or areas.
 ## Requirements
 ### Requirement: Model asset detail summary
 The selected model detail SHALL show six KPI cards and metadata fields from the public model response.

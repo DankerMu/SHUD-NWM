@@ -1,7 +1,10 @@
 # meteorology-grid-layer-contract Specification
 
 ## Purpose
-TBD - created by archiving change m13-meteorology-products-ui. Update Purpose after archive.
+Define the renderer-neutral metadata contract for meteorology grid products: variables, sources, valid times, units,
+resolutions, bounding box, tile and query URL templates, comparison support and restricted or unavailable reasons. The
+grid page drives tiles, queries, area statistics and the timeline from this contract alone, and disables or validates
+instead of fabricating values when a product is restricted, empty or out of bounds.
 ## Requirements
 ### Requirement: Meteorology grid metadata contract
 The system SHALL provide renderer-neutral metadata for variables PRCP/TEMP/RH/wind/Rn/Press, sources GFS/IFS/ERA5/CLDAS/Best Available, valid times, units, native time resolution, spatial resolution, bbox, tile URL templates, grid-cell query URLs, area-stat query URLs, comparison support, and restricted/unavailable reasons.

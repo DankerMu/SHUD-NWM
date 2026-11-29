@@ -1,7 +1,10 @@
 # model-asset-tree-browser Specification
 
 ## Purpose
-TBD - created by archiving change m14-model-asset-management-ui. Update Purpose after archive.
+Define the searchable basin and model tree of the model asset page: models grouped by basin, active models
+highlighted, filters applied, and the selection preserved in URL state. An empty registry and a search without matches
+show explicit messages, and a selection excluded by the current filter is cleared or marked out-of-filter so no stale
+detail is displayed.
 ## Requirements
 ### Requirement: Model asset tree browser
 The page SHALL present a searchable basin/model tree with active model highlighting and filters.

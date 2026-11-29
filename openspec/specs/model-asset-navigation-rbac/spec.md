@@ -1,7 +1,9 @@
 # model-asset-navigation-rbac Specification
 
 ## Purpose
-TBD - created by archiving change m14-model-asset-management-ui. Update Purpose after archive.
+Restrict the model asset page at `/system/model-assets` to the `model_admin` and `sys_admin` roles, and give every
+other role a stable denied or hidden state that loads no sensitive model detail. The design term `version_admin` maps
+onto those two roles or is documented as unsupported; no untested role is introduced.
 ## Requirements
 ### Requirement: Model asset navigation RBAC
 The app SHALL expose system/model asset navigation only to accepted admin roles and render stable denied states for others.

@@ -1,7 +1,10 @@
 # meteorology-station-page Specification
 
 ## Purpose
-TBD - created by archiving change m13-meteorology-products-ui. Update Purpose after archive.
+Define the behaviour of the meteorology station tab: station markers, popup, forcing charts, QC indicators and
+adjacent-station interactions driven by the station contract. Filter and selection state restores from the URL, a
+deep-linked station stays selected even outside the current page, empty results show an explicit empty state, and
+stale popups, highlights and charts are cleared when the selection changes.
 ## Requirements
 ### Requirement: Meteorology station page
 The station query page SHALL render station map markers, popup, forcing charts, QC indicators, and adjacent-station interactions.

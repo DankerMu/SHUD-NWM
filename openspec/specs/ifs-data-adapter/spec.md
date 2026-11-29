@@ -1,7 +1,10 @@
 # ifs-data-adapter Specification
 
 ## Purpose
-TBD - created by archiving change m4-ifs-multi-source. Update Purpose after archive.
+Define the IFS source adapter: data-source registration, discovery of published cycles, download-manifest
+construction, GRIB2 download with mirror fallback, polling, retries and rate-limit handling, file verification, and
+conversion to canonical meteorological variables with recorded lineage. Forecast-cycle status tracks each stage, and
+the `nhms-ifs` and `nhms-canonical` commands run them.
 
 ## Requirements
 

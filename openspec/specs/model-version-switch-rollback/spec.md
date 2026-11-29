@@ -1,7 +1,10 @@
 # model-version-switch-rollback Specification
 
 ## Purpose
-TBD - created by archiving change m18-model-asset-operations. Update Purpose after archive.
+Define safe switching and rollback of a basin's active model version: a switch records previous and new model, reason,
+actor and downstream impact, and a rollback restores the recorded prior model through the same preflight and audit
+path. Rollback is blocked when prior state is missing or stale, repeated requests are idempotent, and the
+legacy-reactivation guard can refuse either operation.
 ## Requirements
 ### Requirement: Model Version Switch and Rollback
 

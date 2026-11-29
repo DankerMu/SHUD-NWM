@@ -1,7 +1,10 @@
 # mapping-input-integrity Specification
 
 ## Purpose
-TBD - created by archiving change forcing-mapping-asset-build. Update Purpose after archive.
+Define the integrity gates the mapping builder passes before any mapping work: baseline package checksum and
+parseability, element-ID consistency between mesh and attribute files, non-degenerate triangles, legal forcing IDs, a
+complete ancillary inventory, and a CRS read only from the package projection file. Any violation fails closed with no
+output, and the baseline is opened read-only and never repaired.
 ## Requirements
 ### Requirement: Baseline package integrity is verified before mapping
 The mapping builder SHALL verify baseline package and geometry integrity (Gates G0 and G1) and fail closed before any mapping work when integrity is not satisfied.

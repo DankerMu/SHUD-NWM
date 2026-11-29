@@ -1,7 +1,10 @@
 # meteorology-station-contract Specification
 
 ## Purpose
-TBD - created by archiving change m13-meteorology-products-ui. Update Purpose after archive.
+Define the data contract for meteorological stations: inventory with stable ids, basin association, location,
+completeness and QC status, latest data time, forcing provenance, per-variable forcing series, missing or anomalous
+intervals and adjacent-station relationships. Unavailable variables are identified with a reason and never
+synthesised, and inventory and series responses stay bounded through pagination, truncation or validation metadata.
 ## Requirements
 ### Requirement: Meteorology station contract
 The system SHALL expose station inventory, basin association, stable station_id,

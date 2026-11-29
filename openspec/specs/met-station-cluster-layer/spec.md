@@ -1,7 +1,10 @@
 # met-station-cluster-layer Specification
 
 ## Purpose
-TBD - created by archiving change m26-unified-map-display. Update Purpose after archive.
+Define the meteorological station overlay of the map: a clustered GeoJSON layer toggled independently of the hydrology
+layers and drawn and hit-tested above them while river lines stay clickable. Station data loads per visible basin
+context with pagination and bounded concurrency, and truncation, per-basin failure and empty states are reported
+honestly instead of presenting a seemingly complete layer.
 
 ## Requirements
 

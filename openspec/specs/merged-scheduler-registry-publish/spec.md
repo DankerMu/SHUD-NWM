@@ -1,7 +1,10 @@
 # merged-scheduler-registry-publish Specification
 
 ## Purpose
-TBD - created by archiving change merged-scheduler-registry-publish-tool. Update Purpose after archive.
+Define how the merged scheduler registry publish tool changes the canonical and mirror manifests: a dry-run receipt
+precedes any write and the apply refuses when it no longer matches, introduced rows come verbatim from a provisioned
+registry verified by receipt and checksum, and the two manifests are published with backups and restored together so
+they never end different.
 
 ## Requirements
 

@@ -1,7 +1,10 @@
 # legacy-reactivation-guard Specification
 
 ## Purpose
-TBD - created by archiving change source-specific-model-variant-routing. Update Purpose after archive.
+Guarantee that a basin with direct-grid activation history cannot return to a legacy-mapping model: the lifecycle
+preflight refuses any activate, version switch or rollback whose resulting active model is legacy-mapping, fail-closed
+and with no override. History is read from the append-only audit log, direct-grid fix-forward stays permitted, and
+basins without such history and offline replay or calibration are unaffected.
 ## Requirements
 ### Requirement: Legacy-mapping re-activation is refused once a basin has direct-grid activation history
 

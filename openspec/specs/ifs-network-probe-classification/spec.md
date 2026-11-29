@@ -1,7 +1,10 @@
 # ifs-network-probe-classification Specification
 
 ## Purpose
-TBD - created by archiving change issue-383-ifs-network-probe-classification. Update Purpose after archive.
+Distinguish an IFS source cycle that is genuinely unpublished from a probe that failed through DNS, network, timeout
+or rate limiting, during availability discovery and download preflight. The typed, retryable classification travels
+with bounded, redacted mirror-attempt evidence through the CLI, scheduler evidence and the diagnostic runner, so a
+connectivity fault is never recorded as missing data.
 ## Requirements
 ### Requirement: IFS probe failure classification
 

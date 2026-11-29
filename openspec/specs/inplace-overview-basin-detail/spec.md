@@ -1,7 +1,9 @@
 # inplace-overview-basin-detail Specification
 
 ## Purpose
-TBD - created by archiving change m26-unified-map-display. Update Purpose after archive.
+Keep the single-page map free of any basin-detail mode: `/basins/:basinId` only redirects to the national overview, a
+`basinId` query key is stripped, and nothing fetches by it. River-network and discharge tile overlays render only when
+the layer is registered; otherwise the map shows a not-registered notice and no fabricated overlay.
 ## Requirements
 ### Requirement: 移除 BasinDetailPage 独立路由
 
