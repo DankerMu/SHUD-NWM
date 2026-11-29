@@ -5,7 +5,9 @@ Require loading, empty, error, restricted, access-denied, partial-data, focus an
 frontend routes to be visible, named and consistent, covered by deterministic assertions or screenshot fixtures.
 Restricted or unavailable data shows a warning with accessible text and no fake data, and denied pages expose no
 protected content.
+
 ## Requirements
+
 ### Requirement: State and accessibility conformance
 Loading, empty, error, restricted, RBAC-denied, hover/focus, and icon-control states SHALL be visible, named, and consistent.
 
@@ -14,8 +16,9 @@ WHEN required routes are tested for visual conformance
 THEN loaded, loading, empty, error, restricted or RBAC-denied, and partial-data states are covered by deterministic e2e assertions or screenshot fixtures
 
 #### Scenario: Extended state matrix
-WHEN completed segment detail, meteorology, or model asset routes are included in M15 evidence
-THEN missing segment, chart/error, empty stations, station detail unavailable, model-assets denied, loading, and redacted-error states are covered or explicitly narrowed in governance documentation
+WHEN the model asset route is included in M15 evidence
+THEN model-assets denied, loading, and redacted-error states are covered or explicitly narrowed in governance documentation
+AND the segment detail and meteorology routes add no state to the matrix: `/segments/:segmentId` and `/meteorology` are redirects to `/`
 
 #### Scenario: Restricted data
 WHEN a data source is unavailable or restricted

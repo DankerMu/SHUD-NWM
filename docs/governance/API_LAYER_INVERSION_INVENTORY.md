@@ -55,8 +55,8 @@ After #418/#419, the live entropy audit is expected to report
 `metadata.summary_counts.by_check_id.get("apps-api-layer-inversion", 0) == 0`.
 Issue #420 keeps that zero baseline under static and entropy-audit tests while
 preserving `apps-api-layer-inversion` as a standalone future hard-gate
-candidate. Governance CI remains report-only and does not pass
-`--mode hard-gate`.
+candidate. The check is not in `HARD_GATE_CHECK_IDS`, so the hard-gate job of
+governance CI does not fail on it.
 
 ## Entropy Audit Extraction
 

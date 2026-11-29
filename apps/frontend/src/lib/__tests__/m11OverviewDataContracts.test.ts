@@ -251,8 +251,9 @@ describe('M11 overview data contracts', () => {
 
   it('keeps Best Available provenance on the basin-detail selection path', () => {
     // fixture 决策 1 的**反向**用例：`best → gfs` 只在全国 selection 调用点，不得下沉进
-    // `createSourceScenarioSelection` 本体——流域详情共用它，无条件归一会吃掉
-    // spec map-layer-timeline-controls「Best Available exposes provenance」。
+    // `createSourceScenarioSelection` 本体——默认臂（`normalizeLayerStates` 的图层 freshness）
+    // 原样透传 `query.source`。spec map-layer-timeline-controls 的「Best Available is retired」
+    // 已无 provenance 面，这里钉的是归一只在全国调用点发生，不是 spec 的 provenance 要求。
     const basinScoped = createSourceScenarioSelection({ ...query, source: 'best' }, ['IFS'])
 
     expect(basinScoped.requestedSource).toBe('best')

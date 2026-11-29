@@ -85,7 +85,8 @@ The control bar exists only on the national overview; the basin-detail control b
 #### Scenario: Timeline slider is dragged
 - **WHEN** an operator drags the timeline slider to an available valid time
 - **THEN** the selected valid time MUST update
-- **AND** map layers, precipitation overlay, summaries, and selected segment data that depend on valid time MUST refresh without selecting intermediate invalid times
+- **AND** map layers, precipitation overlay, and summaries that depend on valid time MUST refresh without selecting intermediate invalid times
+- **AND** an open river curve window is not refreshed by the drag: its forecast series does not depend on the timeline's valid time
 
 #### Scenario: Floating controls clear the control bar
 - **WHEN** the bottom control bar is mounted
@@ -119,7 +120,8 @@ The system SHALL support explicit GFS/IFS source selection for the national over
 
 #### Scenario: Source changes data requests and URL state
 - **WHEN** the operator changes source/scenario
-- **THEN** map layers, precipitation overlay, summaries, selected segment forecast data, cycle list, and timeline valid times MUST refresh for the selected source/scenario
+- **THEN** map layers, precipitation overlay, summaries, cycle list, and timeline valid times MUST refresh for the selected source/scenario
+- **AND** an open river curve window is not refreshed by the source change: it loads both GFS and IFS for its segment whatever the source selector says (`map-feature-popups`, "点击河段要素弹出按源独立加载的 q_down 预报曲线窗")
 - **AND** the URL query MUST preserve the selected source/scenario where shareable
 - **AND** a restored URL with `source=best` at national scale MUST resolve to `gfs`
 

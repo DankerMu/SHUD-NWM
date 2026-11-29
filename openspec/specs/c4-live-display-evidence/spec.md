@@ -3,7 +3,6 @@
 ## Purpose
 
 Define the independent, gated, no-mock C4 browser lane that proves the node-27 public display (`/` and `/ops`) under `display_readonly`: required inputs, a complete bounded read-only proof whose negative contracts (permission, runtime, forbidden controls, Slurm or mutating requests) block PASS, and the private closed-set receipt acceptance chain.
-after archive.
 
 ## Requirements
 

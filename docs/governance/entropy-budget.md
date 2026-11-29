@@ -1,8 +1,9 @@
 # Entropy Budget
 
 This page defines how Governance-4 entropy findings are interpreted. The
-current audit is a governance signal surface, not a deletion queue and not a CI
-gate.
+current audit is a governance signal surface, not a deletion queue. Its report
+job is not a CI gate; the separate hard-gate job fails only on the gated check
+IDs listed under "Prepared gated check IDs".
 
 ## Authority
 
@@ -68,13 +69,14 @@ before converting stable invariants into enforcement.
 |---|---|---|---|---|
 | Report-only local audit | Governance-4A/#371 and Governance-4B/#372 | Existing findings may be present. The budget is visibility and schema stability, not pass/fail cleanup. | Run JSON/Markdown reports locally, document the schema, and use findings to open targeted follow-up work. | No CI job, no failing gate, no baseline write, no scripted cleanup. |
 | Non-blocking CI report | Governance-4C/#373 | CI may publish findings without failing PRs for known baseline state. | Add a workflow/job that emits or uploads the report and records known findings for review. | No hard fail for known baseline findings; no silent `.entropy-baseline/latest.json` creation. |
-| Disabled hard gate | Governance-4D/#374 | Only the prepared, explicit invariant list is eligible for fail conditions, and only when a maintainer invokes hard-gate mode. | Run `--mode hard-gate` locally or in temporary fixtures to prove future enforcement semantics. | No CI hard-gate enablement; no broad fail-on-finding behavior; no baseline write. |
+| Explicit hard-gate mode | Governance-4D/#374 | Only the explicit invariant list (`HARD_GATE_CHECK_IDS`) is eligible for fail conditions, and only in `--mode hard-gate`. Since #2602 CI invokes that mode on every pull request and master push (see Hard-Gate Candidates). | Run `--mode hard-gate` locally or in temporary fixtures to prove enforcement semantics. | No CI hard-gate enablement in #374 itself (#2602 added it later); no broad fail-on-finding behavior; no baseline write. |
 | Baseline burn-down semantics | Governance-5 E1/#400-#403 | Findings are split into total findings, budget-counted findings, and gate-eligible findings. Historical, archived, delegated, and false-positive evidence can stay visible without consuming the cleanup budget. | Use normalized finding fields and summary counters to measure cleanup, document owner issues, and guard retired active-tree paths from returning. | No audit logic changes in #403; no CI hard-gate enablement; no baseline write; no example treated as a committed baseline. |
 | Layer-inversion zero-baseline prep | Governance-5 E4/#420 | `apps-api-layer-inversion` is held at zero current findings after #418/#419 cleanup and remains visible as a standalone role-boundary family. | Add tests and docs that make it eligible for a future hard-gate decision after the zero baseline is established. | No CI hard-gate enablement; no addition to the current prepared gated check list; no API retirement or display cleanup scope. |
 
-Governance-4C is active as a non-blocking report workflow. Governance-4D
-prepares an explicit hard-gate mode, but CI remains report-only until a later
-maintainer-approved enablement change.
+Governance-4C is active as the non-blocking `Entropy Audit (report-only)` job.
+Governance-4D added the explicit hard-gate mode, and since #2602 the Governance
+Audit workflow's separate `Production Topology Hard Gate` job runs it on every
+pull request and master push and fails on any gate-eligible finding.
 
 Governance-5 E1 triage is tracked in
 `docs/governance/entropy-burndown-triage.md`. That artifact records the current
@@ -158,8 +160,9 @@ The current report metadata may include `baseline_exists` and
 
 ## Hard-Gate Candidates
 
-Governance-4D prepares disabled-by-default hard-gate evaluation for selected
-stable invariants. The CLI surface is explicit:
+Governance-4D added hard-gate evaluation for selected stable invariants. It is
+off in the default `--mode report` and on only when `--mode hard-gate` is passed,
+which CI's `Production Topology Hard Gate` job does. The CLI surface is explicit:
 
 ```bash
 uv run --no-sync python scripts/governance/audit_repo_entropy.py --mode hard-gate --format json
@@ -182,6 +185,9 @@ Prepared gated check IDs:
 - `slurm-gateway-route-leakage`
 - `openapi-frontend-types-presence`
 - `paused-workflow-condition`
+- `production-topology-display-env-writer`
+- `production-topology-node22-db-writer`
+- `production-topology-node22-local-postgres`
 - `makefile-toolchain-discipline`
 - `agent-artifact-ownership-policy`
 - `agent-artifact-ignore-policy`

@@ -120,7 +120,6 @@
   "services/orchestrator/operator_action_listing.py": {
     "`:1112": 1,
     "`:700": 1,
-    "`:859": 1,
     "`:942": 1,
     "cli.py:421": 1,
     "cli.py:431-435": 1,
@@ -132,7 +131,6 @@
     "scheduler_discovery.py:904-906": 1,
     "scheduler_evidence.py:244-245": 1,
     "scheduler_evidence.py:248-253": 1,
-    "scheduler_evidence.py:268": 2,
     "scheduler_evidence.py:270-276": 2,
     "scheduler_evidence.py:293-297": 1,
     "scheduler_evidence.py:860": 1,

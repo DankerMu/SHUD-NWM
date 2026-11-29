@@ -3,8 +3,9 @@
 ## Purpose
 Keep frontend visuals on shared design tokens: navigation, panels, controls, typography, status colours, focus rings
 and overlay stacking come from shared tokens or shared component styles rather than one-off page styles, with
-documented exceptions. Screenshot evidence for this baseline runs on deterministic fixtures and stubbed external map
-hosts and is pinned to the checked-out commit.
+documented exceptions. The M15 screenshot evidence for this baseline is a historical baseline
+(`responsive-screenshot-evidence`), produced only by the manual `m15-visual-evidence` workflow; when run it uses
+deterministic fixtures and stubbed external map hosts and is pinned to the checked-out commit.
 
 ## Requirements
 

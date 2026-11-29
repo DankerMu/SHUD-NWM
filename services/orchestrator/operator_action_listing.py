@@ -647,8 +647,8 @@ def _non_evaluating_entry(name: str, payload: Mapping[str, Any]) -> dict[str, An
 #: mapping is ``model_discovery.operator_filters``, a NESTED mirror this module
 #: never reads -- the scope test reads the TOP-LEVEL keys only.  The third scope
 #: dimension, the top-level ``sources`` list, is written just as unconditionally
-#: (``scheduler_evidence.py:268``, ``list(config.sources)``); the second spelling
-#: at ``:859`` is the nested runtime-config mirror, which this module never reads.
+#: (``scheduler_evidence.py::base_evidence``, ``list(config.sources)``); the second spelling
+#: in ``scheduler_runtime_config_evidence`` is the nested runtime-config mirror, which this module never reads.
 #: The fourth, ``cycle_window`` (``scheduler_evidence.py:270-276``), is written
 #: unconditionally in the very same ``base_evidence`` dict literal; only
 #: ``lookback_hours`` of its five sub-keys is read, see
@@ -715,7 +715,7 @@ def _scope_reason(payload: Mapping[str, Any]) -> str | None:
 
     ``sources`` is the third narrowing dimension, on exactly the same footing:
     ``plan-production --source gfs`` lands as the top-level ``sources`` list
-    (``scheduler_evidence.py:268``) and such a pass never looked at IFS.  It can
+    (``scheduler_evidence.py::base_evidence``) and such a pass never looked at IFS.  It can
     not be judged by emptiness -- ``cli.py:421`` makes the list non-empty always,
     defaulting to the whole set -- so it is tested for COVERAGE of
     :data:`SCOPE_COMPLETE_SOURCES`: a superset (``--source gfs --source IFS

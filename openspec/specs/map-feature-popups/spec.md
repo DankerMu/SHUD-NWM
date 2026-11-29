@@ -23,7 +23,7 @@ coexist in desktop form. The mobile sheet form is stated by `mobile-curve-sheet`
 - **AND** in desktop form the window is draggable by its header or drag handle
 
 #### Scenario: 代站曲线的质量标记如实显示
-- **WHEN** 某变量某来源的 station-series 带有非 ok 的质量标记、被截断，或渲染点数少于上报点数
+- **WHEN** 某变量某来源的 station-series 带有非 ok 的质量标记、被截断，或上报点数超过显示上限 `HYDRO_MET_STATION_SERIES_DISPLAY_LIMIT`
 - **THEN** popup 在该变量上为该来源显示 `<源> QC <标记>`、`<源> truncated` 或 `<源> capped <渲染点数>/<上报点数>` 徽标
 - **AND** 没有这些情况的来源不显示徽标
 
