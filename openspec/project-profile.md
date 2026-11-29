@@ -64,7 +64,7 @@ Active profile for `codex-codeagent-workflow`. It supplements
 
 - Setup: `uv sync --all-extras --dev`; frontend `CI=true corepack pnpm install --frozen-lockfile`.
 - Backend: `uv run ruff check .`; `uv run pytest -q`; focused `uv run pytest -q tests/<file>.py`.
-- Contracts: `openspec validate <change> --strict --no-interactive`; JSON schemas use the `check-jsonschema` loop in `.github/workflows/ci.yml`.
+- Contracts: `openspec validate <change> --strict --no-interactive`; all capability specs `openspec validate --specs --strict --no-interactive` (CI job "OpenSpec Validate"); JSON schemas use the `check-jsonschema` loop in `.github/workflows/ci.yml`.
 - Frontend: `cd apps/frontend && corepack pnpm test && corepack pnpm build`.
 - Node-27 display receipts: `scripts/node27_river_tile_coordinate_evidence.py` (tile coordinate budget
   straight from `postgis_tile_sql`, read-only) and `scripts/node27_display_v2_browser_evidence.mjs`
@@ -116,6 +116,6 @@ Active profile for `codex-codeagent-workflow`. It supplements
 These override the installed `subagent-workflow` defaults for this repository (#3218).
 
 - Phase 0 writes an OpenSpec change only when product behaviour or an existing capability spec changes. Test-only, CI-only, docs-only and deletion-only issues use the issue body (`Verification:`) as the fixture, and the fixture review reads the issue body.
-- Phase 4 archives the change (`openspec archive <change> --yes`) in the implementation PR's final push; there is no post-merge archive PR.
+- Phase 4 archives the change (`openspec archive <change> --yes`) in the implementation PR's final push; there is no post-merge archive PR. When the archive creates a capability, the same push replaces the placeholder Purpose of the new spec, or the "OpenSpec Validate" CI job fails (#3480); check with `openspec validate --specs --strict --no-interactive`.
 - `uv run python scripts/review_gate.py record` runs only for a non-`merged` close (committed on the default branch when `fix_gate.py close` runs, with `--ceiling` if `fix_gate.py` locked on that PR) or for a `merged` PR that `fix_gate.py` locked on.
   The latter uses `--ceiling` and is committed in that PR's last push before the merge. A clean merge records nothing; the `check` rule is unchanged.
