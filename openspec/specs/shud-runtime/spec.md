@@ -50,12 +50,12 @@ The SHUD runtime adapter MUST prepare a local workspace directory before executi
 
 ### Requirement: Config generation
 
-The adapter MUST generate or modify a `.cfg.para` configuration file that sets the correct simulation time window and output configuration. The `start_time` and `end_time` MUST match the forcing data coverage. For M1 (cold-start), no `.cfg.ic` initial condition file SHALL be referenced.
+The adapter MUST generate or modify a `.cfg.para` configuration file that sets the correct simulation time window and output configuration. The `start_time` and `end_time` MUST match the forcing data coverage. `INIT_MODE` follows what workspace preparation staged, which sets `runtime.init_mode` before the configuration is generated: `3` when an initial state was staged for the run (a warm-start snapshot, or the model package's own initial condition), `1` when none was (a cold start, which includes a run whose named state was rejected and fell back). Outside SHUD project mode the adapter drops every template line that mentions `.cfg.ic`; in SHUD project mode the template's lines are kept and a staged initial state lands as `<project>.cfg.ic` in the model input directory.
 
 #### Scenario: Generate .cfg.para with correct time window
 
 - **WHEN** the adapter prepares a forecast run with forcing covering `2024-01-01T00:00Z` to `2024-01-08T00:00Z`
-- **THEN** a `.cfg.para` file MUST be written to `runs/{run_id}/input/`
+- **THEN** `<project>.cfg.para` MUST be written to the model input directory: `runs/{run_id}/input/`, or the project's subdirectory of it in SHUD project mode
 - **THEN** the `START_TIME` parameter MUST be set to the forcing start time
 - **THEN** the `END_TIME` parameter MUST be set to the forcing end time
 - **THEN** the `OUTPUT_DIR` parameter MUST point to `runs/{run_id}/output/`
@@ -63,9 +63,9 @@ The adapter MUST generate or modify a `.cfg.para` configuration file that sets t
 
 #### Scenario: Cold-start mode sets init_state_id to NULL
 
-- **WHEN** the adapter generates `.cfg.para` for an M1 forecast run
-- **THEN** the configuration MUST NOT contain a reference to any `.cfg.ic` file
-- **THEN** the `INIT_MODE` parameter (or equivalent) MUST be set to cold-start
+- **WHEN** the adapter generates `.cfg.para` for a forecast run for which workspace preparation staged no initial state
+- **THEN** outside SHUD project mode the configuration MUST NOT contain a line that mentions `.cfg.ic`
+- **THEN** the `INIT_MODE` parameter MUST be set to `1`
 - **THEN** in DB-backed mode the `hydro.hydro_run.init_state_id` column MUST be explicitly set to `NULL` (not omitted)
 
 #### Scenario: Config generation uses template with variable substitution
@@ -90,7 +90,7 @@ The adapter MUST execute `shud` via `subprocess.run()` (or equivalent) and captu
 - **WHEN** `shud` exits with a non-zero exit code (e.g., segmentation fault, input error)
 - **THEN** the adapter MUST capture stdout and stderr to log files
 - **THEN** in DB-backed mode the `hydro.hydro_run.status` MUST be updated to `failed`
-- **THEN** in DB-backed mode the `hydro.hydro_run.error_code` MUST store the exit code and `hydro.hydro_run.error_message` MUST include the last 50 lines of stderr
+- **THEN** in DB-backed mode the `hydro.hydro_run.error_code` MUST be `SHUD_EXIT_<exit code>` and `hydro.hydro_run.error_message` MUST include the last 50 lines of stderr
 - **THEN** the adapter CLI MUST exit with a non-zero code
 
 #### Scenario: CLI invocation with manifest
@@ -124,7 +124,7 @@ After `shud` execution, the adapter MUST verify that the expected output files e
 
 ### Requirement: Result upload to object storage
 
-Upon successful execution and output verification, the adapter MUST upload all output files to `runs/{run_id}/output/` and all log files to `runs/{run_id}/logs/` in the object store rooted at `OBJECT_STORE_ROOT`. The upload MUST be atomic per file and the adapter MUST verify upload success.
+Upon successful execution and output verification, the adapter MUST upload all output files to `runs/{run_id}/output/` and all log files to `runs/{run_id}/logs/` in the object store rooted at `OBJECT_STORE_ROOT`. The upload MUST be atomic per file (written under a temporary name, then renamed). The adapter does not read an uploaded file back: an upload is done when it raises no error, and one that still raises after its retries fails the run ("Upload retries on transient failure").
 
 #### Scenario: Upload output and logs after successful run
 
@@ -148,7 +148,7 @@ Upon successful execution and output verification, the adapter MUST upload all o
 
 ### Requirement: Run record management
 
-In DB-backed mode the adapter MUST create and maintain a `hydro.hydro_run` record. Required columns: `run_id` (PK), `run_type` (hydro.run_type ENUM, value `'forecast'`), `scenario_id`, `model_id` (FK), `basin_version_id` (FK), `forcing_version_id` (FK), `init_state_id` (NULL for M1 cold-start), `source_id` (FK), `cycle_time`, `start_time`, `end_time`, `status` (hydro.run_status ENUM), `slurm_job_id`, `run_manifest_uri`, `output_uri`, `log_uri`, `error_code`, `error_message`, `created_at`, `updated_at`. Status transitions follow the hydro.run_status ENUM: `created` → `staged` → `submitted` → `running` → `succeeded` (or `failed` at any stage). Each status transition MUST update `updated_at`. The `run_id` MUST follow the ID convention.
+In DB-backed mode the adapter MUST create and maintain a `hydro.hydro_run` record. Required columns: `run_id` (PK), `run_type` (hydro.run_type ENUM, value `'forecast'`), `scenario_id`, `model_id` (FK), `basin_version_id` (FK), `forcing_version_id` (FK), `init_state_id` (NULL unless the run's initial state carries a state id; a cold start has none), `source_id` (FK), `cycle_time`, `start_time`, `end_time`, `status` (hydro.run_status ENUM), `slurm_job_id`, `run_manifest_uri`, `output_uri`, `log_uri`, `error_code`, `error_message`, `created_at`, `updated_at`. Status transitions follow the hydro.run_status ENUM: `created` → `staged` → `submitted` → `running` → `succeeded` (or `failed` at any stage). Each status transition MUST update `updated_at`. The `run_id` MUST follow the ID convention.
 
 The clauses above, and every other clause of this capability that writes `hydro.hydro_run` — the status transitions, the `failed` status with `error_code` / `error_message`, and the `output_uri` / `log_uri` columns named by "Result upload to object storage" — apply to DB-backed mode only. In the DB-free runtime (`NHMS_SHUD_DB_FREE` or `NHMS_SCHEDULER_DB_FREE_REQUIRED` set to `1`, `true`, `yes` or `on`, with no repository injected and no dry run) the adapter MUST NOT write a `hydro.hydro_run` row and MUST NOT open a database connection: its run-record repository is the no-op `DbFreeHydroRunRepository` and it builds no state manager.
 
@@ -157,7 +157,7 @@ The clauses above, and every other clause of this capability that writes `hydro.
 - **WHEN** the adapter starts processing a forecast run
 - **THEN** a `hydro.hydro_run` record MUST be inserted with `status = 'created'`, `created_at = now()`, `updated_at = now()`
 - **THEN** the record MUST include `run_type = 'forecast'`, `model_id`, `basin_version_id`, `forcing_version_id`, `source_id`, `cycle_time`, `start_time`, `end_time`, and `run_manifest_uri`
-- **THEN** `init_state_id` MUST be explicitly set to `NULL` for M1 cold-start runs
+- **THEN** `init_state_id` MUST be explicitly set to `NULL` for a cold-start run
 - **THEN** when workspace is prepared, status MUST transition to `staged` and `updated_at` MUST be set
 - **THEN** when the Slurm job is submitted, status MUST transition to `submitted`, `slurm_job_id` MUST be recorded, and `updated_at` MUST be set
 - **THEN** when `shud` begins execution, status MUST transition to `running` and `updated_at` MUST be set
@@ -179,7 +179,7 @@ The clauses above, and every other clause of this capability that writes `hydro.
 #### Scenario: Run manifest structure
 
 - **WHEN** the adapter writes the run manifest to `run_manifest_uri`
-- **THEN** the manifest MUST be a nested JSON structure containing: `model.model_id`, `model.model_package_uri`, `forcing.forcing_uri`, `outputs.output_uri`, `source_id`, `cycle_time`, and `initial_state.ic_file_uri` (NULL for M1)
+- **THEN** the manifest MUST be a nested JSON structure containing: `model.model_id`, `model.model_package_uri`, `forcing.forcing_uri`, `outputs.output_uri`, `source_id`, `cycle_time`, and `initial_state.ic_file_uri` (null for a cold-start run)
 
 ### Requirement: IC Time Shift Fails Closed on Malformed Headers
 

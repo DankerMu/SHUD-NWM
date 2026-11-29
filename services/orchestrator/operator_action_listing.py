@@ -180,9 +180,9 @@ SCOPE_UNKNOWN_REASON = "scope_unknown"
 #: narrowing -- narrowing is the operator saying "look here only", while this pass
 #: looked nowhere -- so it ARMS the flag like a size fallback does.  It is
 #: reachable without any operator instruction: the db-free registry manifest
-#: accepts ``models: []`` (``scheduler_file_providers.py:883-940`` checks schema,
+#: accepts ``models: []`` (``scheduler_file_providers.py::_validate_registry_manifest`` checks schema,
 #: freshness, checksum and the upper bound, never a lower one) and a non-empty
-#: manifest whose rows are all excluded by ``scheduler_models.py:137-145``
+#: manifest whose rows are all excluded by ``scheduler_models.py::discover_models``
 #: (inactive, not runnable, not a SHUD model, incomplete metadata, duplicate
 #: identity) lands in the same place with the registry still ``ready``.  Only
 #: ``registry.status == "blocked"`` takes the early ``preflight_blocked`` exit,
@@ -640,47 +640,52 @@ def _non_evaluating_entry(name: str, payload: Mapping[str, Any]) -> dict[str, An
 
 #: The scope keys a pass that reached candidate construction ALWAYS carries, so
 #: that missing one of them means "unreadable scope", not "unnarrowed scope":
-#: ``scheduler_evidence.py:248-253`` writes the top-level ``operator_filters`` as
-#: an unconditional four-key dict literal, and ``scheduler_runtime.py:1394-1402``
-#: writes ``backfill`` on BOTH legs of its if/else, each carrying ``enabled``.
-#: Do NOT read ``scheduler_evidence.py:995`` as a counter-example: that two-key
+#: ``scheduler_evidence.py::base_evidence`` writes the top-level ``operator_filters`` as
+#: an unconditional four-key dict literal, and ``scheduler_runtime.py::run_once``
+#: writes ``backfill`` on BOTH legs of its ``backfill_enabled`` if/else, each carrying ``enabled``.
+#: Do NOT read ``scheduler_evidence.py::empty_model_discovery`` as a counter-example: that two-key
 #: mapping is ``model_discovery.operator_filters``, a NESTED mirror this module
 #: never reads -- the scope test reads the TOP-LEVEL keys only.  The third scope
 #: dimension, the top-level ``sources`` list, is written just as unconditionally
 #: (``scheduler_evidence.py::base_evidence``, ``list(config.sources)``); the second spelling
 #: in ``scheduler_runtime_config_evidence`` is the nested runtime-config mirror, which this module never reads.
-#: The fourth, ``cycle_window`` (``scheduler_evidence.py:270-276``), is written
+#: The fourth, ``cycle_window`` (``scheduler_evidence.py::base_evidence``), is written
 #: unconditionally in the very same ``base_evidence`` dict literal; only
 #: ``lookback_hours`` of its five sub-keys is read, see
 #: :data:`_REQUIRED_CYCLE_WINDOW_KEYS`.
 _REQUIRED_OPERATOR_FILTER_KEYS = ("basin_ids", "model_ids", "expression")
 #: The one ``cycle_window`` sub-key the scope test reads.  ``start_time_utc`` and
-#: ``end_time_utc`` are derived from it (``scheduler_evidence.py:244-245``), so
+#: ``end_time_utc`` are derived from it and ``cycle_lag_hours`` (``scheduler_evidence.py::base_evidence``,
+#: its opening ``end_time``/``start_time`` assignments: the lag places the end, the width is it alone), so
 #: judging the source is enough; ``cycle_lag_hours`` shifts the window rather than
 #: collapsing it and has no objective degenerate point (a documented boundary of
 #: exit 0 instead, see :data:`LIST_OPERATOR_ACTIONS_HELP`); and
 #: ``max_cycles_per_source`` is inert on any pass with backfill enabled -- its
 #: truncation lives in ``_select_legacy_source_cycles``
-#: (``scheduler_discovery.py:904-906``), which the backfill leg never reaches
-#: (``:700``), and a pass without backfill is already ``scope_narrowed`` below.
+#: (``scheduler_discovery.py::_select_legacy_source_cycles``, its two
+#: ``[: max_cycles_per_source]`` slices), which the backfill leg never reaches
+#: (``scheduler_discovery.py::discover_cycles`` sends a ``backfill_mode`` pass to
+#: ``_select_backfill_source_cycles`` instead), and a pass without backfill is already ``scope_narrowed`` below.
 _REQUIRED_CYCLE_WINDOW_KEYS = ("lookback_hours",)
 #: The one ``counts`` sub-key this surface reads (#2443).  ``counts`` is written
 #: in the same main-path evidence dict as ``blocked_candidates`` itself
-#: (``scheduler_runtime.py:1346-1350``) and was present on EVERY live evaluating pass of the retired node-22 host
+#: (``scheduler_runtime.py::run_once``, the ``evidence.update`` dict literal)
+#: and was present on EVERY live evaluating pass of the retired node-22 host
 #: without exception (measured 2026-09-16), each with
 #: ``selected_model_count`` 76 -- so requiring it does not turn any live pass
 #: unknown, and the zero test does not turn any live pass undecidable.  The other
 #: counters are candidate/submission tallies, not statements about what the pass
 #: was able to look at.  Name trap: this ``counts.candidate_count`` is the sum of
-#: the three candidate list lengths (``scheduler_runtime.py:1327``), while
-#: ``progress_guard.checkpoints[].details.candidate_count`` (``:942``/``:1112``) is
+#: the three candidate list lengths (``scheduler_runtime.py::run_once``, ``total_candidate_count``), while
+#: ``progress_guard.checkpoints[].details.candidate_count`` (the ``candidate_build`` and
+#: ``candidate_rebuild_after_status_sync`` checkpoints in ``run_once``) is
 #: only ``len(candidates)`` -- same name, different quantity.
 _REQUIRED_COUNTS_KEYS = ("selected_model_count",)
 #: The one ``runtime_config`` sub-key this surface reads.  The TOP-LEVEL
-#: ``runtime_config`` block is written unconditionally by ``base_evidence``
-#: (``scheduler_evidence.py:293-297``) and never overwritten afterwards, which
-#: makes it the only authority; the nested mirror at ``scheduler_evidence.py:860``
-#: is not read.  ``allowed_cycle_hours_utc`` is the only knob in that block with no
+#: ``runtime_config`` block is built by ``scheduler_evidence.py::scheduler_runtime_config_evidence``,
+#: written once, unconditionally, by ``base_evidence`` and never overwritten afterwards,
+#: and no other writer repeats the block elsewhere in the payload, which makes it the
+#: only authority.  ``allowed_cycle_hours_utc`` is the only knob in that block with no
 #: second declaration elsewhere in the payload -- every other entry is either a
 #: copy of a top-level key already judged, a ``config.dry_run`` derivative, a
 #: throughput/retry parameter, or a binary block-and-rewrite-``status`` contract
@@ -716,25 +721,29 @@ def _scope_reason(payload: Mapping[str, Any]) -> str | None:
     ``sources`` is the third narrowing dimension, on exactly the same footing:
     ``plan-production --source gfs`` lands as the top-level ``sources`` list
     (``scheduler_evidence.py::base_evidence``) and such a pass never looked at IFS.  It can
-    not be judged by emptiness -- ``cli.py:421`` makes the list non-empty always,
+    not be judged by emptiness -- ``cli.py::_plan_production`` (its ``resolved_sources``
+    fallback) makes the list non-empty always,
     defaulting to the whole set -- so it is tested for COVERAGE of
     :data:`SCOPE_COMPLETE_SOURCES`: a superset (``--source gfs --source IFS
     --source ERA5``) did look at gfs and IFS and is scope-complete, only a subset
-    is narrowed.  Not case-folded on purpose: ``scheduler_config/config.py:448``
-    normalizes every spelling through ``normalize_source_id`` and raises on an
+    is narrowed.  Not case-folded on purpose:
+    ``scheduler_config/config.py::ProductionSchedulerConfig.__post_init__`` (its
+    ``_normalize_sources`` call) normalizes every spelling through ``normalize_source_id`` and raises on an
     unknown one, so a case variant can not reach the pass file -- while the
     db-free adapter's manifest path ``raw/{source_id}/...``
-    (``scheduler_adapters.py:289,368-376``) IS case-sensitive, so folding here
+    (``scheduler_adapters.py::NfsRawManifestCycleDiscoveryAdapter.source_object_identity``,
+    ``scheduler_adapters.py::_db_free_default_adapters``) IS case-sensitive, so folding here
     would hand a key to a false-exit-0 door that the config layer keeps shut.
 
     ``cycle_window.lookback_hours`` is the fourth: a pass run with
     ``--lookback-hours 0`` has a zero-width discovery window and is blind to every
     older cycle, while the breaker release sits by construction on the oldest side
-    (``scheduler_discovery.py:824-832``).  The top-level ``cycle_window`` spelling
+    (``scheduler_discovery.py::_select_backfill_source_cycles``, its quarantine-breaker
+    walk from the oldest gap).  The top-level ``cycle_window`` spelling
     is read rather than ``backfill.lookback_hours`` for two reasons: it is written
-    unconditionally in ``base_evidence`` (``scheduler_evidence.py:270-276``) while
+    unconditionally in ``scheduler_evidence.py::base_evidence`` while
     ``backfill.lookback_hours`` exists only on the ``backfill_enabled`` leg
-    (``scheduler_runtime.py:1396``), and promoting a key that only one leg writes
+    (``scheduler_runtime.py::run_once``), and promoting a key that only one leg writes
     to a required field would couple the presence check to the ``enabled`` test
     below in order-dependent ways.  ``lookback_hours > 0`` in general is NOT
     judged: there is no repo-internal authority for a "complete" window
@@ -778,7 +787,8 @@ def _scope_reason(payload: Mapping[str, Any]) -> str | None:
     # ``type(...) is not int`` rather than ``isinstance``: it rejects ``bool``,
     # which is an ``int`` subclass, the same way ``--passes`` is validated above.
     # The writer only ever puts ``config.lookback_hours`` here, an ``int`` built by
-    # ``max(int(...), 0)`` (``scheduler_config/config.py:458``); anything else is a
+    # ``max(int(...), 0)`` (``scheduler_config/config.py::ProductionSchedulerConfig.__post_init__``);
+    # anything else is a
     # shape the writer can not produce, so the window can not be read.
     if any(type(cycle_window.get(key)) is not int for key in _REQUIRED_CYCLE_WINDOW_KEYS):
         return SCOPE_UNKNOWN_REASON
@@ -818,9 +828,9 @@ def _scope_reason(payload: Mapping[str, Any]) -> str | None:
     if not set(SCOPE_COMPLETE_SOURCES) <= set(sources):
         return SCOPE_NARROWED_REASON
     # ``<= 0`` is defensive: the only reachable degenerate value is exactly ``0``
-    # (``cli.py:431-435`` puts no lower bound on ``--lookback-hours`` and
-    # ``scheduler_config/config.py:458`` clamps negatives to ``0``), and
-    # ``--cycle-time`` sets it to ``0`` on purpose (``cli.py:451``).
+    # (``cli.py::_plan_production`` puts no lower bound on ``--lookback-hours`` and
+    # ``scheduler_config/config.py::ProductionSchedulerConfig.__post_init__`` clamps negatives to ``0``),
+    # and ``--cycle-time`` sets it to ``0`` on purpose (the ``cycle_time`` branch in ``_plan_production``).
     if cycle_window["lookback_hours"] <= 0:
         return SCOPE_NARROWED_REASON
     # Coverage, not equality, for the same reason ``sources`` is: a pass allowed

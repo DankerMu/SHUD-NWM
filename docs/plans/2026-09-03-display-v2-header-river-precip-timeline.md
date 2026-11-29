@@ -121,7 +121,7 @@
 
 ### F. 时间轴 / 起报时次 / 源开关（前端）
 
-- 在 `OverviewPage.tsx` 的 `M11FullscreenMap` 壳底部居中挂载玻璃风格控制条：起报时次 `<select>`（来自 cycles 端点，默认最新）、GFS/IFS 分段开关（默认 GFS，替代 Best）、复用 `apps/frontend/src/pages/m11/M11Controls.tsx:318` `M11Timeline`（播放/暂停/倍速/上一步/下一步，刻度标 `+{lead}h` 与有效时刻）。
+- 在 `OverviewPage.tsx` 的 `M11FullscreenMap` 壳底部居中挂载玻璃风格控制条：起报时次 `<select>`（来自 cycles 端点，默认最新）、GFS/IFS 分段开关（默认 GFS，替代 Best）、复用 `apps/frontend/src/pages/m11/M11Controls.tsx::M11Timeline`（播放/暂停/倍速/上一步/下一步，刻度标 `+{lead}h` 与有效时刻）。
 - URL 状态：`source=gfs|ifs`（全国尺度 `best` 解析为 `gfs`）、`cycle`、`validTime`、`precip`；`pickCurrentValidTime` 默认改为**首项**（lead=0）。
 - 现有浮层位移：图例 `bottom-4` → `bottom-24`，返回按钮同步，notices `bottom-20` → `bottom-40`。
 - 流域详情模式沿用同一控制条：周期选项来自该流域 `/api/v1/runs` 的 run 列表，有效时次来自 run metadata（现有逻辑）。

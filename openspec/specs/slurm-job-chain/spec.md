@@ -54,9 +54,9 @@ The requirements of this capability that count five stages or name `download_gfs
 
 - **WHEN** any stage in the chain transitions to `failed` status
 - **THEN** the orchestrator MUST NOT submit any subsequent stages
-- **THEN** the `hydro.hydro_run` status MUST be set to `failed`
-- **THEN** the failure MUST be recorded in `ops.pipeline_event` with `entity_type='pipeline_job'`, the failing stage's `entity_id`, `event_type='status_change'`, `status_from` (previous status), `status_to='failed'`, and error details
-- **THEN** the `hydro.hydro_run` record MUST include `error_code` and `error_message` identifying the failing stage
+- **THEN** the cycle's `met.forecast_cycle` status MUST be set to the failing stage's `failed_*` state, with an `error_code` and `error_message` that identify the stage: the job's own when it reported them, else `<JOB_TYPE>_<STATUS>` and `Stage <stage> ended with <status>.`
+- **THEN** the failure is recorded in `ops.pipeline_event` with `entity_type='pipeline_job'`, the failing stage's `entity_id` and `status_to='failed'`: as a `status_change` event with `status_from` (previous status) when polling observed the transition, or as a `timeout` event when the poll timed out. A job that is already terminal at submit has its status on the `submission` event instead, except that with accepted-submit reconcile that event records `submitted` and the terminal status is applied by reconcile
+- **THEN** a `status_change` event that fails to write MUST NOT change the outcome: the status write has already landed and the event is evidence only
 
 #### Scenario: Array stages fan out inside one submission per stage
 

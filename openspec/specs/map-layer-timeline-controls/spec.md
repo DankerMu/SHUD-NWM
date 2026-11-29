@@ -20,9 +20,11 @@ The system SHALL provide grouped layer controls matching the design while honest
 - **AND** base controls MUST include basin boundaries and river network when data is available
 
 #### Scenario: Unimplemented meteorology layers are disabled
-- **WHEN** temperature grid, other meteorology grid, or meteorology station data contracts are not implemented
-- **THEN** their toggles MUST be disabled or marked unavailable
-- **AND** the UI MUST not pretend those layers are rendering
+- **WHEN** the layer catalog that matches the current query serves no `precip` entry
+- **THEN** the precipitation toggle MUST be disabled and marked 未实现
+- **AND** the UI MUST not pretend that layer is rendering: a disabled toggle is never shown as pressed
+- **AND** while the catalog has not arrived the toggle is disabled without the 未实现 wording (目录未就绪)
+- **AND** the control renders no toggle for a temperature grid or any other meteorology grid, and the 气象代站 toggle is never disabled on these grounds
 - **AND** the precipitation overlay MUST NOT be listed as unimplemented once the `precip` catalog entry is served
 
 ### Requirement: Basemap switching is available

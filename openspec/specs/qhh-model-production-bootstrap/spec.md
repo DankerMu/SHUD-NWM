@@ -45,10 +45,11 @@ The scheduler SHALL discover QHH only through an active production model instanc
 - **THEN** candidate evidence includes the QHH model
 - **AND** the model is not excluded with `not_shud_model`, `not_runnable`, or `incomplete_model_metadata`.
 
-#### Scenario: No active model is explicit blocker
+#### Scenario: No active model leaves the pass with nothing to evaluate
 - **WHEN** the registry manifest holds no active model row, QHH included
-- **THEN** scheduler evidence reports `active_model_count=0` and a no-candidate blocker
-- **AND** the scheduler does not report the pass as production-ready.
+- **THEN** scheduler evidence reports `active_model_count=0` and `counts.selected_model_count=0`, with no candidate and no blocked candidate; the pass is not blocked on that account, because a registry with no active row is still `ready`, not `blocked`
+- **AND** `list-operator-actions` classifies that pass with reason `no_models_evaluated`, which is where an empty registry becomes visible to the operator
+- **AND** the pass evidence carries `production_ready: false`, as the evidence of every pass does.
 
 #### Scenario: Duplicate active model rejected
 - **WHEN** two active rows of the registry manifest share a `model_package_uri` or a package checksum
