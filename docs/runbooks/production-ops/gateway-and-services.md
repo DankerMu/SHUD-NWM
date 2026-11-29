@@ -340,6 +340,14 @@ install -m 0600 /dev/null /scratch/frd_muziyao/nhms-prod/secrets/slurm-gateway.e
 chmod 0600 /scratch/frd_muziyao/nhms-prod/secrets/slurm-gateway.env
 #    do NOT print or inspect the token value; only the path may be named.
 
+#    Both drop-ins are INSTALLED FROM THE TRACKED COPIES under
+#    infra/systemd/node22/ of the production checkout. Those copies are the
+#    only source of the two files: infra/systemd/node22/MANIFEST.json pins
+#    their sha256 and scripts/node22_unit_drift_check.py compares the deployed
+#    files against it, so a drop-in typed out here by hand would be a second
+#    source that drifts (#3445).
+TRACKED_UNITS=/scratch/frd_muziyao/NWM/infra/systemd/node22
+
 #    scheduler unit drop-in (user systemd). The live scheduler base unit loads
 #    /scratch/frd_muziyao/NWM/infra/env/compute.scheduler-dbfree.env; the
 #    drop-in RESETS the EnvironmentFile list (dropping any stale
@@ -347,14 +355,8 @@ chmod 0600 /scratch/frd_muziyao/nhms-prod/secrets/slurm-gateway.env
 #    then the shared secret — so the drop-in override is deterministic and the
 #    real base config survives:
 mkdir -p "$HOME/.config/systemd/user/nhms-compute-scheduler.service.d"
-install -m 0600 /dev/null "$HOME/.config/systemd/user/nhms-compute-scheduler.service.d/10-slurm-gateway-token.conf"
-cat > "$HOME/.config/systemd/user/nhms-compute-scheduler.service.d/10-slurm-gateway-token.conf" <<'EOF'
-[Service]
-EnvironmentFile=
-EnvironmentFile=/scratch/frd_muziyao/NWM/infra/env/compute.scheduler-dbfree.env
-EnvironmentFile=/scratch/frd_muziyao/nhms-prod/secrets/slurm-gateway.env
-EOF
-chmod 0600 "$HOME/.config/systemd/user/nhms-compute-scheduler.service.d/10-slurm-gateway-token.conf"
+install -m 0600 "$TRACKED_UNITS/nhms-compute-scheduler.service.d/10-slurm-gateway-token.conf" \
+  "$HOME/.config/systemd/user/nhms-compute-scheduler.service.d/10-slurm-gateway-token.conf"
 
 #    gateway unit (tracked template is a generic deployable system unit for
 #    /opt/SHUD-NWM + 8081; the LIVE user-systemd override on the compute control host below RESETS
@@ -362,19 +364,13 @@ chmod 0600 "$HOME/.config/systemd/user/nhms-compute-scheduler.service.d/10-slurm
 #    /scratch/frd_muziyao/NWM/infra/env/compute.host.env (workspace, object
 #    store, partition, runtime) — preserving the REAL base unit config instead
 #    of dropping it along with the generic list — then the SAME untracked 0600
-#    secret file as the scheduler drop-in, and overrides the live loopback 8090
-#    URL):
+#    secret file as the scheduler drop-in, overrides the live loopback 8090
+#    URL, and keeps the Slurm binary path, WorkingDirectory and ExecStart on
+#    the scratch checkout and its exact interpreter):
 GATEWAY_DROPIN_DIR="$HOME/.config/systemd/user/nhms-slurm-gateway.service.d"
 mkdir -p "$GATEWAY_DROPIN_DIR"
-install -m 0600 /dev/null "$GATEWAY_DROPIN_DIR/10-node22-live.conf"
-cat > "$GATEWAY_DROPIN_DIR/10-node22-live.conf" <<'EOF'
-[Service]
-EnvironmentFile=
-EnvironmentFile=/scratch/frd_muziyao/NWM/infra/env/compute.host.env
-EnvironmentFile=/scratch/frd_muziyao/nhms-prod/secrets/slurm-gateway.env
-Environment=SLURM_GATEWAY_URL=http://127.0.0.1:8090
-EOF
-chmod 0600 "$GATEWAY_DROPIN_DIR/10-node22-live.conf"
+install -m 0600 "$TRACKED_UNITS/nhms-slurm-gateway.service.d/10-node22-live.conf" \
+  "$GATEWAY_DROPIN_DIR/10-node22-live.conf"
 
 # 3) daemon-reload, restart gateway, verify the effective EnvironmentFiles.
 #    `systemctl show -p EnvironmentFiles` prints only the FILE PATHS (never the
