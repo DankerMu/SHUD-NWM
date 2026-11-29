@@ -19190,6 +19190,8 @@ def _missing_output_recompute_count(
         ("unstamped_masters", {"model_a": 0}),
         # The quarantine provenance never stands in for the recompute one.
         ("quarantine_stamped_master", {"model_a": 0}),
+        # Nor the strict warm-start budget re-entry provenance.
+        ("budget_reentry_stamped_master", {"model_a": 0}),
         ("another_models_stamp", {"model_a": 0, "model_b": 1}),
         ("two_stamped_masters", {"model_a": 2}),
         # Master + its reconcile-copied per-model terminal row is one restart.
@@ -19217,6 +19219,9 @@ def test_missing_output_recompute_count_counts_stamped_cohort_masters_of_the_cyc
         ]
     elif leg == "quarantine_stamped_master":
         jobs = [_recompute_master_job(cycle_time, quarantine_rerun_model_ids=["model_a"], stamp=[])]
+    elif leg == "budget_reentry_stamped_master":
+        jobs = [_recompute_master_job(cycle_time, stamp=[])]
+        jobs[0]["strict_warm_start_budget_reentry_model_ids"] = ["model_a"]
     elif leg == "another_models_stamp":
         jobs = [_recompute_master_job(cycle_time, identities=both, stamp=["model_b"])]
     elif leg == "two_stamped_masters":
@@ -19257,6 +19262,8 @@ def test_missing_output_recompute_count_counts_stamped_cohort_masters_of_the_cyc
     } == expected
     if leg == "quarantine_stamped_master":
         assert _quarantine_rerun_count(repository, cycle_time) == 1
+    if leg == "budget_reentry_stamped_master":
+        assert _budget_reentry_count(repository, cycle_time) == 1
     if leg == "malformed_stamp":
         assert _quarantine_rerun_count(repository, cycle_time) == 0
 

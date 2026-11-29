@@ -4394,13 +4394,25 @@ def test_cohort_reservation_stamps_exactly_the_models_restarted_by_the_output_ab
     }
 
 
-def test_cohort_reservation_without_a_recompute_decision_stamps_an_empty_list(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "decisions",
+    [
+        pytest.param(["retry_failed", None], id="ordinary_retry"),
+        # The manual-retry lane's literal: a forecast master it reserves is not a recompute.
+        pytest.param(["manual_retry", None], id="manual_retry"),
+    ],
+)
+def test_cohort_reservation_without_a_recompute_decision_stamps_an_empty_list(
+    tmp_path: Path, decisions: list[str | None]
+) -> None:
     """Seam 1: no basin carries the recompute decision -> the master records no model."""
 
+    from services.orchestrator.accepted_submit_identity import canonical_missing_output_recompute_model_ids
     from services.orchestrator.file_orchestration_journal import FileOrchestrationJournalRepository
     from tests.test_orchestration_chain import FakeCycleSlurmClient, _orchestrator
 
-    basins = _recompute_cohort_basins(["retry_failed", None])
+    basins = _recompute_cohort_basins(decisions)
+    assert canonical_missing_output_recompute_model_ids(basins=basins) == ()
     repository = FileOrchestrationJournalRepository(tmp_path / "journal")
 
     result = _orchestrator(tmp_path, repository, FakeCycleSlurmClient()).orchestrate_cycle("gfs", "2026050100", basins)

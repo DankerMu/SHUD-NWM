@@ -781,7 +781,8 @@ cycle 2 次**。调度器第 3 次得出同样的决定时，候选判 blocked�
   decision 落下的戳）含本模型的条数。不看行的状态：预留后被释放、被 Slurm 拒绝、或作业失败的都算。同一次链调用里的
   inline 重试和 partial-array 嵌套重试不再落戳，所以一次调度决定计 1。reconcile 复制到 per-model terminal 行的那份不计；
   只带 §8.7 quarantine 戳或预算重入戳的 master 不计；#3478 之前写的行没有这个字段，计 0。
-- **不清零**：上限是常量 2，没有 env key；计数只增不减。
+- **不清零**：上限是常量 2，没有 env key；计数只增不减。所以提交侧出问题（forecast 提交被 Slurm 拒绝、预留由 reconcile 释放）
+  连续两趟时，处于这个形态的候选也会到上限，之后同样要靠 marker。
 - **读不出计数就不设限**：journal 读失败时重算照旧（fail toward liveness，与 §8.7 断路器同向）。
 - **先于它的判定照旧**：记录的 forcing 包缺失仍是 `missing_forcing_package_uri`；状态顶层 `permanent: true` 仍是
   `permanent_failure_guard`（`copyback` 是 `missing_copyback_source`）。这两种情况不会显示成本 reason。
@@ -803,7 +804,8 @@ blocked 行的 `state_evidence`：
 | `retry_policy.attempt` / `retry_limit` / `override_reason` | 被拦下的那次重算留下的读数：普通预算的 attempt 与上限，`missing_forecast_output_recompute`。不代表还会自动重试 |
 | `failure.stage` / `failure.reason_code` | 失败的下游阶段和它的错误码 |
 
-`list-operator-actions` 把它列为待办，`occurrences` 即计数，`attempt` / `retry_limit` 是上表那两个读数。
+`list-operator-actions` 把它列为待办，`occurrences` 即计数，`attempt` / `retry_limit` 是上表那两个读数。bounded 摘要档的
+pass 证据不保留 `occurrence_threshold` 与 `recovery_runbook`，listing 不读这两个字段，列出的内容与完整档相同。
 
 ### 处置
 
