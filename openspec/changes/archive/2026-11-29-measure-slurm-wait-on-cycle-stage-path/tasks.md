@@ -53,6 +53,18 @@ regression guards.
       3.1–3.5 red; wrapping the whole of `submit_and_wait_cycle_stage` instead turns 3.1 red (state which test
       catches which mutation)
 
+## 3a. Review round 1 (after the first commit)
+
+- [x] 3a.1 Wrap the closing `_after_cycle_stage_terminal` call of `_retry_partial_array_stage` (it runs inside
+      the stage span on the retry path); test with a `retry_service` and a delay in that hook
+- [x] 3a.2 `cycle_id` on the cycle-path candidate records; `attribute_per_basin_fields` matches on it; test with
+      two cycles of one basin and source in one collector
+- [x] 3a.3 Guard 3.8 widened: happy path, partial failure with the nested retry, a raising submit, an error
+      escaping the poll; levels `candidate`, `stage`, `pass` and no collector; non-empty sequences asserted
+- [x] 3a.4 3.6 asserts the values each basin's records carry, not only that the fields exist
+- [x] 3a.5 The two scenarios of "python-time and slurm-wait attribution…" state what the tests through
+      `orchestrate_cycle` pin (edited in the main spec after archive); erratum wording corrected
+
 ## 4. Docs and spec
 
 - [x] 4.1 `docs/runbooks/receipts/issue-869-node22-sub11-live-audit-2026-07-06.md`: erratum note — the stage

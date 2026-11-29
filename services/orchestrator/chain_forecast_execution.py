@@ -40,6 +40,7 @@ from services.orchestrator.retry_identity import (
 )
 from services.orchestrator.run_tree_copyback import RunTreeCopybackError, copyback_run_trees
 from services.orchestrator.scheduler_timing import (
+    cohort_sub_phase_span,
     current_scheduler_pass_timing,
     current_stage_span,
     set_current_stage_span,
@@ -1047,18 +1048,20 @@ def _retry_partial_array_stage(
         task_results=_stage_task_result_evidence(final_aggregation, context=context),
     )
     if final_result.status != latest_result.status or final_aggregation.status == "succeeded":
-        self._after_cycle_stage_terminal(
-            stage,
-            context,
-            final_result.status,
-            {
-                "status": final_result.status,
-                "exit_code": final_result.exit_code,
-                "error_code": final_result.error_code,
-                "error_message": final_result.error_message,
-            },
-            final_aggregation,
-        )
+        # Runs inside the stage span: part of the stage's ``post_stage_hook_ms`` (#3498).
+        with cohort_sub_phase_span("post_stage_hook_ms"):
+            self._after_cycle_stage_terminal(
+                stage,
+                context,
+                final_result.status,
+                {
+                    "status": final_result.status,
+                    "exit_code": final_result.exit_code,
+                    "error_code": final_result.error_code,
+                    "error_message": final_result.error_message,
+                },
+                final_aggregation,
+            )
     return final_result, final_aggregation
 
 
@@ -1580,7 +1583,9 @@ def _submit_and_wait(
             self.repository.update_hydro_run_status(context.run_id, "submitted", slurm_job_id=slurm_job_id)
 
         if current_status in TERMINAL_JOB_STATUSES:
-            # Fast path (spec.md L172-176): submit_job returned terminal, so the
+            # Fast path (spec ``scheduler-pass-timing-instrumentation``, requirement
+            # "python-time and slurm-wait attribution is direct-measured, never
+            # inferred"): submit_job returned terminal, so the
             # ~100 ms of Slurm wall the test scenario attributes lives entirely
             # inside the submit wrap above; ``_poll_until_terminal`` is never
             # called and no additional interval is added here.

@@ -41,6 +41,10 @@ span next to `set_basin_count`, and the records are appended where the span fina
 escapes the stage loop, and `attribute_per_basin_fields` (called after `orchestrate_cycle` returns) finds them.
 A stage that no basin entered writes no record (no division by zero).
 
+Each record also carries the stage's `cycle_id`, and `attribute_per_basin_fields` matches on it when the caller
+gives one. Without it, a pass that dispatches two cycles of one source (`max_cycles_per_source > 1`, not the
+default) would let the later cohort's fan-out overwrite the earlier cycle's per-basin fields (review round 1).
+
 A sub-phase that did not run in the stage (no poll because the job was terminal at submit; no hook because the
 stage returned before one) is `0.0`, not absent.
 

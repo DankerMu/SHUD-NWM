@@ -24,14 +24,14 @@ import json
 import time
 from collections import defaultdict
 from contextlib import redirect_stdout
-from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from packages.common.contracts.time_normalization import cycle_id_for
 from services.orchestrator.chain import OrchestratorError
 from services.orchestrator.file_orchestration_journal import FileOrchestrationJournalRepository
 from services.orchestrator.scheduler_execution import SchedulerExecutionContext, execute_candidate_cohort
@@ -433,15 +433,31 @@ def _unexpected(*args: Any, **kwargs: Any) -> Any:
     raise AssertionError(f"unexpected scheduler context call: {args!r} {kwargs!r}")
 
 
-def _execution_context(orchestrator: Any, timing: SchedulerPassTiming, basins: list[dict[str, Any]]) -> Any:
-    """The scheduler-side surface ``execute_candidate_cohort`` reads on a clean, Slurm-enabled cohort."""
+def _execution_context(
+    orchestrator: Any,
+    timing: SchedulerPassTiming,
+    basins: list[dict[str, Any]],
+    *,
+    output_uri_delay_s: dict[str, float] | None = None,
+) -> Any:
+    """The scheduler-side surface ``execute_candidate_cohort`` reads on a clean, Slurm-enabled cohort.
+
+    ``output_uri_delay_s`` makes a basin's output-uri lookup sleep, so that basin's
+    ``output_uri_lookup_ms`` is a known lower bound distinct from the others'.
+    """
 
     by_model = {basin["model_id"]: basin for basin in basins}
+    delays = output_uri_delay_s or {}
+
+    def _output_uri(candidate: Any, object_store: Any) -> str:
+        time.sleep(delays.get(candidate.model_id, 0.0))
+        return f"s3://nhms/runs/{candidate.model_id}/output/"
+
     provided: dict[str, Any] = {
         "config": SimpleNamespace(slurm_execution_enabled=True, slurm_env={}),
         "forcing_producer": None,
         "orchestrator_for": lambda source_id: orchestrator,
-        "candidate_output_uri": lambda candidate, object_store: f"s3://nhms/runs/{candidate.model_id}/output/",
+        "candidate_output_uri": _output_uri,
         "candidate_basin_manifest": lambda candidate, **kwargs: dict(by_model[candidate.model_id]),
         "secret_manifest_findings": lambda manifest, label: [],
         "slurm_resource_profile_blockers": lambda profile: [],
@@ -455,16 +471,39 @@ def _execution_context(orchestrator: Any, timing: SchedulerPassTiming, basins: l
     return SchedulerExecutionContext(**values)
 
 
-def test_3_6_per_basin_fields_reach_the_records_of_every_stage_the_basin_entered(tmp_path: Path) -> None:
-    client = _TimedSlurmClient(delay_s=0.0)
-    orchestrator = _orchestrator(tmp_path, FakeCycleRepository(), client)
+class _FanOutSpy(SchedulerPassTiming):
+    """The real collector; it also keeps what each fan-out call carried (keyed by its match key)."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.fan_out: dict[tuple[Any, ...], dict[str, float]] = {}
+
+    def attribute_per_basin_fields(
+        self, *, basin: str, source_id: str, fields: dict[str, float], **kwargs: Any
+    ) -> None:
+        self.fan_out[(basin, source_id, kwargs.get("cycle_id"))] = dict(fields)
+        super().attribute_per_basin_fields(basin=basin, source_id=source_id, fields=fields, **kwargs)
+
+
+def _run_cohort(
+    orchestrator: Any,
+    timing: SchedulerPassTiming,
+    cycle_time: datetime,
+    *,
+    output_uri_delay_s: dict[str, float],
+) -> str:
+    """One ``execute_candidate_cohort`` call for two basins of ``gfs`` at ``cycle_time``; returns its cycle id."""
+
+    cycle_id = cycle_id_for("gfs", cycle_time)
     basins = _basins(2)
+    for basin in basins:
+        basin["run_id"] = f"{basin['run_id']}_{cycle_time:%H}"
     candidates = [
         SimpleNamespace(
-            candidate_id=f"gfs:{_CYCLE}:{basin['model_id']}",
+            candidate_id=f"gfs:{cycle_time:%Y%m%d%H}:{basin['model_id']}",
             source_id="gfs",
-            cycle_id=f"gfs_{_CYCLE}",
-            cycle_time_utc=datetime(2026, 5, 1, tzinfo=UTC),
+            cycle_id=cycle_id,
+            cycle_time_utc=cycle_time,
             model_id=basin["model_id"],
             basin_id=basin["basin_id"],
             basin_version_id=basin["basin_version_id"],
@@ -475,26 +514,82 @@ def test_3_6_per_basin_fields_reach_the_records_of_every_stage_the_basin_entered
         )
         for basin in basins
     ]
-    timing = SchedulerPassTiming(pass_id="scheduler_test_3498cohort", level="candidate")
+    execute_candidate_cohort(
+        _execution_context(orchestrator, timing, basins, output_uri_delay_s=output_uri_delay_s),
+        "gfs",
+        cycle_time,
+        cycle_id,
+        candidates,
+        orchestration_run_id=None,
+    )
+    return cycle_id
+
+
+_FAN_OUT_FIELDS = (*_PER_BASIN_FIELDS, *_PER_COHORT_FIELDS)
+_LOOKUP_DELAY_S = 0.04
+
+
+def test_3_6_per_basin_fields_reach_the_records_of_every_stage_the_basin_entered(tmp_path: Path) -> None:
+    orchestrator = _orchestrator(tmp_path, FakeCycleRepository(), _TimedSlurmClient(delay_s=0.0))
+    timing = _FanOutSpy(pass_id="scheduler_test_3498cohort", level="candidate")
 
     with timing.pass_span():
-        execute_candidate_cohort(
-            _execution_context(orchestrator, timing, basins),
-            "gfs",
-            datetime(2026, 5, 1, tzinfo=UTC),
-            f"gfs_{_CYCLE}",
-            candidates,
-            orchestration_run_id=None,
+        _run_cohort(
+            orchestrator, timing, datetime(2026, 5, 1, tzinfo=UTC), output_uri_delay_s={"model_1": _LOOKUP_DELAY_S}
         )
 
     evidence = timing.finalize_evidence(status="submitted")
-    for candidate in candidates:
-        records = [record for record in evidence["candidates"] if record["basin"] == candidate.basin_id]
+    measured = {key[0]: fields for key, fields in timing.fan_out.items()}
+    assert sorted(measured) == ["basin_0", "basin_1"]
+    assert measured["basin_1"]["output_uri_lookup_ms"] >= 0.9 * _LOOKUP_DELAY_S * 1000
+    assert measured["basin_0"] != measured["basin_1"]
+    for basin in ("basin_0", "basin_1"):
+        records = [record for record in evidence["candidates"] if record["basin"] == basin]
         assert sorted(record["stage_name"] for record in records) == sorted(_CANONICAL)
         for record in records:
             assert record["source_id"] == "gfs"
-            for field in (*_PER_BASIN_FIELDS, *_PER_COHORT_FIELDS):
-                assert isinstance(record.get(field), float) and record[field] >= 0.0, (field, record)
+            # This basin's measurements, not the other basin's.
+            assert {field: record[field] for field in _FAN_OUT_FIELDS} == measured[basin], (basin, record)
+    assert min(
+        record["output_uri_lookup_ms"] for record in evidence["candidates"] if record["basin"] == "basin_1"
+    ) >= 0.9 * _LOOKUP_DELAY_S * 1000
+
+
+def test_fan_out_of_two_cycles_of_one_basin_keeps_each_cycles_values(tmp_path: Path) -> None:
+    """Two cohorts of the same basin and source in one pass (``max_cycles_per_source > 1``)."""
+
+    orchestrator = _orchestrator(tmp_path, FakeCycleRepository(), _TimedSlurmClient(delay_s=0.0))
+    timing = _FanOutSpy(pass_id="scheduler_test_3498twocyc", level="candidate")
+    delays = {
+        # Each cycle delays the other basin, so an overwrite shows as a value below the bound.
+        datetime(2026, 5, 1, 0, tzinfo=UTC): {"model_1": _LOOKUP_DELAY_S},
+        datetime(2026, 5, 1, 6, tzinfo=UTC): {"model_0": _LOOKUP_DELAY_S},
+    }
+
+    with timing.pass_span():
+        cycle_ids = {
+            cycle_time: _run_cohort(orchestrator, timing, cycle_time, output_uri_delay_s=delay)
+            for cycle_time, delay in delays.items()
+        }
+
+    evidence = timing.finalize_evidence(status="submitted")
+    assert sorted(cycle_ids.values()) == ["gfs_2026050100", "gfs_2026050106"]
+    for cycle_time, cycle_id in cycle_ids.items():
+        delayed_basin = "basin_1" if cycle_time.hour == 0 else "basin_0"
+        for basin in ("basin_0", "basin_1"):
+            measured = timing.fan_out[(basin, "gfs", cycle_id)]
+            records = [
+                record
+                for record in evidence["candidates"]
+                if record["basin"] == basin and record.get("cycle_id") == cycle_id
+            ]
+            assert sorted(record["stage_name"] for record in records) == sorted(_CANONICAL), (cycle_id, basin)
+            for record in records:
+                assert {field: record[field] for field in _FAN_OUT_FIELDS} == measured, (cycle_id, basin, record)
+                if basin == delayed_basin:
+                    assert record["output_uri_lookup_ms"] >= 0.9 * _LOOKUP_DELAY_S * 1000, (cycle_id, record)
+    # The stage records of the same cycles carry the same cycle id string.
+    assert {record["cycle_id"] for record in evidence["stages"]} == set(cycle_ids.values())
 
 
 # --- 3.7 (guard) -------------------------------------------------------------
@@ -524,37 +619,114 @@ def _normalized(value: Any, root: Path) -> Any:
     return json.loads(json.dumps(value, default=str, sort_keys=True).replace(str(root), "<root>"))
 
 
-def test_3_8_results_gateway_calls_and_journal_rows_do_not_depend_on_the_collector(tmp_path: Path) -> None:
+def _without_wall_clock_stamps(value: Any, since: datetime) -> Any:
+    """Mask ``*_at`` stamps the run took from the wall clock (row bookkeeping, not the double's times)."""
+
+    if isinstance(value, dict):
+        masked: dict[str, Any] = {}
+        for key, item in value.items():
+            if key.endswith("_at") and isinstance(item, str):
+                try:
+                    stamp = datetime.fromisoformat(item.replace("Z", "+00:00"))
+                except ValueError:
+                    stamp = None
+                if stamp is not None and stamp.tzinfo is not None and stamp >= since:
+                    masked[key] = "<wall-clock>"
+                    continue
+            masked[key] = _without_wall_clock_stamps(item, since)
+        return masked
+    if isinstance(value, list):
+        return [_without_wall_clock_stamps(item, since) for item in value]
+    return value
+
+
+def _fake_repository_rows(repository: FakeCycleRepository) -> dict[str, Any]:
+    return {
+        "jobs": repository.jobs,
+        "events": repository.events,
+        "cycle_statuses": repository.cycle_statuses,
+        "hydro_runs": repository.hydro_runs,
+    }
+
+
+def _scenario_happy(root: Path) -> tuple[Any, _GatewayDelay, list[dict[str, Any]], Any]:
+    repository = FakeCycleRepository()
+    client = _TimedSlurmClient(delay_s=0.0)
+    return _orchestrator(root, repository, client), client, _basins(2), lambda: _fake_repository_rows(repository)
+
+
+def _scenario_partial_with_nested_retry(root: Path) -> tuple[Any, _GatewayDelay, list[dict[str, Any]], Any]:
+    repository = FakeCycleRepository()
+    client = _TimedSlurmClient(
+        delay_s=0.0, array_results_by_stage={"forcing": [["succeeded", "failed", "succeeded"], ["succeeded"]]}
+    )
+    orchestrator = _orchestrator(root, repository, client, retry_service=FakeRetryService(max_retries=1))
+    return orchestrator, client, _basins(3), lambda: _fake_repository_rows(repository)
+
+
+def _scenario_submit_raises(root: Path) -> tuple[Any, _GatewayDelay, list[dict[str, Any]], Any]:
+    repository = FakeCycleRepository()
+    client = _TimedSlurmClient(delay_s=0.0, fail_submit_stage="forecast")
+    return _orchestrator(root, repository, client), client, _basins(2), lambda: _fake_repository_rows(repository)
+
+
+def _scenario_error_escapes_poll(root: Path) -> tuple[Any, _GatewayDelay, list[dict[str, Any]], Any]:
+    journal = FileOrchestrationJournalRepository(root / "journal")
+    repository = _RuntimeTransitionFault(
+        journal, job_id=_FORECAST_JOB, error_code="ACCEPTED_SUBMIT_RUNTIME_TRANSITION_UNAVAILABLE"
+    )
+    client = _TimedSlurmClient(delay_s=0.0)
+
+    def _rows() -> dict[str, Any]:
+        reader = FileOrchestrationJournalRepository(journal.root)
+        return {"jobs": reader.query_pipeline_jobs_by_cycle(f"gfs_{_CYCLE}")}
+
+    return _orchestrator(root, repository, client), client, _convert_restart_basins(), _rows
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    [_scenario_happy, _scenario_partial_with_nested_retry, _scenario_submit_raises, _scenario_error_escapes_poll],
+    ids=["happy", "partial_with_nested_retry", "submit_raises", "error_escapes_poll"],
+)
+def test_3_8_results_gateway_calls_and_journal_rows_do_not_depend_on_the_collector(
+    tmp_path: Path, scenario: Any
+) -> None:
     observed: dict[str, Any] = {}
     stdout_shape: dict[str, list[tuple[str, str | None]]] = {}
-    for level in (None, "stage", "candidate"):
+    since = datetime.now(UTC) - timedelta(minutes=1)
+    for level in (None, "pass", "stage", "candidate"):
         root = tmp_path / str(level)
-        repository = FakeCycleRepository()
-        client = _TimedSlurmClient(delay_s=0.0, array_results_by_stage={"forcing": ["succeeded", "failed"]})
-        orchestrator = _orchestrator(root, repository, client)
+        orchestrator, client, basins, rows = scenario(root)
         buffer = io.StringIO()
+        outcome: dict[str, Any]
         with redirect_stdout(buffer):
-            result, _evidence = _run(orchestrator, _basins(2), level=level)
-        stages = [replace(stage, accounting=dict(stage.accounting)) for stage in result.stages]
-        observed[str(level)] = _normalized(
-            {
-                "status": result.status,
-                "stages": [dataclasses.asdict(stage) for stage in stages],
-                "candidate_outcomes": result.candidate_outcomes,
-                "calls": client.calls,
-                "jobs": repository.jobs,
-                "events": repository.events,
-                "cycle_statuses": repository.cycle_statuses,
-                "hydro_runs": repository.hydro_runs,
-            },
-            root,
+            try:
+                result, _evidence = _run(orchestrator, basins, level=level)
+            except OrchestratorError as error:
+                outcome = {"raised": type(error).__name__, "error_code": error.error_code}
+            else:
+                outcome = {
+                    "status": result.status,
+                    "stages": [dataclasses.asdict(stage) for stage in result.stages],
+                    "candidate_outcomes": result.candidate_outcomes,
+                }
+        observed[str(level)] = _without_wall_clock_stamps(
+            _normalized({"outcome": outcome, "calls": client.calls, "rows": rows()}, root), since
         )
         stdout_shape[str(level)] = [
             (record["phase"], record.get("stage_name"))
             for record in map(json.loads, buffer.getvalue().splitlines())
         ]
-    assert observed["stage"] == observed["None"]
-    assert observed["candidate"] == observed["None"]
+    baseline = observed["None"]
+    # Non-vacuous: something ran, reached the gateway and wrote rows.
+    assert baseline["outcome"].get("stages") or baseline["outcome"].get("raised")
+    assert baseline["calls"]
+    assert baseline["rows"]["jobs"]
+    if scenario is _scenario_partial_with_nested_retry:
+        assert baseline["calls"].count(["submit_job_array", "forcing"]) == 2
+    for level in ("pass", "stage", "candidate"):
+        assert observed[level] == baseline, level
     assert stdout_shape["None"] == []
     assert stdout_shape["candidate"] == stdout_shape["stage"]
 
@@ -604,3 +776,40 @@ def test_retries_inside_a_stage_accumulate_into_its_one_record(tmp_path: Path) -
     assert _share_sum(records, "submit_sbatch_ms") >= 0.9 * client.submit_ms["convert"]
     assert _share_sum(records, "poll_until_terminal_ms") >= 0.9 * client.status_ms["convert"]
     _assert_equal_shares(records, convert)
+
+
+def test_the_closing_hook_of_a_partial_failure_retry_is_post_stage_hook_time(tmp_path: Path) -> None:
+    """Design D2: every ``_after_cycle_stage_terminal`` call of a stage, including the
+    one ``_retry_partial_array_stage`` makes after its nested retry, is post-stage-hook time."""
+
+    client = _TimedSlurmClient(
+        delay_s=0.0, array_results_by_stage={"forcing": [["succeeded", "failed", "succeeded"], ["succeeded"]]}
+    )
+    orchestrator = _orchestrator(tmp_path, FakeCycleRepository(), client, retry_service=FakeRetryService(max_retries=1))
+    hook = orchestrator._after_cycle_stage_terminal
+    forcing_hook_calls: list[float] = []
+
+    def _closing_call_is_slow(stage: Any, *args: Any, **kwargs: Any) -> Any:
+        started = time.monotonic_ns()
+        try:
+            # Calls 1 and 2 close the first and the nested submission; call 3 is the retry's own.
+            if stage.stage == "forcing" and len(forcing_hook_calls) == 2:
+                time.sleep(_HOOK_DELAY_S)
+            return hook(stage, *args, **kwargs)
+        finally:
+            if stage.stage == "forcing":
+                forcing_hook_calls.append((time.monotonic_ns() - started) / 1_000_000.0)
+
+    orchestrator._after_cycle_stage_terminal = _closing_call_is_slow
+
+    result, evidence = _run(orchestrator, _basins(3), level="candidate")
+
+    assert result.status == "complete"
+    assert (result.stages[1].stage, result.stages[1].status) == ("forcing", "succeeded")
+    assert client.calls.count(("submit_job_array", "forcing")) == 2
+    assert len(forcing_hook_calls) == 3
+    records = _candidates(evidence, "forcing")
+    assert len(records) == 3
+    assert _share_sum(records, "post_stage_hook_ms") >= 0.9 * forcing_hook_calls[2]
+    assert forcing_hook_calls[2] >= _HOOK_DELAY_S * 1000
+    _assert_equal_shares(records, _stages(evidence)["forcing"])

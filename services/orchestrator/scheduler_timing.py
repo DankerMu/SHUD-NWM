@@ -9,10 +9,11 @@ serialises a level-gated ``timing:`` block for the pass evidence JSON, and
 emits one-line JSON records to stdout on pass / stage boundaries; readers follow whatever
 stdout is connected to, for the compute role's unit a file (``StandardOutput=append:``), not the journal.
 
-Downstream wiring (``scheduler_runtime``, ``scheduler_execution``,
-``chain_forecast_execution``) happens in follow-up issues; this module owns
-the collector object shape, the union-of-intervals invariants, and the
-stdout emission contract.
+The callers (``scheduler_runtime``, ``scheduler_execution``,
+``chain_forecast_execution``, ``chain_stage_execution``) open the spans and
+attribute the measurements; this module owns the collector object shape, the
+cycle-stage wraps (:func:`slurm_wait_span`, :func:`cohort_sub_phase_span`),
+the union-of-intervals invariants, and the stdout emission contract.
 """
 
 from __future__ import annotations
@@ -99,7 +100,7 @@ def set_current_scheduler_pass_timing(
 def set_current_stage_span(span: "StageSpan | None") -> Iterator[None]:
     """Bind ``span`` as the active stage span for the current context.
 
-    Called from ``chain_forecast_execution._run_cycle_chain`` around each
+    Called from ``chain_forecast_execution._run_cycle_chain_stages`` around each
     per-pipeline-stage iteration so the cycle-stage wraps
     (:func:`slurm_wait_span`, :func:`cohort_sub_phase_span`) inside the
     current worker thread can read the active stage record without a shared
@@ -408,7 +409,9 @@ class SchedulerPassTiming:
             if self._level != "pass":
                 self._stages.append(record)
             if self._level == "candidate":
-                self._append_stage_candidates(span, stage_name, total_wall_ms, stage_finished_ms_from_pass_entry)
+                self._append_stage_candidates(
+                    span, stage_name, cycle_id, total_wall_ms, stage_finished_ms_from_pass_entry
+                )
             if emit:
                 self._emit_stdout(self._stage_boundary_record("finished", stage_name, source_id, cycle_id))
 
@@ -416,6 +419,7 @@ class SchedulerPassTiming:
         self,
         span: StageSpan,
         stage_name: str,
+        cycle_id: str | None,
         total_wall_ms: float,
         stage_finished_ms_from_pass_entry: float,
     ) -> None:
@@ -438,6 +442,7 @@ class SchedulerPassTiming:
                     "model_id": model_id,
                     "basin": basin,
                     "source_id": source_id,
+                    "cycle_id": cycle_id,
                     "stage_name": stage_name,
                     "candidate_started_ms_from_pass_entry": span.stage_started_ms_from_pass_entry,
                     "candidate_finished_ms_from_pass_entry": stage_finished_ms_from_pass_entry,
@@ -487,7 +492,12 @@ class SchedulerPassTiming:
     # -- per-basin / per-cohort sub-phase attribution ----------------
 
     def attribute_per_basin_fields(
-        self, *, basin: str, source_id: str, fields: dict[str, float]
+        self,
+        *,
+        basin: str,
+        source_id: str,
+        fields: dict[str, float],
+        cycle_id: str | None = None,
     ) -> None:
         """Fan per-basin / per-cohort sub-phase ``*_ms`` fields onto every
         already-recorded candidate record matching ``(basin, source_id)``.
@@ -503,6 +513,12 @@ class SchedulerPassTiming:
         written by :meth:`stage_span` when each stage of ``orchestrate_cycle``
         closes.
 
+        With ``cycle_id`` given, only records of that cycle are updated (plus
+        records that carry no ``cycle_id``, which the ``candidate_span`` path
+        writes): one pass can hold the same ``(basin, source_id)`` in cohorts
+        of two cycles (``max_cycles_per_source > 1``), and one cohort's
+        fan-out must not overwrite the other's.
+
         No-op below ``candidate`` level (no candidate records exist).
         Idempotent within a pass (last writer wins; SUB-4 issues exactly
         one call per basin so this is a plain assignment).
@@ -511,7 +527,9 @@ class SchedulerPassTiming:
         if self._level != "candidate":
             return
         for record in self._candidates:
-            if record.get("basin") == basin and record.get("source_id") == source_id:
+            if record.get("basin") != basin or record.get("source_id") != source_id:
+                continue
+            if cycle_id is None or record.get("cycle_id", cycle_id) == cycle_id:
                 for key, value in fields.items():
                     record[key] = float(value)
 

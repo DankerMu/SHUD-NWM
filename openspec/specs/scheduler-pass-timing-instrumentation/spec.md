@@ -114,11 +114,11 @@ The block SHALL include: `python_time_ms` (time spent in the python side of `_ru
 
 ### Requirement: Candidate-layer timing is emitted only at `NHMS_SCHEDULER_TIMING_LEVEL=candidate`
 
-At level `candidate`, the scheduler SHALL emit one candidate-layer record per (basin_model_id, source_id, stage_name) for every basin that entered a timed stage within the pass. The cycle-stage path makes one submission per stage for the whole cohort; the records are written when the stage's span closes, on every exit path. `model_id`, `basin` and `source_id` of a record are the `model_id`, `basin_id` and `source_id` of the basin's entry in the cohort; a stage that no basin entered writes no record. Including `source_id` in the key is deliberate: the same basin_model_id runs against both `gfs` and `IFS` sources in a single pass, and their sub-phase timings must not collapse into one record.
+At level `candidate`, the scheduler SHALL emit one candidate-layer record per (basin_model_id, source_id, stage_name) for every basin that entered a timed stage within the pass. The cycle-stage path makes one submission per stage for the whole cohort; the records are written when the stage's span closes, on every exit path. `model_id`, `basin` and `source_id` of a record are the `model_id`, `basin_id` and `source_id` of the basin's entry in the cohort, and the record also carries the stage's `cycle_id`, so a basin that rides two cycles of one source in the same pass keeps one record per cycle; a stage that no basin entered writes no record. Including `source_id` in the key is deliberate: the same basin_model_id runs against both `gfs` and `IFS` sources in a single pass, and their sub-phase timings must not collapse into one record.
 
 Each candidate record SHALL include the following fields corresponding to concrete code regions:
 
-- Keys: `model_id`, `basin`, `source_id`, `stage_name`
+- Keys: `model_id`, `basin`, `source_id`, `stage_name`, and `cycle_id`
 - Sub-phases inside `services/orchestrator/scheduler_execution.py::execute_candidate_cohort`: `output_uri_lookup_ms`, `basin_manifest_build_ms`, `slurm_env_check_ms`, `secret_manifest_scan_ms`, `resource_profile_check_ms`, `stage_raw_input_ms`, `orchestrator_dispatch_ms` (the `orchestrator.orchestrate_cycle` call) — **the first five (`output_uri_lookup_ms`, `basin_manifest_build_ms`, `slurm_env_check_ms`, `secret_manifest_scan_ms`, `resource_profile_check_ms`) are per-basin, opened inside the per-basin inner loop**; **`stage_raw_input_ms` and `orchestrator_dispatch_ms` are per-cohort, measured once at cohort scope and attributed per basin as an equal share for accounting simplicity**. This partition — 5 per-basin + 2 per-cohort — is canonical across `spec.md`, `tasks.md` §2.4, and issue #862.
 - Sub-phases of the cycle-stage path (`services/orchestrator/chain_stage_execution.py::submit_and_wait_cycle_stage` and `resume_cycle_stage`): `build_stage_manifest_ms` (`_build_cycle_stage_manifest`), `submit_sbatch_ms` (direct-measured gateway submit), `poll_until_terminal_ms` (direct-measured terminal poll; `0.0` when the job was already terminal at submit, the `submit_sbatch_ms` span covering the wait), `post_stage_hook_ms` (`_after_cycle_stage_terminal`). Each is measured once for the cohort, accumulated over the stage including retries, and attributed per basin as an equal share; a sub-phase that did not run in the stage is `0.0`. `total_wall_ms` is the same equal share of the stage wall, and `candidate_started_ms_from_pass_entry` / `candidate_finished_ms_from_pass_entry` are the stage's bounds.
 
@@ -146,7 +146,8 @@ Candidate-layer records SHALL NOT be written to stdout under any level to preven
 #### Scenario: Per-basin fields reach the records of a scheduler pass
 
 - **WHEN** `execute_candidate_cohort` returns from `orchestrate_cycle` at level `candidate`
-- **THEN** the five per-basin and two per-cohort fields it measured are present on the candidate records of every stage the basin entered.
+- **THEN** the five per-basin and two per-cohort fields it measured are present on the candidate records of every stage the basin entered in that cohort's cycle
+- **AND** the records of the same basin and source in another cycle of the pass are not overwritten.
 
 ### Requirement: `NHMS_SCHEDULER_TIMING_LEVEL` validation is fail-closed at pass entry
 
@@ -185,15 +186,16 @@ The wraps read the collector and the stage span from the per-thread context a sc
 
 #### Scenario: Slurm-wait split is trustworthy under stubbed gateway (poll branch)
 
-- **WHEN** a unit test injects a gateway stub whose submit call returns a non-terminal status and whose status call sleeps 100 ms before returning a terminal one
-- **THEN** the emitted `slurm_wait_ms` for that stage is within [90, 150] ms
-- **AND** the emitted `dispatch_ms` for the same stage is under 50 ms.
+- **WHEN** a test drives `orchestrate_cycle` with a gateway stub whose submit call returns a non-terminal status and whose status call sleeps a known time before returning a terminal one, and with a known delay in the post-stage hook
+- **THEN** the emitted `slurm_wait_ms` for that stage is at least 0.9 × the time the gateway calls took
+- **AND** the hook delay is in `python_time_ms` and not in `slurm_wait_ms`
+- **AND** given a recorded interval of 100 ms and no other work, the collector reports `slurm_wait_ms` within [90, 150] ms and `dispatch_ms` under 50 ms.
 
 #### Scenario: Slurm-wait split is trustworthy under stubbed gateway (already-terminal fast path)
 
-- **WHEN** a unit test injects a gateway stub whose `submit_job` sleeps 100 ms before returning a **terminal** status (so the terminal poll makes no status call and control follows the already-terminal-on-submit fast path)
-- **THEN** the emitted `slurm_wait_ms` for that stage is within [90, 150] ms (attributed to the `submit_sbatch` sub-span)
-- **AND** none of those 100 ms are attributed to `dispatch_ms` or `python_time_ms`.
+- **WHEN** a test drives `orchestrate_cycle` with a gateway stub whose submit call sleeps a known time before returning a **terminal** status (so the terminal poll makes no status call and control follows the already-terminal-on-submit fast path)
+- **THEN** the emitted `slurm_wait_ms` for that stage is at least 0.9 × that time (attributed to the `submit_sbatch` sub-span)
+- **AND** `poll_until_terminal_ms` is `0.0` on that stage's candidate records.
 
 ### Requirement: Timing evidence is additive to existing scheduler evidence schema
 

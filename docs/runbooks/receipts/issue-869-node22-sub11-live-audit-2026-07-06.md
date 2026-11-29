@@ -18,9 +18,8 @@ therefore the restart-reconcile `sacct` wait only, and all gateway submit and po
 SHUD to finish, was booked as `python_time_ms` / `dispatch_ms`.
 
 Two conclusions below do not follow from these numbers: "Slurm queue wait is not the bottleneck", and the
-python-time ranking (the receipt's own observation that `python_time_ms == dispatch_ms` is this defect showing).
-The receipt is kept as recorded and the measurement is not repeated here; #3498 moves the spans onto the path a
-pass takes.
+python-time ranking, whose per-stage python time includes the submit and poll time. The receipt is kept as
+recorded and the measurement is not repeated here; #3498 moves the spans onto the path a pass takes.
 
 ## Amendment to SUB-10 receipt
 
