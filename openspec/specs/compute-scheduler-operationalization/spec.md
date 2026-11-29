@@ -113,8 +113,9 @@ SHALL say so.
 `infra/env/README.md` SHALL carry a table mapping every user systemd unit of the compute role (`nhms-compute-scheduler`,
 `nhms-scheduler-evidence-retention`, `nhms-scheduler-file-provider-refresh`, `nhms-slurm-gateway`)
 to the EnvironmentFile(s) it loads and to the tracked template for each, marking `compute.host.env` as untracked with
-no template, and SHALL state that an `infra/env/compute.env` still present on the host is a leftover of the retired
-docker/compose lane that no unit reads and that has no tracked template.
+no template, and SHALL state that an `infra/env/compute.env`, wherever one is still present (on a compute host or on
+the retired node-22 host), is a leftover of the retired docker/compose lane that no unit reads and that has no tracked
+template.
 
 #### Scenario: Reader resolves the scheduler's basin configuration
 

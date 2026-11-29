@@ -157,9 +157,10 @@ Notes:
   the wrong answer for both units. `systemctl --user show <unit> -p
   EnvironmentFiles` is the authority; the drop-in procedure is
   `docs/runbooks/current-production-ops.md` §3.2.2.
-- **`infra/env/compute.env`, where it is still present on the host, is a
+- **`infra/env/compute.env`, wherever it is still present, is a
   leftover of the docker/compose lane retired by #3231**: no unit reads it and
-  it has no tracked template. Verified on node-22 read-only 2026-09-02, receipt
+  it has no tracked template. Verified read-only on 2026-09-02 on the retired node-22 host,
+  which was the compute host on that date, receipt
   `.workplans/pr-1956/node22-compute-env-receipt.log`: no user systemd unit
   lists it in `EnvironmentFiles` (receipt `:1-13`: the four units verified on
   2026-09-02 in the table above and the fifth unit of that reading,

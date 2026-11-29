@@ -395,7 +395,7 @@ node-22 detached worktree + `/scratch/frd_muziyao/NWM/.venv/bin/python -m`）：
 
 **默认预算在生产树上一定跳闸，这是既定事实不是偶发**（#1953，2026-09-14 实测，
 receipt：同目录 `node22-2026-09-14-7b38bcb8-record-budget.json` + `-record-budget.md`）：
-node-22 活树的 `include_direct=False` 原始计费是 **148,381**（`latest/**` 7,898 个
+当时的生产活树（在原 node-22 主机上）的 `include_direct=False` 原始计费是 **148,381**（`latest/**` 7,898 个
 文件 54,258 行 + `journal/**.jsonl` 325 个文件 94,123 行），去重之后只有 **17,025**
 个唯一 job——预算约束的是**读取工作量**，不是结果规模。所以：
 
@@ -412,10 +412,10 @@ node-22 活树的 `include_direct=False` 原始计费是 **148,381**（`latest/*
 - **默认预算不会被调高**：#1810 的 `MAX_FILE_JOURNAL_RECORDS` docstring 已经记
   过"抬高预算只是把悬崖往后挪"，而这次实测说明悬崖已经落在生产树里面了——再调
   一次，下次树长大还得再调。预算保持 100,000，逃生口是命令行旋钮。
-- 结论：node-22 当前**没有**分叉行，规划中的 guarded repair 命令
+- 结论：当时（2026-09-14，原 node-22 主机上的生产树）**没有**分叉行，规划中的 guarded repair 命令
   （`repair-job-id-scope`）因此没有实现；真要修就走本节下面的人工恢复步骤。
 - 并发口径：两趟都是在 `nhms-compute-scheduler.service` 处于 `activating`
-  时跑的（node-22 上这个 oneshot 跑得久）。**只读 census 与调度器同时跑是被接受
+  时跑的（当时在原 node-22 主机上这个 oneshot 跑得久）。**只读 census 与调度器同时跑是被接受
   的模式**：census 不持有任何 repository 锁，撕裂读会以 `file_journal_unreadable`
   fail loud，重跑即可。只有下面的人工恢复步骤才必须先停 timer。
 
