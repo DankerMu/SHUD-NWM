@@ -5,7 +5,9 @@ Record the constraints of an operator-authorized maintenance recovery on node-27
 bounded private compression catch-up that leaves the original runtime, governance pin, formal configuration, receipts
 and lifecycle lock untouched, with no automatic retry; and a fresh admission prepare is allowed only after both
 original maintenance services genuinely succeed, never on cosmetic or stale success.
+
 ## Requirements
+
 ### Requirement: Explicitly authorized incident-only maintenance recovery
 
 The incident recovery SHALL preserve original runtime, governance pin, formal configuration, historical receipts and fixed lifecycle lock while executing at most one bounded compression catch-up per approval. A failed or refused operation SHALL NOT count as successful recovery.
@@ -13,7 +15,7 @@ The incident recovery SHALL preserve original runtime, governance pin, formal co
 #### Scenario: Temporary budget exception
 
 - **WHEN** the operator approves the #2349 incident exception and all safety checks pass
-- **THEN** a private paired budget may launch only compression with bound1 and a matching finite outer wall, without cold activation or original env changes
+- **THEN** a private paired budget may launch only compression with bound 1 and a matching finite outer wall, without cold activation or original env changes
 
 #### Scenario: Unsafe or interrupted operation
 
@@ -23,7 +25,7 @@ The incident recovery SHALL preserve original runtime, governance pin, formal co
 #### Scenario: Separately approved scan strategy comparison
 
 - **WHEN** the operator separately approves one comparison, small-data on/off compression preserves identical rows, and the amended plan passes review
-- **THEN** only the private compression session SHALL set `timescaledb.enable_compression_indexscan=off`, with an observed effective setting and unchanged100-minute statement ceiling; global settings, formal env, DSN and cold execution remain untouched
+- **THEN** only the private compression session SHALL set `timescaledb.enable_compression_indexscan=off`, with an observed effective setting and unchanged 100-minute statement ceiling; global settings, formal env, DSN and cold execution remain untouched
 
 #### Scenario: Immediate scheduling restoration after repair
 
@@ -32,13 +34,13 @@ The incident recovery SHALL preserve original runtime, governance pin, formal co
 
 #### Scenario: Explicitly approved extended single-chunk window
 
-- **WHEN** both100-minute attempts have failed, the operator separately approves one six-hour window, and fresh capacity, scheduling, identity and exact-candidate checks pass
-- **THEN** one private scan-off attempt SHALL use statement21600000ms, wrapper21900s and matching outer25842s with bound1, retaining memory settings and all production-authority protections
+- **WHEN** both 100-minute attempts have failed, the operator separately approves one six-hour window, and fresh capacity, scheduling, identity and exact-candidate checks pass
+- **THEN** one private scan-off attempt SHALL use statement 21600000ms, wrapper 21900s and matching outer 25842s with bound 1, retaining memory settings and all production-authority protections
 - **AND** success SHALL lead to genuine original-service verification and immediate compression-timer restoration; failure SHALL restore retention scheduling, preserve compression pause and prohibit an automatic fourth attempt
 
 ### Requirement: Genuine original-service health precedes fresh admission
 
-Recovery SHALL require fresh semantic success receipts and real success of both original maintenance services before a new prepare. The prepare SHALL preserve target415 and original active/pin authority and SHALL NOT execute T0 or production cutover.
+Recovery SHALL require fresh semantic success receipts and real success of both original maintenance services before a new prepare. The prepare SHALL preserve target 415 and original active/pin authority and SHALL NOT execute T0 or production cutover.
 
 #### Scenario: Fresh successful admission
 
@@ -49,4 +51,3 @@ Recovery SHALL require fresh semantic success receipts and real success of both 
 
 - **WHEN** the only evidence is reset-failed, stale receipt, refused_lock, or an old preparation result
 - **THEN** recovery remains incomplete
-

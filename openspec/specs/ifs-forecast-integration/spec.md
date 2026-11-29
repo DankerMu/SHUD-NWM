@@ -5,7 +5,9 @@ Define how an IFS cycle flows through the forecast chain alongside GFS: forcing 
 source-to-scenario routing in the orchestrator, IFS run identifiers and records, result parsing over the cycle's
 actual horizon, automatic idempotent triggering, and source-aware job templates. The two source chains run
 independently, so an IFS failure never blocks GFS.
+
 ## Requirements
+
 ### Requirement: IFS Forcing 生产
 
 系统 SHALL 满足「IFS Forcing 生产」要求。
@@ -40,11 +42,12 @@ THEN forcing producer 直接使用 `net_radiation` 作为 SHUD Rn 输入
 AND 不因缺少 `shortwave_down` 报错
 AND forcing_version_component 关联 Rn 到 net_radiation canonical 产品
 
-#### Scenario: IFS 降水 mm/step 转 mm/day
+#### Scenario: IFS 降水 canonical mm/day 直通
 
-WHEN forcing producer 读取 IFS canonical 降水（单位 mm/step, step_hours=3）
-THEN 转为 mm/day：`PRCP_mm_day = prcp_mm_per_step × (24 / step_hours)`
-AND 转换仅在 forcing 阶段执行一次
+WHEN forcing producer 读取 IFS canonical 降水（`prcp_rate_or_amount`，单位 `mm/day`）
+THEN 原值写入 SHUD `PRCP`（mm/day），换算系数为 1.0
+AND canonical 降水单位不是 `mm/day` 时 forcing 生产报错，不做隐式换算
+AND 步长累积量到 mm/day 的换算（× 24 / step_hours）只在 canonical 转换阶段执行一次
 
 ---
 
@@ -173,12 +176,17 @@ Slurm sbatch 模板支持 IFS 数据源。
 
 #### Scenario: sbatch 模板路由
 
-WHEN Slurm 提交 IFS 下载任务
-THEN sbatch 模板调用 `nhms-ifs`（而非硬编码 `nhms-gfs`）
-AND 模板接受 `source_id` 和 `cycle_time` 参数动态路由
+WHEN 编排器为 IFS 周期提交预报链的 convert 和 forcing 阶段
+THEN `convert_canonical.sbatch` 调用 `nhms-canonical convert`，`--source-id` 取环境变量 `NHMS_SOURCE_ID`，`--cycle-time` 取环境变量 `NHMS_CYCLE_TIME`
+AND `produce_forcing_array.sbatch` 以 `--manifest-index` 和 `--task-id` 调用 forcing producer 的 `produce` 命令，source_id、cycle_time、model_id 取自 manifest index 中该 array task 的条目
 
 #### Scenario: sbatch 模板向后兼容
 
-WHEN source_id 未指定或为 GFS
-THEN 行为与 M3 阶段一致，调用 `nhms-gfs`
+WHEN `NHMS_SOURCE_ID` 未设置或为空
+THEN `convert_canonical.sbatch` 以 `GFS` 作为 `--source-id`
 
+#### Scenario: IFS 下载不经 Slurm 模板
+
+WHEN IFS 周期需要下载原始 GRIB2
+THEN 下载由 node-27 上的 `scripts/node27_download_cycles.py` 调用 `nhms-ifs download --cycle-time <cycle_time>` 完成（GFS 为 `nhms-gfs download`）
+AND `infra/sbatch/` 下没有模板调用 `nhms-ifs` 或 `nhms-gfs`，预报链的第一个 Slurm 阶段是 convert

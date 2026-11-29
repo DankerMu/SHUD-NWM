@@ -28,54 +28,6 @@ The repository SHALL provide a script that scans entropy signals and emits both 
 - **WHEN** the audit script runs in non-blocking mode
 - **THEN** it reports checks for role/env boundaries, diagnostic tokens, paused `&& false` workflow jobs, mocked-vs-live e2e broad mocks, stale route/doc tokens, placeholder paths, Makefile/toolchain discipline, OpenAPI/frontend type drift, standalone gateway business-route leakage, tracked agent/artifact ownership, and `apps.api.*` layer inversion outside API code
 
-### Future Requirement: Initial governance CI is non-blocking
-
-The first governance automation workflow SHALL report entropy findings without failing PRs for known existing issues.
-
-This requirement is owned by Governance-4C (#373), not Governance-4A (#371).
-
-#### Scenario: known legacy token exists during initial rollout
-- **WHEN** the governance workflow detects an existing legacy token
-- **THEN** it records the finding in the report but does not fail CI during non-blocking rollout
-
-### Future Requirement: Stable role-boundary violations can become hard gates
-
-After baseline cleanup, selected stable invariants SHALL be eligible for hard-fail enforcement.
-
-This requirement is owned by Governance-4D (#374), not Governance-4A (#371).
-
-#### Scenario: display env includes compute-only env
-- **WHEN** a display env file contains compute-only env such as `WORKSPACE_ROOT`, `SHUD_EXECUTABLE`, or `SLURM_GATEWAY_URL`
-- **THEN** the hard-gate mode fails the check
-
-#### Scenario: live e2e uses broad API mock
-- **WHEN** a live e2e spec contains `page.route('**/api/v1/**')`
-- **THEN** the hard-gate mode fails the check
-
-#### Scenario: production orchestration references diagnostic QHH scripts
-- **WHEN** production scheduler/orchestrator code references QHH diagnostic script tokens
-- **THEN** the hard-gate mode fails the check
-
-#### Scenario: standalone gateway route leakage is detected
-- **WHEN** the standalone Slurm gateway app registers forecast, model, pipeline, static, or frontend routes
-- **THEN** the hard-gate mode fails the check
-
-#### Scenario: OpenAPI and generated frontend types drift
-- **WHEN** generated frontend types do not match `openapi/nhms.v1.yaml`
-- **THEN** the hard-gate mode fails or delegates to the existing contract drift gate and reports the failure under `shared_contract`
-
-#### Scenario: paused CI job uses hidden false condition
-- **WHEN** a workflow job is disabled by `&& false`
-- **THEN** the hard-gate mode fails after the non-blocking rollout period
-
-#### Scenario: Makefile command discipline regresses
-- **WHEN** Makefile Python/lint targets invoke system `python`, `pytest`, or `ruff` instead of `uv run`
-- **THEN** the hard-gate mode fails after Governance-0 has landed
-
-#### Scenario: tracked agent or frontend artifact ownership drifts
-- **WHEN** `.agents`, `.codex`, or frontend artifact paths conflict with the documented ownership policy
-- **THEN** the hard-gate mode fails after Governance-3 has landed
-
 ### Requirement: Entropy baseline writing is explicit
 
 The audit tooling SHALL NOT create or update `.entropy-baseline/latest.json` unless explicitly requested by a maintainer.
@@ -135,3 +87,47 @@ with a mirror — SHALL be unchanged.
 #### Scenario: Active change still is
 - **WHEN** a non-archived change under `openspec/changes/` mentions a retired display route without an archive marker
 - **THEN** the report contains a `stale-display-route-token` finding for it
+
+### Requirement: Initial governance CI is non-blocking
+
+The `entropy-audit` job of `.github/workflows/governance.yml` SHALL run the audit in report mode and SHALL NOT fail a PR on any finding. In that workflow only the `production-topology-hard-gate` job fails a PR, on the findings the next requirement names.
+
+#### Scenario: known legacy token exists during initial rollout
+- **WHEN** the `entropy-audit` job detects an existing legacy token
+- **THEN** it records the finding in the report and does not fail CI
+
+### Requirement: Stable role-boundary violations can become hard gates
+
+Hard-gate mode (`--mode hard-gate`, run by the `production-topology-hard-gate` job) SHALL fail on a finding that carries no allowlist reason and whose check id is in `HARD_GATE_CHECK_IDS`.
+
+#### Scenario: display env includes compute-only env
+- **WHEN** a display env file contains compute-only env such as `WORKSPACE_ROOT`, `SHUD_EXECUTABLE`, or `SLURM_GATEWAY_URL`
+- **THEN** the hard-gate mode fails the check
+
+#### Scenario: live e2e uses broad API mock
+- **WHEN** a live e2e spec contains `page.route('**/api/v1/**')`
+- **THEN** the hard-gate mode fails the check
+
+#### Scenario: production orchestration references diagnostic QHH scripts
+- **WHEN** production scheduler/orchestrator code references QHH diagnostic script tokens
+- **THEN** the hard-gate mode fails the check
+
+#### Scenario: standalone gateway route leakage is detected
+- **WHEN** the standalone Slurm gateway app registers forecast, model, pipeline, static, or frontend routes
+- **THEN** the hard-gate mode fails the check
+
+#### Scenario: OpenAPI and generated frontend types drift
+- **WHEN** generated frontend types do not match `openapi/nhms.v1.yaml`
+- **THEN** the hard-gate mode fails only when either file is missing (`openapi-frontend-types-presence`); a content mismatch is not detected by the audit, which records an allowlisted `openapi-frontend-types-delegated` finding under `shared_contract` pointing at `tests/test_openapi_drift.py` and `pnpm check:api-types`, the gates that fail CI on drift
+
+#### Scenario: paused CI job uses hidden false condition
+- **WHEN** a workflow job is disabled by `&& false`
+- **THEN** the hard-gate mode fails the check (`paused-workflow-condition`)
+
+#### Scenario: Makefile command discipline regresses
+- **WHEN** Makefile Python/lint targets invoke system `python`, `pytest`, or `ruff` instead of `uv run`
+- **THEN** the hard-gate mode fails the check (`makefile-toolchain-discipline`)
+
+#### Scenario: tracked agent or frontend artifact ownership drifts
+- **WHEN** `.agents`, `.codex`, or frontend artifact paths conflict with the documented ownership policy
+- **THEN** the hard-gate mode fails the check (`agent-artifact-ownership-policy`)

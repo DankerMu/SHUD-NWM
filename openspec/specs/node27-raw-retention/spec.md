@@ -199,7 +199,7 @@ root SHALL NOT be probed, listed or deleted from, and no copyback lock SHALL be
 taken or created for it. The summary SHALL record the selected lanes as a sorted
 list.
 
-#### Scenario: unset selects every lane
+#### Scenario: unset selects the three legacy lanes and not forcing
 
 - **WHEN** the variable is unset and aged targets exist in all four lanes
 - **THEN** aged raw, canonical and precip-cache targets are all planned

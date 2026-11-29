@@ -2,9 +2,18 @@
 
 ## Purpose
 Define the screenshot evidence that visual conformance produces: a named route and viewport matrix, per-artifact
-metadata with manifest entries, overlap assertions, and a bounded evidence directory. Live browser receipts for maps
-that use an external basemap provider declare whether their origin is on the provider key allowlist, never contain the
-key, and cannot count a visible map-source error as a pass.
+metadata with manifest entries, overlap assertions, and a bounded evidence directory. It also keeps the #2436 rule for
+live browser receipts of maps on an external basemap provider (origin authorization declared, key never recorded, a
+visible map-source error never a pass), written before the same-origin basemap proxy (#2550).
+
+Archive status:
+- status: historical baseline
+- current_authority: docs/governance/DOC_STATUS.md#agent-and-artifact-ownership; .github/workflows/ci.yml (job frontend-e2e); openspec/specs/mobile-regression-evidence/spec.md; openspec/specs/c4-live-display-evidence/spec.md; docs/runbooks/node-27-bringup-checklist.md
+- superseded_by: none
+- status_since: 2026-11-29
+- archive_scope: section
+- retained_for: record of the M15 (#176) screenshot route and viewport matrix, and of the #2436 rule that a live browser receipt declares its origin's provider authorization; apps/frontend/e2e/m15-visual-conformance.spec.ts is now one smoke test on /overview (a redirect to /) that writes no screenshot and no manifest, and in CI it runs only through the manual workflow .github/workflows/m15-visual-evidence.yml (job "Historical M15 Mocked Visual Evidence"); since the same-origin basemap proxy (#2550) every serving origin gets the same provider answer
+
 ## Requirements
 ### Requirement: Responsive screenshot evidence
 Visual conformance SHALL produce screenshot evidence for named routes and viewport matrix.

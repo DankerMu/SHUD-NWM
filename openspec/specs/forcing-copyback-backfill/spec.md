@@ -68,9 +68,9 @@ The backfill command MUST emit an auditable JSON report containing aggregate cou
 - **THEN** dry-run and apply both report the package as already present
 - **AND** apply does not count it as copied.
 
-### Requirement: Operator documentation of the compute role describes execution and recovery
+### Requirement: Operator documentation describes execution and recovery
 
-The repository MUST document the backfill command of the compute role, required environment variables, dry-run/apply distinction, rerun behavior, and rollback boundaries.
+The repository MUST document the backfill command, required environment variables, dry-run/apply distinction, rerun behavior, and rollback boundaries.
 
 #### Scenario: Operator follows documented command
 

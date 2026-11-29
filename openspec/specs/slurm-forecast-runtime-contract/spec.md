@@ -29,9 +29,9 @@ AND workspace/object-store root and prefix values MUST be supplied through the m
 #### Scenario: Hydro run state exists before execution
 
 WHEN a forecast array task starts
-THEN the corresponding `hydro.hydro_run` record MUST exist or be created idempotently by the runtime
-AND duplicate task retries MUST NOT create conflicting run records
-AND the run status transitions MUST remain legal for the production enum.
+THEN in DB-backed mode the corresponding `hydro.hydro_run` record MUST exist or be created idempotently by the runtime; in the DB-free runtime (`NHMS_SHUD_DB_FREE` or `NHMS_SCHEDULER_DB_FREE_REQUIRED` set to `1`, `true`, `yes` or `on`) the runtime MUST NOT write a `hydro.hydro_run` row, and the run is identified by its runtime manifest and tracked by the file orchestration journal
+AND in DB-backed mode duplicate task retries MUST NOT create conflicting run records
+AND in DB-backed mode the run status transitions MUST remain legal for the production enum.
 
 #### Scenario: Missing runtime manifest fails before false success
 

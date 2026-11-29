@@ -5,6 +5,15 @@ Define how visual evidence is reviewed and when a visual regression blocks a cha
 visual components or map-first pages reference current screenshot evidence and explain acceptable deltas, text
 overflow, overlapping panels and lost accessible names fail conformance, and evidence manifests carry the real
 checked-out commit SHA and list exactly the uploaded screenshots.
+
+Archive status:
+- status: historical baseline
+- current_authority: .github/workflows/ci.yml (job frontend-e2e); docs/runbooks/node-27-bringup-checklist.md (C1-C4 live receipts); docs/governance/DOC_STATUS.md#agent-and-artifact-ownership
+- superseded_by: none
+- status_since: 2026-11-29
+- archive_scope: section
+- retained_for: record of the M15 (#176) visual review rules, still written out in apps/frontend/e2e/m15-visual-evidence.md; no PR gate applies them, the M15 lane being the manual workflow .github/workflows/m15-visual-evidence.yml (job "Historical M15 Mocked Visual Evidence") that replays one chosen commit, and the spec it runs at HEAD is one smoke test that produces no manifest
+
 ## Requirements
 ### Requirement: Visual regression governance
 The project SHALL define how visual evidence is reviewed and when regressions block implementation.

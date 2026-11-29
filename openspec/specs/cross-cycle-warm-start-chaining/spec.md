@@ -299,6 +299,16 @@ an actual field disagreement SHALL remain a hard gap.
 - **WHEN** a cycle's terminal rows are legacy per-basin rows carrying `init_state_id` that matches the strict resolution
 - **THEN** the verdict is `complete` exactly as before this change
 
+#### Scenario: A not-ready reason outside the allowlist keeps the hard gap
+
+- **WHEN** a cycle's candidate is terminal-success, its successor state entry is usable, and its strict warm-start resolution is not ready for a reason reporting a defect in an existing state — a lineage or checksum mismatch, an unusable or unreadable checkpoint, or a prior checkpoint missing after history
+- **THEN** the comparison returns `conflict`, the verdict remains `gap`, and the successor-continuity tolerance is not applied
+
+#### Scenario: The allowlist is closed against new reasons
+
+- **WHEN** the strict warm-start resolution is not ready for a reason that is not named in the allowlist, whatever that reason is
+- **THEN** the comparison returns `conflict` — admission to the relaxation is by explicit enumeration, never by failing to exclude
+
 ### Requirement: Publish-side state admission is fail-closed
 `save_state_for_run` SHALL verify, before selecting any state artifact, that the source output
 tree was produced by a successful solve of the run named in the caller's context, and SHALL
@@ -744,14 +754,4 @@ which remains inside the scope.
 
 - **WHEN** an exact-predecessor entry is present at the expected identity key
 - **THEN** it is still found and classified (including the wrong-generation quarantine path) exactly as before, because the expected key's `valid_time` equals the cutoff and remains in scope
-
-#### Scenario: A not-ready reason outside the allowlist keeps the hard gap
-
-- **WHEN** a cycle's candidate is terminal-success, its successor state entry is usable, and its strict warm-start resolution is not ready for a reason reporting a defect in an existing state — a lineage or checksum mismatch, an unusable or unreadable checkpoint, or a prior checkpoint missing after history
-- **THEN** the comparison returns `conflict`, the verdict remains `gap`, and the successor-continuity tolerance is not applied
-
-#### Scenario: The allowlist is closed against new reasons
-
-- **WHEN** the strict warm-start resolution is not ready for a reason that is not named in the allowlist, whatever that reason is
-- **THEN** the comparison returns `conflict` — admission to the relaxation is by explicit enumeration, never by failing to exclude
 

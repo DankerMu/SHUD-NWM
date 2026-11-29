@@ -5,7 +5,9 @@ Define the idempotent bootstrap that registers the processed QHH basin and SHUD 
 model identity, one active runnable model instance the scheduler can discover, fixed forcing stations from
 `qhh.tsd.forc`, and output river segment identities. Missing files, a station-count mismatch, duplicate active models
 or unresolved output mappings block scheduling or parse readiness.
+
 ## Requirements
+
 ### Requirement: QHH processed basin package bootstrap
 The system SHALL provide an idempotent production bootstrap path that imports the existing QHH processed Basins/SHUD package into database state before scheduler submission.
 
@@ -25,7 +27,7 @@ The system SHALL provide an idempotent production bootstrap path that imports th
 - **AND** the scheduler does not submit QHH work for that model.
 
 ### Requirement: Active QHH model instance
-The scheduler SHALL discover QHH only through an active production model instance persisted in the registry/database.
+The scheduler SHALL discover QHH only through an active production model instance published in the scheduler's model registry. The production scheduler of the compute role reads that registry from the DB-free file registry manifest named by `NHMS_SCHEDULER_REGISTRY_MANIFEST`, not from a database.
 
 #### Scenario: Active model contains scheduler-required fields
 - **WHEN** QHH bootstrap creates or verifies the active `core.model_instance`
@@ -82,4 +84,3 @@ The system SHALL seed or verify output river/segment identities needed to parse 
 - **WHEN** output river/segment identities cannot be resolved
 - **THEN** bootstrap or preflight records a parse-readiness blocker
 - **AND** SHUD output is not reported as display-ready.
-
