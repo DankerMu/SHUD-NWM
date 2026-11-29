@@ -30,7 +30,7 @@ Object-store / DB env (same contract as the per-run scripts)::
 
     OBJECT_STORE_ROOT=/home/ghdc/nwm/object-store
     OBJECT_STORE_PREFIX=s3://nhms
-    DATABASE_URL=postgresql://nhms:nhms_dev@127.0.0.1:55432/nhms
+    DATABASE_URL=postgresql://<user>:<password>@127.0.0.1:55432/nhms
     BASINS_ROOT=/home/ghdc/nwm/Basins        # geometry source for registry seed
 
 ``AUTOPIPE_EXCLUDE_MODEL_IDS`` (or ``--exclude-model-ids``) retires exact model

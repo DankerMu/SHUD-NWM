@@ -42,7 +42,9 @@ and is what the spec requires.
 ssh -p 32099 nwm@210.77.77.27
 cd /home/nwm/NWM
 
-DATABASE_URL=postgresql://nhms:nhms_dev@127.0.0.1:55432/nhms \
+# 凭据不写进仓库：<user>:<password> 是 node-27 写角色的凭据，取自 unit 加载的 infra/env/node27-ingest.env
+# （模板 infra/env/node27-ingest.example）。
+DATABASE_URL='postgresql://<user>:<password>@127.0.0.1:55432/nhms' \
 NHMS_BASINS_ROOT=/home/ghdc/nwm/Basins \
 OBJECT_STORE_ROOT=/home/nwm/NWM/.nhms-work/pr570/object-store \
 OBJECT_STORE_PREFIX=s3://nhms \
