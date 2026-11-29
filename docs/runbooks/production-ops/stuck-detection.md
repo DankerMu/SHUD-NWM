@@ -112,6 +112,10 @@ grep SCHEDULER_NO_PROGRESS_CIRCUIT_OPEN "$ERR" | tail -n 3
 `scheduler_<YYYYMMDDHH>_…`）对时间。旧行会一直留在文件里。2026-11-29 的只读实测见
 [`../receipts/2026-11-29-issue-3443-no-progress-token-location.md`](../receipts/2026-11-29-issue-3443-no-progress-token-location.md)：
 文件里的 token 行全部写于 2026-11-23 切换之前，切换以来闸没有开过。
+那份切换之前的文件已在同一天整体移走（#3477，
+[receipt](../receipts/2026-11-29-issue-3477-scheduler-stderr-archive.md)）：它现在是同目录下的
+`archive/nhms-compute-scheduler.err.through-20261122T064406Z`，当前的 `.err` 自 2026-11-29T08:18:57Z 起重新
+开始，只有计算控制主机写的行。这是一次性的移动，不是轮转。
 
 **`consecutive_passes` 数的是完整观察 pass，不是 timer tick**：早退、prelock
 阻塞、lock 争用、资源中止的 pass 既不计数也不清零（它们的候选列表本就是空的，

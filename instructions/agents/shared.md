@@ -20,7 +20,8 @@
 - 计算主机只能经 node-27 ProxyJump 到达（本机 ssh 别名 `nwm-w3` / `nwm-w2`），生产用户 `frd_muziyao`；w3 是计算控制主机（Slurm 控制器 + scheduler 定时器 + slurm-gateway + journal），w2 = 计算 + `workspace/runs`。
 - 生产用户的 user manager 只允许在 w3 上运行：家目录经 NFS 共享到 w2，**不要**以生产用户登录 w2（ssh / `su -` / linger），否则 w2 会再起一套 scheduler 定时器。
 - 计算主机的 `/ghdc/data/nwm/` 与 27 的 `/home/ghdc/nwm/` 是同一份 NFS，零延迟无需 rsync；basin 源数据在 `/home/ghdc/nwm/Basins`。
-- `node-22` / `node22` 是计算角色的历史代号：脚本名、unit 名、env key、receipt schema id、规格名里的它指计算角色，不改名；散文里不把它当地点用。用词见 `openspec/glossary.md` 的 Topology terms。存储布局、Slurm、部署与冷启动细则见 `docs/runbooks/w2-w3-compute-topology.md`。
+- `node-22` / `node22` 是计算角色的历史代号：脚本名、unit 名、env key、receipt schema id、规格名里的它指计算角色，不改名；散文里不把它当地点用。
+  - 用词见 `openspec/glossary.md` 的 Topology terms。存储布局、Slurm、部署与冷启动细则见 `docs/runbooks/w2-w3-compute-topology.md`。
 - 原 node-22 主机（`210.77.77.22`）自 2026-11-23 起退出 NWM 计算，仅作 rollback archive：不要在其上跑 NWM 作业；本机 :55433 已 archived/stopped，**不要连**。
 - node-27 的 readonly 是 **role-level**（`nhms_display_ro` 无 INSERT/UPDATE/DELETE），不是 standby 副本。
 - 生产 display API + 前端公网入口：`https://test.nwm.ac.cn`（27 反代对外，无需 SSH 隧穿）。
@@ -75,6 +76,10 @@
   - 必须执行的活动操作使用 checked-in wrapper 或精确活动解释器 `/scratch/frd_muziyao/NWM/.venv/bin/python`（控制台入口用 `-m`）；解释器缺失即 fail-closed，绝不触发环境创建。
   - 只有部署改了 `uv.lock` 时才允许同步环境，且三条同时成立：`nhms-compute-scheduler.timer` 已停、没有在跑的 pass、Slurm 队列里没有 NWM 作业；除此之外不得在该 checkout 里运行 `uv sync`。
   - 原 node-22 主机上的 `.venv` 是 #1831 留下的 Python 3.12.7，已不是活动环境：**不要**在那台主机上运行任何 `uv` 命令；回滚到它须有新的、明确的运维决定并单独立 issue。
+- lint 的合并门只有 `uv run ruff check .`（CI 的 `lint-ruff`）。`ruff format` **不是门**（#3479）：
+  - 仓库没有 `[tool.ruff.format]` 配置，`ruff format --check` 的结果不当缺陷报。
+  - 不整仓重排，也不顺手把碰到的文件整个重排：行号一动，docs / spec / runbook 里的 `file:line` 引用和按源码文本
+    扫描的测试会成片失效。
 - 前端：`cd apps/frontend && pnpm install && pnpm test && pnpm build`；Linux 端用 `corepack pnpm`（版本以 `package.json` 的 `packageManager` 为准）。
 
 ## Issue 驱动开发

@@ -41,6 +41,10 @@ Slurm layout, deployment) are in `docs/runbooks/w2-w3-compute-topology.md`.
   "计算控制面".
 - A hyphenated compound of the codename in prose ("node-22-local", "node-22-only") is narration,
   not a name; it is written out in words ("local to the compute hosts").
+- A scenario title that carries the codename keeps it: the spec tooling matches a scenario by its title, so a
+  title is a key (`production-topology-contract`, scenario "A scenario title is a key"). The text under the title
+  follows the prose rule. A requirement title is prose and does not carry the codename. The scenario titles that
+  carry it today are kept, not renamed (owner decision of 2026-11-29, #3480).
 - `compute_control` is something else: a runtime service role (`NHMS_SERVICE_ROLE`), an identifier.
   The full API can start in it (`apps/api/runtime_mode.py`), and the production scheduler requires
   it: the scheduler pass runs with that value. The word names neither the compute role nor a host.
