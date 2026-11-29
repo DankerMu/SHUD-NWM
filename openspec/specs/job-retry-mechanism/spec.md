@@ -1396,7 +1396,10 @@ exceptions to those clauses' blanket prohibitions, not reinterpretations:
   from the forecast stage for its approved code set (including
   `OUT_OF_MEMORY`), including with an exhausted retry budget (the channel
   carries no budget gate), and is exempt from the consultation obligation
-  above (it gates on its own approved code set instead).
+  above (it gates on its own approved code set instead; an explicit
+  top-level `permanent: true` in the state still stops it — see
+  "Output-absence recompute restarts a downstream failure from the forecast
+  stage").
 - **Raw-manifest repair and post-repair downstream retry**: when the
   geometry itself evidences an input defect (a manifest probed missing
   after a previously successful download, or a repair download newer than
@@ -1478,7 +1481,8 @@ with the shared classification).
 - **WHEN** a candidate matches the model-package refresh geometry (permanent
   failure + changed package, refusing the resource-configuration class and
   `OUT_OF_MEMORY`), or the missing-forecast-output recompute geometry with a
-  code in its approved recompute set
+  code in its approved recompute set and no top-level `permanent: true` in
+  the state
 - **THEN** both channels SHALL behave exactly as before this change — the
   refresh channel's refusal list moves to the shared judgement source with
   zero semantic change, and a code refused by the raw-manifest channels MAY
@@ -3015,8 +3019,15 @@ carries `decision: retry_missing_forecast_output`, `restart_stage: forecast`,
 `retry_policy.automatic_retry_allowed: true` and `retry_policy.override_reason: missing_forecast_output_recompute`.
 The channel reads neither the shared permanence judgement nor the retry budget: this is the exemption recorded
 under "Pre-Guard Evidence Channels Consult Permanence", stated here as the channel's own behaviour, and under the
-same condition an exhausted retry budget SHALL NOT make a failure of this geometry a permanent failure. Whether an
-explicit top-level `permanent: true` stops the channel is not specified by this requirement.
+same condition an exhausted retry budget SHALL NOT make a failure of this geometry a permanent failure.
+
+An explicit top-level `permanent: true` in the candidate's state is not covered by that exemption. When the state
+carries it, the channel SHALL emit nothing and the remaining rungs of the ladder decide, as for the
+downstream-resume channel. The key is the state's own top-level key, read as the boolean `true`: a permanent
+classification derived from the failure code or from the retry budget, and the pipeline status
+`permanently_failed`, are not that key and do not stop the channel. The channel stops before its forecast restart
+is offered to the upstream-artifact guard, so the guard's blocker for a recompute is not produced either. The
+scenarios of this requirement that do not name the key describe a state that does not carry it.
 
 The channel's decision is a forecast restart like any other and SHALL pass the upstream-artifact guard of "Missing
 upstream artifacts SHALL demote failure-state retries to a stable repair-eligible blocker". When the guard
@@ -3083,3 +3094,19 @@ The scenario "Multi-member cohort permanent state_save_qc failure blocks members
   evidence names the planned decision `retry_missing_forecast_output`
 - **AND** a live pass with no missing-forcing repair authorization for the cycle submits no forecast for the
   candidate
+
+#### Scenario: An explicit top-level permanent marker stops the recompute
+
+- **WHEN** no earlier rung decides the candidate, its failed stage is `parse`, `state_save_qc` or `publish`, no
+  durable SHUD forecast output exists, its failure code is in the approved code set (`NODE_FAILURE`, for example)
+  and its retry budget is not exhausted, its forcing witness is found, and its state carries top-level
+  `permanent: true`
+- **THEN** the decision is not `recompute_forecast_after_missing_output`, no evidence with
+  `decision: retry_missing_forecast_output` is produced, and, absent another channel's claim, the decision is the
+  permanent-failure guard's (`blocked`, reason `permanent_failure_guard`)
+- **AND** for failed stage `copyback` the channel emits nothing either; when the state records no copyback source
+  the guard's upstream-artifact check decides (`blocked`, reason `missing_copyback_source`)
+- **AND** the same state with the recorded forcing package absent from the object store is not decided
+  `missing_forcing_package_uri`: for `parse`, `state_save_qc` and `publish` the decision is still
+  `blocked` / `permanent_failure_guard`
+- **AND** the same state without the key, or with top-level `permanent: false`, is recomputed

@@ -554,7 +554,11 @@ def _missing_forecast_output_recompute_evidence(
     # consult the shared permanence judgement.  Recomputing an ABSENT forecast
     # output is not a same-configuration rerun of the failed stage, so gating it on
     # its own approved code set (which includes OUT_OF_MEMORY) is the standing
-    # ruling from #1161, carved out explicitly in the spec delta.
+    # ruling from #1161, carved out explicitly in the spec delta.  The state's own
+    # top-level ``permanent: true`` is an explicit marker, not that judgement, and it
+    # still stops the channel (#3478).
+    if state.get("permanent") is True:
+        return None
     reason_code = str(failure.get("reason_code") or "").upper()
     if reason_code not in _MISSING_FORECAST_OUTPUT_RECOMPUTE_CODES and reason_code not in TRANSIENT_RETRY_REASON_CODES:
         return None
