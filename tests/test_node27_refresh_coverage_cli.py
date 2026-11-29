@@ -364,3 +364,82 @@ def test_audit_is_exclusive_with_the_refresh_modes(capsys: pytest.CaptureFixture
     with pytest.raises(SystemExit) as excinfo:
         node27_refresh_coverage.main(["--audit-populated-empty", "--all", "--database-url", DSN], env=_WINDOW_ENV)
     assert excinfo.value.code == 2
+
+
+# ---------------------------------------------------------------------------
+# #3479: there is no tracked DSN default. Without --database-url and without a
+# non-empty DATABASE_URL the CLI refuses (argparse exit 2) before it opens a
+# connection, resolves a cutoff, audits or refreshes anything.
+# ---------------------------------------------------------------------------
+
+_MODES = (["--run-id", LEGACY_RUN_ID], ["--all", "--skip-fresh"], ["--audit-populated-empty"])
+
+
+@pytest.fixture()
+def no_work(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every step past the argument check fails the test if it is reached."""
+    for name in ("resolve_expired_cutoff", "audit_populated_empty", "refresh_run_display_coverage"):
+        monkeypatch.setattr(node27_refresh_coverage, name, lambda *_a, _n=name, **_k: pytest.fail(f"{_n} ran"))
+    monkeypatch.setattr(
+        node27_refresh_coverage,
+        "refresh_all_run_display_coverage",
+        lambda *_a, **_k: pytest.fail("refresh_all_run_display_coverage ran"),
+    )
+
+
+@pytest.mark.parametrize("database_url_env", [None, "", "   "], ids=["unset", "empty", "blank"])
+@pytest.mark.parametrize("mode", _MODES, ids=["run-id", "all", "audit"])
+def test_without_a_database_url_the_cli_refuses_and_opens_no_connection(
+    cli: list[_FakeConnection],
+    no_work: None,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    mode: list[str],
+    database_url_env: str | None,
+) -> None:
+    if database_url_env is None:
+        monkeypatch.delenv("DATABASE_URL", raising=False)
+    else:
+        monkeypatch.setenv("DATABASE_URL", database_url_env)
+
+    with pytest.raises(SystemExit) as excinfo:
+        node27_refresh_coverage.main(list(mode), env=_WINDOW_ENV)
+
+    assert excinfo.value.code == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    # The usage line names both through the metavar anyway; pin the error line itself.
+    error_line = captured.err.strip().splitlines()[-1]
+    assert ": error: " in error_line
+    assert "--database-url" in error_line
+    assert "set DATABASE_URL" in error_line
+    assert "postgresql://" not in captured.err
+    assert cli == []
+
+
+def test_the_flag_alone_gets_past_the_check(
+    cli: list[_FakeConnection],
+    cutoff_calls: list[tuple[Any, ...]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setattr(node27_refresh_coverage, "refresh_run_display_coverage", lambda *_a, **_k: True)
+
+    assert node27_refresh_coverage.main(["--run-id", LEGACY_RUN_ID, "--database-url", DSN], env={}) == 0
+    assert cutoff_calls == [(DSN, None, node27_refresh_coverage._attributed_connect)]
+    assert [connection.closed for connection in cli] == [True]
+
+
+def test_the_environment_variable_alone_gets_past_the_check(
+    cli: list[_FakeConnection],
+    cutoff_calls: list[tuple[Any, ...]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Both production callers (the autopipeline's per-run refresh and the cron
+    # backstop) pass the URL this way, never as a flag.
+    monkeypatch.setenv("DATABASE_URL", DSN)
+    monkeypatch.setattr(node27_refresh_coverage, "refresh_run_display_coverage", lambda *_a, **_k: True)
+
+    assert node27_refresh_coverage.main(["--run-id", LEGACY_RUN_ID], env={}) == 0
+    assert cutoff_calls == [(DSN, None, node27_refresh_coverage._attributed_connect)]
+    assert [connection.closed for connection in cli] == [True]

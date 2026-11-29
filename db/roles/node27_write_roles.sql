@@ -121,9 +121,9 @@
 
 \echo '## phase: roles (additive -- no ownership transfer, no relation lock)'
 
--- Role shape mirrors scripts/local_pg.sh:151, plus NOBYPASSRLS.  ALTER on the
--- else branch is what makes a re-run converge a hand-edited role back to the
--- committed flags instead of skipping it.
+-- Role shape mirrors the role DDL in start() of scripts/local_pg.sh, plus
+-- NOBYPASSRLS.  ALTER on the else branch is what makes a re-run converge a
+-- hand-edited role back to the committed flags instead of skipping it.
 DO $roles$
 DECLARE
   v_role text;

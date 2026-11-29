@@ -69,7 +69,7 @@ error (one ``DISPLAY_COVERAGE_AUDIT_FAILED`` line, no traceback).
 
 Examples::
 
-    DATABASE_URL=postgresql://nhms:nhms_dev@127.0.0.1:55432/nhms \\
+    DATABASE_URL=postgresql://<user>:<password>@127.0.0.1:55432/nhms \\
     python scripts/node27_refresh_coverage.py --all
 
     DATABASE_URL=... python scripts/node27_refresh_coverage.py \\
@@ -105,8 +105,6 @@ from packages.common.display_coverage import (
 from packages.common.display_watermark import fetch_display_watermark
 from packages.common.redaction import redact_database_dsn
 from packages.common.storage import RETENTION_WINDOW_ENV, configured_retention_window_days
-
-LOCAL_DEFAULT = "postgresql://nhms:nhms_dev@127.0.0.1:55432/nhms"
 
 # #1714: default pg_stat_activity attribution for this component. libpq
 # treats fallback_application_name as a default only, so an operator's
@@ -317,8 +315,16 @@ def main(argv: list[str] | None = None, *, env: Mapping[str, str] | None = None)
         choices=range(1, 9),
         help="Independent per-run coverage workers (1-8).",
     )
-    parser.add_argument("--database-url", default=os.environ.get("DATABASE_URL") or LOCAL_DEFAULT)
+    parser.add_argument(
+        "--database-url",
+        default=os.environ.get("DATABASE_URL"),
+        help="PostgreSQL DSN (default: env DATABASE_URL). Required; there is no built-in default.",
+    )
     args = parser.parse_args(argv)
+    # #3479: no tracked DSN default. Refused before anything touches the
+    # database or the object store; exit 2 like the other argument errors.
+    if not (args.database_url or "").strip():
+        parser.error("no database: pass --database-url or set DATABASE_URL (there is no default DSN)")
 
     if args.audit_populated_empty:
         return _run_audit(args.database_url, env_map)

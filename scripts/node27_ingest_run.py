@@ -20,7 +20,7 @@ Example::
 
     OBJECT_STORE_ROOT=/home/ghdc/nwm/object-store \\
     OBJECT_STORE_PREFIX=s3://nhms \\
-    DATABASE_URL=postgresql://nhms:nhms_dev@127.0.0.1:55432/nhms \\
+    DATABASE_URL=postgresql://<user>:<password>@127.0.0.1:55432/nhms \\
     python scripts/node27_ingest_run.py --run-id fcst_gfs_2026061118_basins_qhh_shud
 """
 
