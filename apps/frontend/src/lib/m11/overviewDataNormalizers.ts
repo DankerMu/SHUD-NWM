@@ -33,8 +33,9 @@ import type { M11QueryState, M11Source } from '@/lib/m11/queryState'
  *
  * 只在 selection 层的**全国调用点**生效，绝不在 `parseM11QueryState` 里做：
  * `parseM11QueryState('source=best').source` 必须仍是 `'best'`，否则 serialize 往返会把
- * 用户 URL 里的 `best` 改写掉；`createSourceScenarioSelection` 的默认臂也不得无条件归一，
- * 否则会静默吃掉 "Best Available exposes provenance"。
+ * 用户 URL 里的 `best` 改写掉；`createSourceScenarioSelection` 的默认臂也不得无条件归一：
+ * 它服务 `normalizeLayerStates` 的图层 freshness，原样透传 `query.source`，归一只属于全国调用点。
+ * 该 spec 的 scenario "Best Available is retired" 已无 provenance 面，默认臂保留 `best` 不对应任何 spec 要求。
  */
 export function resolveNationalScaleSource(source: M11Source): M11Source {
   return source === 'best' ? 'gfs' : source
@@ -43,7 +44,7 @@ export function resolveNationalScaleSource(source: M11Source): M11Source {
 export function createSourceScenarioSelection(
   query: Pick<M11QueryState, 'source' | 'cycle' | 'validTime'>,
   availableSources: M11ResolvedSource[] = [],
-  // 默认不归一（`best` 保留 Best Available provenance；`normalizeLayerStates` 的图层 freshness
+  // 默认不归一（`best` 原样保留；`normalizeLayerStates` 的图层 freshness
   // 走此臂），只有全国 summary 调用点显式传 `'national'`，把 `best` 归一为 `gfs`。
   options: { scale?: 'national' | 'basin' } = {},
 ): SourceScenarioSelectionState {

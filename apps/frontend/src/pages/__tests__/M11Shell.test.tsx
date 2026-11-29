@@ -98,7 +98,7 @@ describe('M11 discharge shell contracts', () => {
     expect(overlay).not.toBeNull()
     expect(overlay?.layerId).toBe('discharge')
     // 旧断言是 `/api/v1/tiles/hydro/`（单 run 模板），随 fixture 一起改为全国 source/cycle 路径
-    // （spec scenario「Existing assertions against the legacy single-run URL are updated with the fixture」）。
+    // （spec scenario「Tile URL and source-key assertions use the national source and cycle」）。
     expect(decodedTilePath(overlay?.source.tiles[0] as string)).toBe(
       '/api/v1/tiles/hydro-national/gfs/2026-05-18T00:00:00Z/q_down/2026-05-18T06:00:00Z/{z}/{x}/{y}.pbf',
     )

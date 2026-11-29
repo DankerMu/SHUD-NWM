@@ -4,11 +4,9 @@ import {
   ChevronsRight,
   CirclePause,
   CirclePlay,
-  Info,
   Layers,
   Map as MapIcon,
   Satellite,
-  SlidersHorizontal,
   Trees,
 } from 'lucide-react'
 
@@ -58,49 +56,6 @@ const basePlaceholders = [
 const dischargeFallbackLegend = getM11LayerLegend('discharge')
 const fallbackLegends: Record<M11Layer, LayerState['legend']> = {
   discharge: dischargeFallbackLegend,
-}
-
-export function SourceScenarioControls({ state, sourceSelection, onQueryChange }: SharedControlProps) {
-  const unavailable = sourceSelection?.unavailableReason
-  const provenanceLabel = sourceSelection?.provenanceLabel ?? `${state.source.toUpperCase()} / latest cycle / current valid time`
-  const compareLabel = sourceSelection?.comparisonAvailable ? '对比数据可用' : '对比数据不可用'
-
-  return (
-    <section className="space-y-2" aria-label="M11 数据源控制">
-      <div className="flex items-center gap-2 text-sm font-semibold text-neutral-900">
-        <SlidersHorizontal className="h-4 w-4 text-primary-600" aria-hidden="true" />
-        数据源与情景
-      </div>
-      <div className="grid gap-2">
-        {sourceOptions.map((option) => (
-          <button
-            key={option.value}
-            type="button"
-            className={cn(
-              'cursor-pointer rounded border px-3 py-2 text-left transition-colors',
-              state.source === option.value
-                ? 'border-primary-600 bg-primary-50 text-primary-700'
-                : 'border-neutral-300 bg-white text-neutral-700 hover:bg-neutral-50',
-            )}
-            aria-pressed={state.source === option.value}
-            onClick={() => onQueryChange?.({ source: option.value })}
-          >
-            <span className="block text-sm font-medium">{option.label}</span>
-            <span className="block text-xs text-neutral-700">{option.description}</span>
-          </button>
-        ))}
-      </div>
-      <div className="rounded-md border border-neutral-300 bg-neutral-50 p-3 text-xs text-neutral-700">
-        <div className="flex items-start gap-2">
-          <Info className="mt-0.5 h-4 w-4 text-primary-600" aria-hidden="true" />
-          <div>
-            <div data-testid="m11-source-provenance">{state.source === 'compare' ? compareLabel : provenanceLabel}</div>
-            {unavailable ? <div className="mt-1 text-warning">{unavailable}</div> : null}
-          </div>
-        </div>
-      </div>
-    </section>
-  )
 }
 
 /**

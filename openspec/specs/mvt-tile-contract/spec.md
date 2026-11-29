@@ -77,9 +77,9 @@ AND `required_placeholders` MUST equal `['source', 'cycle', 'valid_time', 'z', '
 AND `source_refs` MUST NOT contain a `run_id` key
 AND `min_zoom` MUST equal the real backend `_NATIONAL_DISCHARGE_METADATA.min_zoom` value (currently `3`)
 
-#### Scenario: Existing assertions against the legacy single-run URL are updated with the fixture
-WHEN the fixture is switched to the national source/cycle template
-THEN the assertions in the same file that expect the built tile URL to contain `/api/v1/tiles/hydro/` MUST be updated to expect `/api/v1/tiles/hydro-national/gfs/<cycle>/q_down/<valid_time>/` for the fixture's `(source, cycle, validTime)`
+#### Scenario: Tile URL and source-key assertions use the national source and cycle
+WHEN the M11Shell unit tests build the discharge overlay from `dischargeLayer`
+THEN the assertion on the built tile URL MUST expect `/api/v1/tiles/hydro-national/gfs/<cycle>/q_down/<valid_time>/` for the fixture's `(source, cycle, validTime)` and MUST NOT expect the single-run `/api/v1/tiles/hydro/` path
 AND the `m11VectorSourceKey` case MUST assert a key that distinguishes `(source, cycle, valid_time)` rather than `run_id`
 
 ### Requirement: National tile cache identity describes the data the tile SQL reads

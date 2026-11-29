@@ -1573,7 +1573,7 @@ def test_the_config_dataclass_defaults_to_all_three_lanes(tmp_path: Path) -> Non
 
 
 def test_unset_lanes_selects_every_lane(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Spec scenario "unset selects every lane"."""
+    """Spec scenario "unset selects the three legacy lanes and not forcing"."""
     store = tmp_path / "store"
     cache = tmp_path / "cache"
     _three_aged_lanes(store, cache)

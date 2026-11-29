@@ -257,14 +257,11 @@ accounted for in the receipt's §8 and §10, not here.
 
 ## Amendment (2026-10-11): the forcing narrow store; the delivered geometry after 000066 takes effect when that migration is applied
 
-**Effect date: not yet.** This amendment records a decision and the migration
-source that implements it. `000066_forcing_timeseries_contract.sql` has **not
-been applied on node-27**; the paragraphs marked "after 000066" describe the
-catalog that migration will leave, and they become the description of
-production only when it is applied in the window procedure of
+**Effect date: 2026-11-06.** `000066_forcing_timeseries_contract.sql` was applied
+on node-27 on that day, in the window procedure of
 [`docs/runbooks/tier-node27-timeseries-storage.md`](../runbooks/tier-node27-timeseries-storage.md)
-§4.12 and the execution receipt is linked there. Until then the legacy forcing
-table and the routing column exist on node-27.
+§4.12, which records the execution. The paragraphs marked "after 000066" describe
+production.
 
 The 2026-09-19 amendment above said the forcing half of Decision 4 was
 "unchanged — that hypertable was not renamed, recreated, or contracted here; its

@@ -204,7 +204,7 @@ _SCOPE_COMPLETE_OPERATOR_FILTERS: dict[str, Any] = {
 #: The third scope dimension: the whole production source set a pass must have
 #: looked at.  Literal from the producers (``scheduler.py``'s
 #: ``DEFAULT_PRODUCTION_SOURCES`` and the ``cli.py`` ``resolved_sources``
-#: fallback), written into the pass by ``scheduler_evidence.py:268`` as
+#: fallback), written into the pass by ``scheduler_evidence.py::base_evidence`` as
 #: ``list(config.sources)``.
 _SCOPE_COMPLETE_SOURCES: list[str] = ["gfs", "IFS"]
 #: The fourth scope dimension, in the producer's own five-key shape
@@ -1600,7 +1600,7 @@ def test_a_window_of_only_narrowed_passes_is_undecidable(
     producer's own four-key ``operator_filters`` shape
     (``scheduler_evidence.py:248``), ``backfill`` shape
     (``scheduler_runtime.py:1396-1402``), ``sources`` list
-    (``scheduler_evidence.py:268``), five-key ``cycle_window``
+    (``scheduler_evidence.py::base_evidence``), five-key ``cycle_window``
     (``scheduler_evidence.py:270-276``) and ``runtime_config`` block
     (``scheduler_evidence.py:293-297``).
     """
@@ -2025,7 +2025,7 @@ def test_an_evaluating_pass_missing_the_backfill_key_arms_the_hidden_pass_flag(
         ("empty_backfill", {"backfill": {}}),
         # The sixth field the scope test reads.  A missing ``sources`` key must not
         # read as "no source filter"; a non-list one is a shape the writer can not
-        # produce (``scheduler_evidence.py:268`` writes ``list(config.sources)``).
+        # produce (``scheduler_evidence.py::base_evidence`` writes ``list(config.sources)``).
         ("missing_sources", {"sources": None}),
         ("string_sources", {"sources": "gfs"}),
         ("non_string_source_element", {"sources": [["gfs"]]}),
@@ -2475,18 +2475,20 @@ def test_operator_action_decisions_are_closed_over_every_manual_retry_writer() -
     #
     # The two that exist today are both provably unreachable with the flag true,
     # which is why they are out of the listed set (evidence, not assertion):
-    #   * ``scheduler_state_failure.py:514`` (``retry_downstream``) -- the same
-    #     function returns None at ``:498`` when ``failure["permanent"]``, so the
-    #     dict at ``:500`` is only ever built with the flag False.
-    #   * ``scheduler_state_failure.py:1954`` (``retry_failed``) -- no in-function
-    #     guard; the guard is at the call site, ``scheduler_state_decision.py:385``
-    #     returns the permanent ``blocked`` decision BEFORE the ``retry_failed``
-    #     return point at ``:412``, so a permanent candidate never reaches it.
+    #   * ``scheduler_state_failure.py::_downstream_retry_evidence`` (``retry_downstream``)
+    #     -- the same function returns None when ``failure["permanent"]``, before it
+    #     builds the dict, so the dict is only ever built with the flag False.
+    #   * ``scheduler_state_failure.py::_retry_failure_evidence`` (``retry_failed``) -- no
+    #     in-function guard; the guard is at the call site,
+    #     ``scheduler_state_decision.py::_candidate_state_decision_evaluated`` returns the
+    #     permanent ``blocked`` decision BEFORE its ``retry_failed`` return point, so a
+    #     permanent candidate never reaches it.
     #   * that same ``_failure_retry()`` evidence also feeds the missing-forcing
-    #     channel (``scheduler_state_decision.py:373``), whose four return points all
-    #     go through ``_artifact_blocker_evidence`` (``scheduler_state_failure.py:909``):
-    #     it writes its own ``decision`` (``:927``) and its own
-    #     ``manual_retry_required: False`` (``:947``) and inherits neither, so the
+    #     channel (its sibling closure ``_missing_forcing_block``), whose
+    #     ``scheduler_state_failure.py::_missing_upstream_forecast_artifact_evidence``
+    #     builds every non-None return through
+    #     ``scheduler_state_failure.py::_artifact_blocker_evidence``: it writes its own
+    #     ``decision`` and its own ``manual_retry_required: False`` and inherits neither, so the
     #     production main path (every live blocked candidate measured on the retired node-22 host)
     #     does not leak through it either.
     expression_decisions, expression_unresolved = _written_manual_action_decisions(literal_true=False)

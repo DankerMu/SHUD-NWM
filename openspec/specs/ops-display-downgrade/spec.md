@@ -28,18 +28,6 @@ build-time constants, and the backend's deny-control boundary is unchanged.
 - **WHEN** 前端运行于 `display_readonly`
 - **THEN** 主导航不出现 `/monitoring` 入口，但 `/monitoring` 路由仍可直接访问且只读语义不变
 
-### Requirement: /meteorology 合同门控保持不变
-
-本变更 MUST NOT 改变 `/meteorology` 的现有合同门控行为（`hasMinimumMeteorologyContracts()`）：合同未就绪时不作为生产化入口，就绪时保持现有行为。改动 `NavBar`/`App` 时 MUST NOT 误删或绕过该门控。
-
-#### Scenario: 合同未就绪时仍不展示
-- **WHEN** minimum meteorology contracts 未满足
-- **THEN** `/meteorology` 不出现在主导航、不作为生产化入口，与本变更前一致
-
-#### Scenario: 合同就绪时行为不变
-- **WHEN** minimum meteorology contracts 满足
-- **THEN** `/meteorology` 的现有展示/导航行为保持不变
-
 ### Requirement: 运维路由与只读边界保留
 
 `/ops` 路由 MUST 保留并可经 role-gated 方式内部访问；当 runtime config 同时明确报告 `service_role=display_readonly` 与 `display_readonly=true` 时，`/ops` 作为只读诊断面 SHALL 允许 viewer 直达，不得使用角色伪装。该例外 MUST NOT 扩展到 `/monitoring` 或 `/system/model-assets`，也不得放宽任何控制行为。display_readonly 的后端边界防护（retry 返回 `409 CONTROL_PLANE_MANUAL_ACTION_REQUIRED`、cancel 路径在任何角色下都不是路由（#3394）、queue-depth `503`、无 Slurm 控制请求）及其测试 MUST 保持不变。

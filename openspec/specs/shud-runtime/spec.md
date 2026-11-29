@@ -66,7 +66,7 @@ The adapter MUST generate or modify a `.cfg.para` configuration file that sets t
 - **WHEN** the adapter generates `.cfg.para` for an M1 forecast run
 - **THEN** the configuration MUST NOT contain a reference to any `.cfg.ic` file
 - **THEN** the `INIT_MODE` parameter (or equivalent) MUST be set to cold-start
-- **THEN** the `hydro.hydro_run.init_state_id` column MUST be explicitly set to `NULL` (not omitted)
+- **THEN** in DB-backed mode the `hydro.hydro_run.init_state_id` column MUST be explicitly set to `NULL` (not omitted)
 
 #### Scenario: Config generation uses template with variable substitution
 
@@ -82,15 +82,15 @@ The adapter MUST execute `shud` via `subprocess.run()` (or equivalent) and captu
 
 - **WHEN** `shud` is invoked with the prepared workspace and exits with code 0
 - **THEN** stdout and stderr MUST be captured and written to `runs/{run_id}/logs/shud_stdout.log` and `runs/{run_id}/logs/shud_stderr.log`
-- **THEN** the `hydro.hydro_run.status` MUST be updated from `running` to `succeeded`
-- **THEN** the `hydro.hydro_run.updated_at` timestamp MUST be set
+- **THEN** in DB-backed mode the `hydro.hydro_run.status` MUST be updated from `running` to `succeeded`
+- **THEN** in DB-backed mode the `hydro.hydro_run.updated_at` timestamp MUST be set
 
 #### Scenario: shud exits with non-zero code
 
 - **WHEN** `shud` exits with a non-zero exit code (e.g., segmentation fault, input error)
 - **THEN** the adapter MUST capture stdout and stderr to log files
-- **THEN** the `hydro.hydro_run.status` MUST be updated to `failed`
-- **THEN** the `hydro.hydro_run.error_code` MUST store the exit code and `hydro.hydro_run.error_message` MUST include the last 50 lines of stderr
+- **THEN** in DB-backed mode the `hydro.hydro_run.status` MUST be updated to `failed`
+- **THEN** in DB-backed mode the `hydro.hydro_run.error_code` MUST store the exit code and `hydro.hydro_run.error_message` MUST include the last 50 lines of stderr
 - **THEN** the adapter CLI MUST exit with a non-zero code
 
 #### Scenario: CLI invocation with manifest
@@ -113,32 +113,32 @@ After `shud` execution, the adapter MUST verify that the expected output files e
 #### Scenario: Output file is missing
 
 - **WHEN** `shud` exits with code 0 but `.rivqdown` is not found in the output directory
-- **THEN** the adapter MUST set `hydro.hydro_run.status` to `failed`
+- **THEN** the run MUST fail, and in DB-backed mode the adapter MUST set `hydro.hydro_run.status` to `failed`
 - **THEN** the `error_code` MUST be set and `error_message` MUST indicate: "Output verification failed: .rivqdown file not found"
 
 #### Scenario: Output file has incorrect row count
 
 - **WHEN** `.rivqdown` exists but contains only 5 data rows instead of expected 7
-- **THEN** the adapter MUST set `hydro.hydro_run.status` to `failed`
+- **THEN** the run MUST fail, and in DB-backed mode the adapter MUST set `hydro.hydro_run.status` to `failed`
 - **THEN** the `error_message` MUST indicate the expected vs actual row count
 
 ### Requirement: Result upload to object storage
 
-Upon successful execution and output verification, the adapter MUST upload all output files to `runs/{run_id}/output/` and all log files to `runs/{run_id}/logs/` in object storage (MinIO/S3). The upload MUST be atomic per file and the adapter MUST verify upload success.
+Upon successful execution and output verification, the adapter MUST upload all output files to `runs/{run_id}/output/` and all log files to `runs/{run_id}/logs/` in the object store rooted at `OBJECT_STORE_ROOT`. The upload MUST be atomic per file and the adapter MUST verify upload success.
 
 #### Scenario: Upload output and logs after successful run
 
 - **WHEN** `shud` execution succeeds and output verification passes
-- **THEN** all files in the local `runs/{run_id}/output/` directory MUST be uploaded to `s3://nhms-runs/runs/{run_id}/output/`
-- **THEN** all files in the local `runs/{run_id}/logs/` directory MUST be uploaded to `s3://nhms-runs/runs/{run_id}/logs/`
-- **THEN** the `hydro.hydro_run.output_uri` MUST be set to the S3 URI of the output directory
-- **THEN** the `hydro.hydro_run.log_uri` MUST be set to the S3 URI of the logs directory
+- **THEN** all files in the local `runs/{run_id}/output/` directory MUST be uploaded under the object-store key `runs/{run_id}/output/`
+- **THEN** all files in the local `runs/{run_id}/logs/` directory MUST be uploaded under the object-store key `runs/{run_id}/logs/`
+- **THEN** in DB-backed mode the `hydro.hydro_run.output_uri` MUST be set to the URI of the output directory, which is the configured `OBJECT_STORE_PREFIX` followed by `/runs/{run_id}/output/` (the bare key when no prefix is configured)
+- **THEN** in DB-backed mode the `hydro.hydro_run.log_uri` MUST be set to the URI of the logs directory, built the same way from `runs/{run_id}/logs/`
 
 #### Scenario: Upload retries on transient failure
 
 - **WHEN** an upload to object storage fails with a transient error (e.g., connection timeout)
 - **THEN** the adapter MUST retry the upload up to 3 times with exponential backoff
-- **THEN** if all retries fail, the `hydro.hydro_run.status` MUST be set to `failed` with `error_code` and `error_message` recorded
+- **THEN** if all retries fail, the run MUST fail with `UPLOAD_FAILED`, and in DB-backed mode the `hydro.hydro_run.status` MUST be set to `failed` with `error_code` and `error_message` recorded
 
 #### Scenario: Upload logs even on failed run
 
