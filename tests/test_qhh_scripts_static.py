@@ -391,16 +391,21 @@ def test_local_pg_start_logs_redacted_database_url_and_url_command_prints_full_u
     assert '-v app_password="$APP_PASSWORD"' not in script
     assert "redacted_database_url" not in url_body
     # #3438: url prints the full URL only after it checked that the helper's own
-    # instance runs and that its postmaster.pid port is $PGPORT.
+    # instance runs and that its postmaster.pid port and listen address are
+    # $PGPORT and $PGLISTEN.
     guard = (
         "  require_bins\n",
         "  if ! own_instance_running; then\n",
         '  running_port="$(own_instance_port)"\n',
         '  if [[ "$running_port" != "$PGPORT" ]]; then\n',
+        '  running_listen="$(own_instance_listen)"\n',
+        '  if [[ "$running_listen" != "$PGLISTEN" ]]; then\n',
         "  database_url\n",
     )
     positions = [url_body.index(fragment) for fragment in guard]
-    assert positions == sorted(positions), "url() must check the own instance and its port before database_url"
+    assert positions == sorted(positions), (
+        "url() must check the own instance, its port and its listen address before database_url"
+    )
     assert url_body.count("database_url") == 1
 
 
@@ -510,12 +515,15 @@ def _local_pg_sandbox(
     return script, env, call_log
 
 
-def _local_pg_pgdata(repo: Path, *, running_port: str, conf_port: str | None = None) -> Path:
-    """The helper's PGDATA with a hand-written postmaster.pid (line 4 = port)."""
+def _local_pg_pgdata(
+    repo: Path, *, running_port: str, running_listen: str = "127.0.0.1", conf_port: str | None = None
+) -> Path:
+    """The helper's PGDATA with a hand-written postmaster.pid in the PostgreSQL >= 10
+    layout (src/include/utils/pidfile.h): line 4 = port, line 6 = first listen address."""
     pgdata = repo / ".pgdata" / "qhh-smoke"
     pgdata.mkdir(parents=True)
     (pgdata / "postmaster.pid").write_text(
-        f"4242\n{pgdata}\n1764000000\n{running_port}\n{repo / '.pgsocket'}\n127.0.0.1\n  55001 3\nready\n",
+        f"4242\n{pgdata}\n1764000000\n{running_port}\n{repo / '.pgsocket'}\n{running_listen}\n  55001 3\nready   \n",
         encoding="utf-8",
     )
     if conf_port is not None:
@@ -546,15 +554,19 @@ def _free_loopback_port() -> int:
         return probe.getsockname()[1]
 
 
-def test_local_pg_url_prints_url_only_for_own_instance_on_pgport(tmp_path: Path) -> None:
+@pytest.mark.parametrize("listen", ["127.0.0.1", "localhost"])
+def test_local_pg_url_prints_url_only_for_own_instance_on_pgport(tmp_path: Path, listen: str) -> None:
     script, env, _ = _local_pg_sandbox(tmp_path, pg_ctl_status=0)
-    _local_pg_pgdata(script.parents[1], running_port=_LOCAL_PG_TEST_PORT)
+    # PostgreSQL records the listen_addresses entry verbatim on line 6, so a
+    # 'localhost' instance carries 'localhost' there.
+    _local_pg_pgdata(script.parents[1], running_port=_LOCAL_PG_TEST_PORT, running_listen=listen)
     env["PGPORT"] = _LOCAL_PG_TEST_PORT
+    env["PGLISTEN"] = listen
 
     completed = _run_local_pg(script, env, "url")
 
     assert completed.returncode == 0, completed.stderr
-    assert completed.stdout == f"postgresql://nhms:nhms_dev@127.0.0.1:{_LOCAL_PG_TEST_PORT}/nhms\n"
+    assert completed.stdout == f"postgresql://nhms:nhms_dev@{listen}:{_LOCAL_PG_TEST_PORT}/nhms\n"
 
 
 def test_local_pg_url_fails_without_running_own_instance(tmp_path: Path) -> None:
@@ -579,6 +591,20 @@ def test_local_pg_url_fails_when_own_instance_runs_on_another_port(tmp_path: Pat
     assert completed.returncode != 0
     assert completed.stdout == ""
     assert f"runs on port 55499, not PGPORT={_LOCAL_PG_TEST_PORT}" in completed.stderr
+
+
+def test_local_pg_url_fails_when_own_instance_listens_on_another_address(tmp_path: Path) -> None:
+    # #3438 review: an instance started with PGLISTEN=127.0.0.2 must not yield a
+    # 127.0.0.1 URL for a caller that set only PGPORT.
+    script, env, _ = _local_pg_sandbox(tmp_path, pg_ctl_status=0)
+    _local_pg_pgdata(script.parents[1], running_port=_LOCAL_PG_TEST_PORT, running_listen="127.0.0.2")
+    env["PGPORT"] = _LOCAL_PG_TEST_PORT
+
+    completed = _run_local_pg(script, env, "url")
+
+    assert completed.returncode != 0
+    assert completed.stdout == ""
+    assert "listens on 127.0.0.2, not PGLISTEN=127.0.0.1" in completed.stderr
 
 
 def test_local_pg_url_fails_without_postgres_binaries(tmp_path: Path) -> None:
@@ -638,6 +664,46 @@ def test_local_pg_start_refuses_own_instance_on_another_port(tmp_path: Path) -> 
     assert "stop" in completed.stderr
     assert not [call for call in _local_pg_calls(call_log) if call.startswith("psql")]
     assert (pgdata / "postgresql.conf").read_text(encoding="utf-8") == "port = 55499\n"
+
+
+def test_local_pg_start_refuses_own_instance_on_another_listen_address(tmp_path: Path) -> None:
+    script, env, call_log = _local_pg_sandbox(tmp_path, pg_ctl_status=0, python=True)
+    pgdata = _local_pg_pgdata(
+        script.parents[1], running_port=_LOCAL_PG_TEST_PORT, running_listen="127.0.0.2", conf_port=_LOCAL_PG_TEST_PORT
+    )
+    env["PGPORT"] = _LOCAL_PG_TEST_PORT
+
+    completed = _run_local_pg(script, env, "start")
+
+    assert completed.returncode != 0
+    assert "listens on 127.0.0.2, not PGLISTEN=127.0.0.1" in completed.stderr
+    assert "stop" in completed.stderr
+    assert not [call for call in _local_pg_calls(call_log) if call.startswith("psql")]
+    assert (pgdata / "postgresql.conf").read_text(encoding="utf-8") == f"port = {_LOCAL_PG_TEST_PORT}\n"
+
+
+def test_local_pg_start_is_idempotent_when_own_instance_runs_on_pgport(tmp_path: Path) -> None:
+    script, env, call_log = _local_pg_sandbox(tmp_path, pg_ctl_status=0, python=True)
+    repo = script.parents[1]
+
+    # The test holds the port, so the foreign-server probe WOULD connect: only the
+    # own-instance branch may let start through.
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server:
+        server.bind(("127.0.0.1", 0))
+        server.listen(8)
+        port = str(server.getsockname()[1])
+        _local_pg_pgdata(repo, running_port=port, conf_port=port)
+        env["PGPORT"] = port
+        completed = _run_local_pg(script, env, "start")
+
+    assert completed.returncode == 0, completed.stderr
+    assert "[local-pg] already running" in completed.stdout
+    calls = _local_pg_calls(call_log)
+    assert not [call for call in calls if call.startswith("initdb")]
+    assert not [call for call in calls if call.startswith("pg_ctl") and call.split()[-1] == "start"]
+    assert [call for call in calls if call.startswith("psql") and f"-p {port}" in call]
+    url_file = repo / ".pgdata" / "qhh-smoke.database-url"
+    assert url_file.read_text(encoding="utf-8") == f"postgresql://nhms:nhms_dev@127.0.0.1:{port}/nhms\n"
 
 
 def test_local_pg_start_refuses_without_exact_interpreter(tmp_path: Path) -> None:

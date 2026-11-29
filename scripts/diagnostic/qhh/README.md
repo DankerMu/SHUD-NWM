@@ -67,8 +67,8 @@ runtime under `.conda-postgres-runtime/` and keeps its data, socket and logs und
 The helper's default port is 55440. Port 55432 is the production postmaster on node-27: never run
 this lane with `PGPORT=55432` there. `local_pg.sh start` refuses a port on which a server it did not
 start already accepts connections, and `local_pg.sh url` prints the URL only while the helper's own
-instance runs on `PGPORT`; otherwise it exits non-zero and prints nothing (#3438). The block below
-still names the port and starts the smoke script only when `local_pg.sh start` succeeded.
+instance runs on `PGLISTEN:PGPORT`; otherwise it exits non-zero and prints nothing (#3438). The block
+below still names the port and starts the smoke script only when `local_pg.sh start` succeeded.
 
 ```bash
 export QHH_DIAGNOSTIC_CHECKOUT=/path/to/detached/qhh-diagnostic-worktree  # never /scratch/frd_muziyao/NWM

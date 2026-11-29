@@ -48,8 +48,10 @@ require_python() {
   fi
 }
 
-# The helper's own instance: `pg_ctl status` on $PGDATA, and the port it really listens on
-# (line 4 of postmaster.pid). Neither creates anything.
+# The helper's own instance: `pg_ctl status` on $PGDATA, and where it really listens:
+# postmaster.pid line 4 (port) and line 6 (the first listen_addresses entry the postmaster
+# bound, recorded verbatim, so 'localhost' stays 'localhost'). Neither creates anything.
+# A plain string comparison with $PGPORT / $PGLISTEN fails closed on any other spelling.
 own_instance_running() {
   pg_ctl -D "$PGDATA" status >/dev/null 2>&1
 }
@@ -58,15 +60,25 @@ own_instance_port() {
   sed -n '4p' "$PGDATA/postmaster.pid" 2>/dev/null || true
 }
 
-# Refuse before init writes anything: the own instance must run on $PGPORT, and when it does
-# not run, no other server may already accept TCP connections on $PGLISTEN:$PGPORT.
+own_instance_listen() {
+  sed -n '6p' "$PGDATA/postmaster.pid" 2>/dev/null || true
+}
+
+# Refuse before init writes anything: the own instance must run on $PGLISTEN:$PGPORT, and when
+# it does not run, no other server may already accept TCP connections on $PGLISTEN:$PGPORT.
 refuse_foreign_server() {
-  local running_port
+  local running_port running_listen
   if own_instance_running; then
     running_port="$(own_instance_port)"
     if [[ "$running_port" != "$PGPORT" ]]; then
       printf '[local-pg] refusing: the helper instance in %s runs on port %s, not PGPORT=%s; run ./scripts/local_pg.sh stop first\n' \
         "$PGDATA" "${running_port:-unknown}" "$PGPORT" >&2
+      exit 2
+    fi
+    running_listen="$(own_instance_listen)"
+    if [[ "$running_listen" != "$PGLISTEN" ]]; then
+      printf '[local-pg] refusing: the helper instance in %s listens on %s, not PGLISTEN=%s; run ./scripts/local_pg.sh stop first\n' \
+        "$PGDATA" "${running_listen:-no TCP address}" "$PGLISTEN" >&2
       exit 2
     fi
     return
@@ -229,7 +241,7 @@ status() {
 }
 
 url() {
-  local running_port
+  local running_port running_listen
   require_bins
   if ! own_instance_running; then
     printf '[local-pg] no helper instance is running in %s; run ./scripts/local_pg.sh start first\n' "$PGDATA" >&2
@@ -239,6 +251,12 @@ url() {
   if [[ "$running_port" != "$PGPORT" ]]; then
     printf '[local-pg] the helper instance in %s runs on port %s, not PGPORT=%s; run ./scripts/local_pg.sh stop, then start\n' \
       "$PGDATA" "${running_port:-unknown}" "$PGPORT" >&2
+    exit 1
+  fi
+  running_listen="$(own_instance_listen)"
+  if [[ "$running_listen" != "$PGLISTEN" ]]; then
+    printf '[local-pg] the helper instance in %s listens on %s, not PGLISTEN=%s; run ./scripts/local_pg.sh stop, then start\n' \
+      "$PGDATA" "${running_listen:-no TCP address}" "$PGLISTEN" >&2
     exit 1
   fi
   database_url
