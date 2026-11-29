@@ -1,7 +1,11 @@
 # forecast-warm-start Specification
 
 ## Purpose
-TBD - created by archiving change m2-analysis-warm-start. Update Purpose after archive.
+Define how a forecast run obtains its initial state: selection of the latest usable state snapshot under freshness
+thresholds with labeled cold-start fallbacks, the SHUD `INIT_MODE` configuration and manifest fields, and one
+auditable first-cycle decision that consumes a qualified packaged initial condition or blocks. Packaged-IC consumption
+fails closed, time-mismatched snapshots join the corrupted-state degradation ladder, and a read-only audit reconciles
+qualification against first-run evidence.
 ## Requirements
 ### Requirement: Forecast State Selection
 

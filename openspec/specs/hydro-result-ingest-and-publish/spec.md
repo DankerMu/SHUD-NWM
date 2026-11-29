@@ -1,7 +1,10 @@
 # hydro-result-ingest-and-publish Specification
 
 ## Purpose
-TBD - created by archiving change m23-qhh-22-production-automation. Update Purpose after archive.
+Define how SHUD outputs become display data: parsing into hydro runs and river time series mapped to stable segment
+identities, publication of `q_down` display artifacts under the published root with a strict product identity that
+node-27 can verify, and rejection of private workspace paths. Require pipeline job and event records for every stage,
+and a truthful aggregate status when any stage blocks or fails.
 
 ## Requirements
 

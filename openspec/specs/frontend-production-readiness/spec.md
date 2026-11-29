@@ -1,7 +1,11 @@
 # frontend-production-readiness Specification
 
 ## Purpose
-TBD - created by archiving change issue-125-frontend-production-data. Update Purpose after archive.
+Require the production frontend to run on backend data and deployment configuration: the forecast map selects segments
+from a bounded backend river network, every request honours `VITE_API_BASE_URL`, users cannot grant themselves
+operator or admin roles, and monitoring trends follow the source and scenario filters. The production build splits
+large chunks intentionally or holds them to an explicit checked threshold, and serves deep links through the SPA
+fallback.
 
 ## Requirements
 

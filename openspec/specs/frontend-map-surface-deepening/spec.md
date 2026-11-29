@@ -1,7 +1,10 @@
 # frontend-map-surface-deepening Specification
 
 ## Purpose
-TBD - created by archiving change governance-8-module-deepening. Update Purpose after archive.
+Keep the `M11MapLibreSurface` interface, exported helper builders, click priority, popup and selection behaviour
+equivalent while the map implementation is divided into focused modules by complete owner families. Preserve the
+separation between the GeoJSON-backed station overlay and station MVT, and require an updated ownership inventory,
+focused map and popup tests, the frontend test suite and the build for each such change.
 
 ## Requirements
 

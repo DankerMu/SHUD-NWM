@@ -1,7 +1,10 @@
 # forcing-mapping-mode-resolution Specification
 
 ## Purpose
-TBD - created by archiving change direct-grid-forcing. Update Purpose after archive.
+Define how each forcing production run resolves its mapping mode from the model asset contract: a missing or `idw`
+declaration keeps the IDW path, `direct_grid` selects the direct-grid path with contract validation, and an
+unsupported value fails. Guarantee that a run declared direct-grid never falls back to IDW, and that every forcing
+version records the mode in its lineage.
 
 ## Requirements
 

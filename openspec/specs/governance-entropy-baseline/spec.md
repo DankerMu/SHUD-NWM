@@ -1,7 +1,10 @@
 # governance-entropy-baseline Specification
 
 ## Purpose
-TBD - created by archiving change governance-6-entropy-structural-burndown. Update Purpose after archive.
+Define the entropy baseline snapshot: it is written only by an explicit maintainer command that archives the previous
+snapshot, audit commands stay report-only, and the stored fields support trend comparison between snapshots. Keep the
+baseline tests free of literal counts and threshold-derived orderings that drift with the live repository, and require
+governance review-fix loops to clear every P0 and P1 finding before closure.
 
 ## Requirements
 

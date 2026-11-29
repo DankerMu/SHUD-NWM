@@ -1,7 +1,10 @@
 # frontier-chunk-statistics-freshness Specification
 
 ## Purpose
-TBD - created by archiving change frontier-chunk-stats-analyze-guard. Update Purpose after archive.
+Keep planner statistics fresh on the time-series chunks the node-27 ingest tick writes: after a tick ingests runs, the
+most-modified uncompressed chunks are analyzed under a per-tick cap and timeout, with deferred, failed and silently
+skipped chunks recorded and no effect on the tick's exit code. Bound every autopipeline database connection with
+connect and statement timeouts, and define the values that disable the guard.
 ## Requirements
 ### Requirement: Ingest tick MUST refresh planner statistics on frontier chunks it touched
 

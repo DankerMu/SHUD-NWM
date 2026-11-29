@@ -1,7 +1,10 @@
 # forcing-copyback-backfill Specification
 
 ## Purpose
-TBD - created by archiving change issue-494-forcing-backfill. Update Purpose after archive.
+Define the operator command that backfills historical forcing packages into the copyback root for runs with
+publishable `q_down`: dry-run by default, writes only with an explicit apply flag, reuse of publish-time package
+validation, and an auditable, rerunnable JSON report. Its same-root guard compares filesystem identity, not path
+strings, and each call site keeps a fixed error posture when the identity probe fails.
 
 ## Requirements
 

@@ -1,7 +1,10 @@
 # frontend-mvt-layer-consumption Specification
 
 ## Purpose
-TBD - created by archiving change m16-production-mvt-performance. Update Purpose after archive.
+Define how the map frontend consumes hydrology vector tiles: sources are derived from layer metadata, valid times are
+resolved per source and cycle with distinct disabled reasons when a list is unresolved, empty or the cycle is
+unlisted, and busy tiles are retried per `Retry-After`. Pin the query-state fields for source, cycle and the
+precipitation toggle, and reject the unsupported `water-level` layer at every boundary.
 
 ## Requirements
 

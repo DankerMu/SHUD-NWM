@@ -1,7 +1,9 @@
 # grid-signature-stability-verification Specification
 
 ## Purpose
-TBD - created by archiving change canonical-source-grid-registry. Update Purpose after archive.
+Verify that a grid's signature and cell ids are stable before the grid enters the registry: identical across cycles,
+required variables and download backends, unchanged by latitude order or longitude convention once normalized, and
+different after a declared source product upgrade. Refuse any grid whose cells are cropped dynamically per cycle.
 ## Requirements
 ### Requirement: Grid signature is verified stable before registration
 The registry SHALL verify that a grid's `grid_signature` is invariant across cycles, required variables, and download backends before the grid enters the registry.

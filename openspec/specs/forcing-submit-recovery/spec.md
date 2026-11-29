@@ -1,7 +1,10 @@
 # forcing-submit-recovery Specification
 
 ## Purpose
-TBD - created by archiving change preserve-forcing-submit-ambiguity. Update Purpose after archive.
+Keep a forcing submission whose acceptance by the Slurm gateway is unknown from being submitted twice: the attempt is
+persisted as ambiguous, overlapping members are held across cohort keys, and continuation or retry happens only on
+authoritative proof of completion, rejection or absence. Define the operator-verified absence exit that makes a held
+forcing row retryable and records an audit event without submitting or cancelling anything.
 
 ## Requirements
 

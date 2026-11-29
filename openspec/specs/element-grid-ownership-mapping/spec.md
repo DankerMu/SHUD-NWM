@@ -1,7 +1,10 @@
 # element-grid-ownership-mapping Specification
 
 ## Purpose
-TBD - created by archiving change forcing-mapping-asset-build. Update Purpose after archive.
+Define how the mapping builder assigns each SHUD mesh element to a cell of the registered grid snapshot: grid identity
+and coverage are verified first, ownership follows the versioned nearest-cell barycenter geodesic algorithm with a
+reproducible tie-break, and used cells receive contiguous forcing indexes. Basins with fewer than four used cells are
+refused unless an approval is recorded in evidence.
 ## Requirements
 ### Requirement: Grid identity is verified against the registered snapshot (G2)
 The mapping builder SHALL verify grid identity as a precondition to any element-cell mapping (Gate G2, docs §Gate G2 and design.md D5.G2). Verification MUST use the registered grid snapshot loaded from `canonical-source-grid-registry`, MUST recompute the snapshot's `grid_signature` via the shared helper, and MUST fail closed before writing any output when any G2 condition is violated.

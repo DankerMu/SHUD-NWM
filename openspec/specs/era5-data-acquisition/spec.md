@@ -1,7 +1,9 @@
 # era5-data-acquisition Specification
 
 ## Purpose
-TBD - created by archiving change m2-analysis-warm-start. Update Purpose after archive.
+Define the ERA5 reanalysis adapter: data-source registration, day-based cycle discovery with latency detection through
+the CDS API, idempotent GRIB download over the China area with bounded retries on request timeout, conversion of ERA5
+variables and units to canonical products, and the CLI entry points that batch templates call.
 ## Requirements
 ### Requirement: ERA5 Data Source Registration
 系统 SHALL 在 `met.data_source` 中注册 ERA5 数据源，source_id='ERA5', source_type='reanalysis', status='enabled', native_format='GRIB', adapter_name='era5'。

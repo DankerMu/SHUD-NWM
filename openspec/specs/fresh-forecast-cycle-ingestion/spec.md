@@ -1,7 +1,10 @@
 # fresh-forecast-cycle-ingestion Specification
 
 ## Purpose
-TBD - created by archiving change m23-qhh-22-production-automation. Update Purpose after archive.
+Define how fresh forecast cycles are discovered per source under availability and lag policies, and when a cycle is
+canonically complete for forcing: every required variable and lead time of that source's horizon is present. A cycle
+with no canonical rows and a non-empty expected horizon starts full-chain ingestion, incomplete coverage blocks
+forcing and SHUD submission, and source errors split into bounded retryable failures and permanent or policy blocks.
 ## Requirements
 ### Requirement: Fresh forecast cycle discovery
 The system SHALL discover fresh forecast cycles for configured sources using source-specific availability and lag policies.

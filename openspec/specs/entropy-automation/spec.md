@@ -1,7 +1,10 @@
 # entropy-automation Specification
 
 ## Purpose
-TBD - created by archiving change governance-4-entropy-automation. Update Purpose after archive.
+Define the repository entropy audit script: repeatable JSON and Markdown reports over a fixed set of check families, a
+baseline file written only on explicit request, and the stable role-boundary invariants eligible for hard-gate
+failure. Keep two checks precise: the `production-topology-node22-local-postgres` check reports database or rollback
+signals, not file mirrors on the compute hosts, and the stale-display-route check skips archived changes.
 
 ## Requirements
 

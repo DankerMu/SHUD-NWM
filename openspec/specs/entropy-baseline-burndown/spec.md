@@ -1,7 +1,9 @@
 # entropy-baseline-burndown Specification
 
 ## Purpose
-TBD - created by archiving change governance-5-e1-entropy-baseline-burndown. Update Purpose after archive.
+Give entropy audit findings normalized triage fields, per-finding hard-gate eligibility and comparable budget
+summaries, so a cleanup can prove that unallowlisted active drift went down. Guard against retired active-tree paths
+returning, and keep the CI entropy-audit job report-only while a separate dedicated job runs the hard gate.
 
 ## Requirements
 

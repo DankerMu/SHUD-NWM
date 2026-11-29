@@ -1,7 +1,10 @@
 # historical-cycle-display-degradation Specification
 
 ## Purpose
-TBD - created by archiving change direct-grid-display-cutover. Update Purpose after archive.
+Bound how the display degrades on cycles produced before a cutover of the live station display set: a current station
+pin opened on such a cycle shows the retention empty state, never a generic error, a chart or a database fallback.
+Guarantee that pre-cutover flow products and station or forcing time series stay queryable by cycle and model key,
+unaffected by the `active_flag` flip.
 
 ## Requirements
 
