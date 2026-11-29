@@ -39,7 +39,9 @@ Owner decision of 2026-11-29 on #3473: change the scenario so that it names the 
 
 ## What does not change
 
-- No file under `services/`, `infra/`, `scripts/`, `docs/` changes. The unit is not touched; nothing is deployed.
+- No file under `infra/`, `scripts/`, `docs/` changes. The unit is not touched; nothing is deployed. Under
+  `services/` only three docstrings and one comment of `services/orchestrator/scheduler_timing.py` change (the
+  module docstring, `candidate_span` and `_emit_stdout` said journald reads stdout); no code token changes.
 - The other requirements and scenarios of the capability keep their text. No behaviour of the scheduler
   changes: the flush clause states what the collector already does.
 
@@ -47,5 +49,6 @@ Owner decision of 2026-11-29 on #3473: change the scenario so that it names the 
 
 - Spec: `openspec/specs/scheduler-pass-timing-instrumentation/spec.md` (one requirement).
 - Tests: one new test file.
+- Code comments: `services/orchestrator/scheduler_timing.py`, docstrings and one comment only.
 - Fixture level: `core`. Risk packs: none (documentation truth of a spec scenario plus static and one small
   behavioural test; no runtime change).

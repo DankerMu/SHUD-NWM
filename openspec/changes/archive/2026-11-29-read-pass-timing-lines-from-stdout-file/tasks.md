@@ -4,9 +4,10 @@ Fixture level: `core`. Risk packs: none.
 
 ## Must preserve
 
-- No file under `workers/`, `packages/`, `apps/`, `scripts/`, `infra/`, `docs/` changes. Under `services/` only the
-  docstring and the comment of `SchedulerPassTiming._emit_stdout` change (they say journald reads stdout); no code
-  token changes.
+- No file under `workers/`, `packages/`, `apps/`, `scripts/`, `infra/`, `docs/` changes. Under `services/` only
+  docstrings and a comment of `services/orchestrator/scheduler_timing.py` change — the module docstring, the
+  docstring of `candidate_span`, and the docstring and comment of `_emit_stdout`, which said journald reads
+  stdout; no code token changes (token streams compared with comments dropped and the three docstrings blanked).
 - Paragraphs 1 and 2 of the removed requirement and its scenario "No multi-line output" are carried into the
   added requirement byte for byte.
 - No other requirement or scenario of `scheduler-pass-timing-instrumentation` changes; no existing test changes.
@@ -61,4 +62,4 @@ Fixture level: `core`. Risk packs: none.
 | the compute role's unit routes stdout with `append:` to a file | 1.1 |
 | the scenario names the file, and no scenario sends an operator to the journal for timing lines | 1.2 |
 | the lines are in the file and not in the journal on the compute control host | read-only observation of 2026-11-29, `docs/runbooks/receipts/2026-11-29-issue-3443-no-progress-token-location.md` |
-| nothing else changed | `git diff --stat master` lists only the change, the main spec after the archive, and the new test file |
+| nothing else changed | `git diff --stat master` lists only the change, the main spec after the archive, the new test file, and `services/orchestrator/scheduler_timing.py` (docstrings and one comment; token streams identical) |
