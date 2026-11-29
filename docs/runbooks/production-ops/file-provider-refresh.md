@@ -504,7 +504,7 @@ Runner 路径没有 `--allow-uncovered-cutover`，所以这里的 `mode` 恒为 
 ```bash
 # 计算控制主机，生产用户，在 /scratch/frd_muziyao/NWM 下（脚本路径是相对的）
 # 手动 publisher summary（成功走 stdout；失败/refusal 走 stderr 最后一行）
-scripts/publish_scheduler_file_registry.py ... | jq '.cutover_gate'
+/scratch/frd_muziyao/NWM/.venv/bin/python -m scripts.publish_scheduler_file_registry ... | jq '.cutover_gate'
 # 期望常规运维：{"mode": "enforced", "declaration_env": "NHMS_REGISTRY_CUTOVER_DECLARATION_PATH",
 #              "declaration_present": true}
 # 一次性 recovery：{"mode": "bypassed_allow_uncovered_cutover", "declaration_env": null,
@@ -621,11 +621,13 @@ scripts/install_node22_scheduler_file_provider_refresh.sh --rollback
    timer 触发的 refresh 若排在一趟长 pass 后面，会在 7200 秒被 systemd 杀掉，而不是由 wrapper 以
    exit 3 干净拒绝。
 2. 所以紧接着在**同一个会话**里走 installer 的 `--rollback` → `--install` → 经 unit 手动跑一趟
-   refresh → `--enable`（顺序与前置条件见下面的演练顺序；`w3` 上没有基线，`--rollback` 这一步在这里会失败，先读下面的"`w3` 现状"），
+   refresh → `--enable`（顺序与前置条件见下面的演练顺序）。**没有恢复基线的主机——今天的 `w3`——第一步不是 `--rollback`**（它会在任何 mutation 之前失败），
+   而是手工 `disable --now` refresh timer，见下面「没有恢复基线的主机：首次规程」，
    **绝不把「已 pull、未 `--install`」留过夜**。
    整个会话必须在 refresh 可能在跑的时段之外，即 02:15Z 至约 08:45Z（timer 02:15Z 加至多 30 分钟抖动，再加 `TimeoutStartSec=21600`）之外。
    `--rollback` 到 `--enable` 之间 timer 是解除的，每小时一次的探针在这段时间报 `probe_failed` 或
-   `timer_not_enabled`，属预期。pull 之后已安装的 unit 与仓库里的不再相同，而 `--enable` 会逐个
+   `timer_not_enabled`，属预期；探针 service 每次不合格都会经 `OnFailure=` 触发 unit-failure 告警（配了邮件就会发信），
+   动手前知会收件人。pull 之后已安装的 unit 与仓库里的不再相同，而 `--enable` 会逐个
    `cmp -s` 两者，不一致就拒绝，直到重新 `--install`。做完读回确认：refresh service 的
    `TimeoutStartUSec` 是 `6h`、已安装的 unit 里没有 `ExecCondition`、那趟 refresh 的 outcome 是
    `published`、timer 的 `NEXT` 是具体时刻、`--enable` 之后探针回到 `ok`。
@@ -654,8 +656,8 @@ scripts/install_node22_scheduler_file_provider_refresh.sh --rollback
   `disabled` / `static` / `not-found` / 空，或 `is-active` 不在 `inactive` / `failed` 时，
   `--install` 在 stderr 打印 `refusing --install: <unit> is <enabled>/<active>; run --rollback first`
   并退出 1，不做任何 mutation。这里的 `failed` 只对 refresh **timer** 有实际意义——service
-  的 `failed` 已经被入口闸门拦下，不会被当成解除态。处置：先 `--rollback` 再装；没有基线、
-  timer 是手工 arm 的主机，先手工 `systemctl --user disable --now nhms-scheduler-file-provider-refresh.timer` 再装。
+  的 `failed` 已经被入口闸门拦下，不会被当成解除态。处置：有恢复基线的主机先 `--rollback` 再装；没有恢复基线、
+  timer 已经 armed 的主机按下面「没有恢复基线的主机：首次规程」先手工 `systemctl --user disable --now nhms-scheduler-file-provider-refresh.timer` 再装。
   `--install` 的成功同样以读回为准：`disable --now` 之后两个 refresh unit 都读回为解除态才打印
   `{"status":"installed_stopped",...}`，否则走上面的恢复。
 - **基线只写一次**：`refresh.before` 不存在时，首次 `--install` 先记录两个 unit 的 `.before`
@@ -669,20 +671,19 @@ scripts/install_node22_scheduler_file_provider_refresh.sh --rollback
   **重置基线**：一次成功的 `--rollback` 之后，删掉 `refresh.before` 和
   `nhms-scheduler-file-provider-refresh.{service,timer}.before`。
 - **`scheduler.before` 已废弃**：compute scheduler 的比较基线改为每次调用开始时在内存里捕获，
-  不读、也不写任何跨调用的文件。node-22 上遗留的 31 字节 `scheduler.before`（2026-09-25 记录，#2294）被忽略，原样留着即可。
-- **node-22 现状**（2026-09-25 记录，#2294）：`install-state/` 里的基线写于 2026-07-15（`refresh.before` =
+  不读、也不写任何跨调用的文件。原 node-22 主机上遗留过一份 31 字节的 `scheduler.before`（2026-09-25 记录，#2294），installer 不读它；`w3` 上没有这个文件。
+- **原 node-22 主机当时的状态**（2026-09-25 记录，#2294；历史，不是当前操作依据）：`install-state/` 里的基线写于 2026-07-15（`refresh.before` =
   `disabled\tinactive\nstatic\tinactive\n`），是一次**重装快照**：当时 unit 已经存在且已解除。
-  对它 `--rollback` 恢复的是 7 月的 unit 文件、disabled 状态，而不是"没有这条 lane"。那是解除态，
+  对它 `--rollback` 恢复的曾是 7 月的 unit 文件、disabled 状态，而不是"没有这条 lane"。那是解除态，
   所以安全。
 - **`w3` 现状**（2026-11-27 核对，见 [receipt](../receipts/2026-11-27-w3-refresh-install-state.md)）：`install-state/` 目录不存在，
   refresh timer 是 enabled/active、service 是 static/inactive。这台主机上的 unit 不是经一次有记录的 `--install` 装上的，
   没有 `refresh.before`，也没有遗留的 `scheduler.before`；上一条的基线只属于原 node-22 主机。下面的演练顺序是按原主机当时的状态写的，
   在 `w3` 上还没有跑过，照写也跑不通：第 2 步的 `od -c` 在这里没有文件可读；第 4 步 `--rollback` 因为没有 `refresh.before`
-  会在任何 mutation 之前失败；第 5 步 `--install` 因为 timer 是 armed 的会被拒绝。两步都是 fail-closed，不改任何东西。
-  要在这台主机上建基线，走上面"armed 时拒绝 `--install`"一条末尾写的出口（没有基线、timer 是手工 arm 的主机：先手工
-  `disable --now` refresh timer 再 `--install`）；这条出口在 `w3` 上同样没有演练过，是一次生产变更，要 owner 放行。
-- **演练顺序**（在计算控制主机上以生产用户执行；原 node-22 主机按 #1831 决定长期保持 3.12.7，演练不再等待任何切换窗口）：timer 现在是
-  armed（2026-09-25 记录，#2294）。issue 原文的演练从 `--install` 开始：在 D4 下它会被拒绝，照原文跑完还会让生产停在
+  会在任何 mutation 之前失败；第 5 步 `--install` 因为 timer 是 armed 的会被拒绝。两步都是 fail-closed，不改任何 unit；但 installer 的每个动作一开头就建 state root，所以被拒绝的这两步各自都会留下一个空的 `install-state/` 目录。
+  要在这台主机上建基线，按下面「没有恢复基线的主机：首次规程」：它在 `w3` 上还没有执行过，是一次生产变更，要 owner 放行。
+- **演练顺序**（在计算控制主机上以生产用户执行）。这个顺序是 2026-09-25 为原 node-22 主机写的（#2294）：当时那台主机的 timer 是
+  armed，恢复基线已经存在。**有恢复基线的主机照此执行；没有的主机第 4、5、10 步按后面的「没有恢复基线的主机：首次规程」替换。**issue 原文的演练从 `--install` 开始：在 D4 下它会被拒绝，照原文跑完还会让生产停在
   解除态。所以演练顺序是：
   1. `git status --porcelain` → `git pull --ff-only`。
   2. 记录 before-state：`od -c` `install-state/refresh.before` 和 `scheduler.before`（后者仅供参考，
@@ -692,7 +693,9 @@ scripts/install_node22_scheduler_file_provider_refresh.sh --rollback
      `systemctl --user reset-failed nhms-scheduler-file-provider-refresh.service`。每个动作的入口闸门
      只接受 `inactive`，这是原有行为，未改。
   4. `--rollback`：refresh units 读回等于基线（disabled/inactive、static/inactive），scheduler 未变。
+     **没有 `refresh.before` 的主机不跑这一步**（它在任何 mutation 之前就失败），换成手工 `disable --now` refresh timer。
   5. `--install`：基线保留（`refresh.before` 与第 2 步字节一致），lane 为 `installed_stopped`。
+     没有基线的主机在这一步首次写出 `refresh.before`。
   6. **Manual refresh**：`systemctl --user start nhms-scheduler-file-provider-refresh.service`（走 unit，`Before=` 把下一趟 scheduler pass 排在后面；失败会让 unit 留在 `failed`，须先按第 3 步 `reset-failed`），然后
      `jq -r .outcome /scratch/frd_muziyao/nhms-prod/workspace/provider-refresh/receipts/latest.json`
      必须输出 `published`。`--enable` 的 `validate_current_receipt` 要求一份 `published` receipt，
@@ -702,10 +705,71 @@ scripts/install_node22_scheduler_file_provider_refresh.sh --rollback
      `--enable`。
   8. 失败路径演练：armed 状态下再跑 `--install`，必须拒绝且无 mutation。
   9. lane 保持 armed（第 7 步已 `--enable`），记录 after-state。
-  10. 探针 installer：`--rollback` → `--install` → `--enable`，并记录其状态。
+  10. 探针 installer：有 `install.baseline` 的主机 `--rollback` → `--install` → `--enable`，并记录其状态。
+      **探针在值守而没有 `install.baseline` 的主机不跑 `--rollback`**（它会删掉探针 unit），换成手工 `disable --now` 探针 timer。
 
   每一步的 stdout、stderr、rc，以及前后两份 `show` 输出，都写进 `docs/runbooks/receipts/` 下的
   receipt。
+
+##### 没有恢复基线的主机：首次规程（`w3`，#3446）
+
+两个 installer 的恢复基线各是一个文件。它不在，而 lane 已经 armed，就是这一节说的情况：unit 不是经一次有记录的
+`--install` 装上的。`w3` 自 2026-11-23 起两条 lane 都是这样
+（[receipt](../receipts/2026-11-27-w3-refresh-install-state.md)）。此时：
+
+| lane | `--install` | `--rollback` |
+| --- | --- | --- |
+| refresh（`install_node22_scheduler_file_provider_refresh.sh`） | 拒绝：timer 是 armed 的，exit 1，不改任何 unit | 拒绝：没有 `refresh.before`，在任何 mutation 之前 exit 1 |
+| 探针（`install_node22_refresh_timer_health.sh`） | 拒绝：timer 是 armed 的，exit 1，不改任何 unit | **不检查基线**：`disable --now` 后删掉两个已部署的探针 unit 文件，报告 `rolled_back`，exit 0 |
+
+所以只靠 installer，refresh lane 无路可走，探针 lane 唯一走得通的 `--rollback` 会拆掉正在值守的告警探针。
+两条 lane 的首次动作都是**手工解除，再 `--install`**；探针 lane 不走 `--rollback`（2026-11-29 owner 决定，#3446）。
+
+**先做只读检查。不要用 installer 本身来探**：两个脚本的每个动作一开头就会建 state root，探针 installer
+除了被拒绝的 `--install` 之外还会写 `protected.before`。
+
+```bash
+# 计算控制主机，生产用户；只读
+for f in /scratch/frd_muziyao/nhms-prod/workspace/provider-refresh/install-state/refresh.before \
+         /scratch/frd_muziyao/nhms-prod/workspace/refresh-timer-health/install-state/install.baseline; do
+  if test -f "$f"; then echo "present: $f"; od -c "$f"; else echo "absent: $f"; fi
+done
+systemctl --user show -p Id -p UnitFileState -p ActiveState \
+  nhms-scheduler-file-provider-refresh.timer nhms-scheduler-file-provider-refresh.service \
+  nhms-node22-refresh-timer-health.timer nhms-node22-refresh-timer-health.service
+```
+
+判读：某条 lane 的标记文件 `absent`，而它的 timer 是 `enabled` / `active`，这条 lane 走本节；标记文件 `present`
+的 lane 走上面的演练顺序。
+
+**refresh lane**（演练顺序的第 1–3 步照做，第 4、5 步换成下面两步，第 6–9 步照做）：
+
+1. `systemctl --user disable --now nhms-scheduler-file-provider-refresh.timer`，读回 timer 是 `disabled` / `inactive`。
+   不动 refresh service 的文件，不动 `nhms-compute-scheduler.*`。
+2. `scripts/install_node22_scheduler_file_provider_refresh.sh --install`。它把**当前已部署的**两个 unit 存成 `.before`，
+   写出 `refresh.before`（`disabled\tinactive\nstatic\tinactive\n`），再装仓库里的 unit，状态行 `installed_stopped`。
+3. 经 unit 手动跑一趟 refresh，`latest.json` 的 `outcome` 是 `published`；然后 `--enable`，状态行 `enabled_active`。
+
+**探针 lane**（演练顺序的第 10 步换成）：
+
+1. `systemctl --user disable --now nhms-node22-refresh-timer-health.timer`，读回 `disabled` / `inactive`。**不跑 `--rollback`。**
+2. `scripts/install_node22_refresh_timer_health.sh --install`：当前已部署的两个探针 unit 被存成 `.before`，写出
+   `install.baseline`，状态行 `installed_stopped`。
+3. `scripts/install_node22_refresh_timer_health.sh --enable`，再 `systemctl --user list-timers nhms-node22-refresh-timer-health.timer --no-pager`
+   确认 `NEXT` 是具体时刻。
+
+这样记下的基线是"解除态加首次 `--install` 之前的 unit 文件"，和原 node-22 主机 2026-07-15 的重装快照同形。
+之后任何一次 `--rollback` 恢复的都是它：lane 回到**解除态**，从不重新 arm——回滚之后要让 lane 值守，仍要再
+`--install`、`--enable`。
+
+约束与原演练相同：整个会话在 02:15Z 至约 08:45Z 之外；refresh service 必须是 `inactive`（`failed` 先
+`reset-failed`）；timer 解除期间探针报 `timer_not_enabled` 或 `probe_failed` 属预期，探针 service 的
+`OnFailure=` 会触发 unit-failure 告警（配了邮件就会发信），动手前知会收件人；**不把任何一条 lane 留在解除态过夜**。
+每一步的 stdout、stderr、rc，前后两份 `show` 输出，`od -c refresh.before` 和 `install.baseline` 是否存在，都写进
+`docs/runbooks/receipts/` 下的 receipt。这是生产变更，要 owner 放行；截至 2026-11-29 还没有在 `w3` 上执行过。
+
+两个 installer 在这个几何下的行为有测试钉住：`tests/test_scheduler_refresh_installer_failure_paths.py` 和
+`tests/test_node22_refresh_timer_health_installer.py`（"armed、unit 文件在、没有 state root"）。
 
 ##### `enabled` + `inactive` 是失败态（#2041 / #2146）
 
@@ -834,12 +898,13 @@ Receipt 落在 `/scratch/frd_muziyao/nhms-prod/workspace/refresh-timer-health/re
 也不会把上一份好 receipt 搞没。写不下去时进程非零退出，而 verdict 与证据错误
 在尝试写之前就已经进了 journal——journal 就是告警通道，receipt 写不成不能顺手把判决吃掉。
 
-**本条告警只在计算控制主机本机**：不合格判决让
+**告警出口**：不合格判决让
 `nhms-node22-refresh-timer-health.service` 进入 `failed`
-（`systemctl --user list-units --failed` 可见）并留下上面那份 receipt。没有邮件、
-没有 paging，今天也没有任何东西在轮询计算控制主机上的 failed unit。这是**已知限制**，
-不是遗漏：它把"168 小时悬崖前完全不可见"换成了"任何上机的人几小时内可发现"，
-off-host 路由是另一条有自己认证与投递面的告警链路，另案处理。
+（`systemctl --user list-units --failed` 可见）并留下上面那份 receipt。unit 带
+`OnFailure=nhms-node22-unit-failure-alert@%n.service`（`infra/systemd/nhms-node22-refresh-timer-health.service`），
+失败即触发通用的 unit-failure 告警：handler 寄出该单元最后 30 行 journal，mail lane 按
+`infra/env/node22-unit-failure-alert.example` 配置（见 [`stuck-detection.md`](stuck-detection.md)）。那份 env 文件不在时
+handler 记 `SKIPPED` 并以 0 退出，告警就只在本机可见。没有 paging，也没有去重：探针每小时不合格一次就寄一封。
 
 **manifest 年龄的取数顺序（有界 history 回退）**：refresh 的 `latest.json` 被**每一次**
 运行覆写，包括在拼出 provider 列表之前就失败、`providers` 为空数组的那种。
@@ -895,13 +960,13 @@ unit 文件复位成恢复基线里记录的样子——**第一次** `--install
 状态）时重新记录。`protected.before` 仍是每次调用各自捕获、不跨调用。探针 timer 或 service
 仍处于 enabled/active 时 `--install` 直接拒绝（stderr `refusing --install: ...; run --rollback first`，
 退出 1），而且拒绝发生在 `protected.before` 捕获之前，state root 与 unit 目录里的文件一个字节都不变。
-node-22 旧状态（2026-09-25 记录，#2294）没有这个标记：探针 timer 是 armed 的，所以 `--install` 会先要求 `--rollback`；那次
-回滚会删掉探针 unit（旧状态没有 `.before` 文件），这是正确的，下一次 `--install` 就把"没有探针
-unit"记为基线。已安装但未 arm 的旧主机，第一次新 `--install` 之前先跑一次 `--rollback`，否则已
-安装的文件会被记成基线。
-`w3` 上（2026-11-27 核对，见 [receipt](../receipts/2026-11-27-w3-refresh-install-state.md)）探针的 state root 同样不存在，
-探针 timer 是 enabled/active：这里的 `--rollback` 走的是同一条路，会删掉正在值守的探针 unit，
-从那一刻到下一次 `--install` 加 `--enable` 完成之前探针不值守。
+标记不在时 `--rollback` **不检查基线**：两个 unit 都没有 `.before`，它 `disable --now` 之后就删掉两个已部署的探针 unit 文件，
+读回为解除态，报告 `rolled_back`（有测试钉住这个行为）。原 node-22 主机 2026-09-25 的旧状态（#2294）就是这样处理的：
+那次回滚删掉了探针 unit，下一次 `--install` 把"没有探针 unit"记成了基线；这是那台主机当时的决定，不是当前操作依据。
+**探针在值守而标记不在的主机——今天的 `w3`**（2026-11-27 核对，见
+[receipt](../receipts/2026-11-27-w3-refresh-install-state.md)）**——不跑 `--rollback`**：它会删掉正在值守的探针 unit，从那一刻到
+下一次 `--install` 加 `--enable` 完成之前探针不值守。按上面「没有恢复基线的主机：首次规程」手工 `disable --now` 后 `--install`，
+当前文件被存成 `.before`，之后的 `--rollback` 恢复的是解除态加这些文件。
 
 `--install` 与 `--rollback` 的成功都**以读回为准，不以 systemctl 调用是否报错为准**：
 `--install` 在 `disable --now` 之后、`--rollback` 在 `daemon-reload` 之后，脚本对探针

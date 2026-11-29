@@ -220,6 +220,23 @@ class Rig:
         state["units"][name] = {"enabled": enabled, "active": active}
         self._state_file.write_text(json.dumps(state))
 
+    def operator_systemctl(self, *args: str) -> int:
+        """One ``systemctl --user <args>`` typed by an operator, outside any
+        installer run: same fake, same state, its own trace file."""
+        completed = subprocess.run(
+            [str(self.root / "fake-systemctl"), "--user", *args],
+            env={
+                **os.environ,
+                "FAKE_SYSTEMCTL_STATE": str(self._state_file),
+                "FAKE_SYSTEMCTL_TRACE": str(self.root / "operator-systemctl-trace.log"),
+                "FAKE_SYSTEMCTL_CONFIG": "{}",
+            },
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        return completed.returncode
+
     def snapshot(self) -> dict[str, bytes]:
         """Every file under the state root and the unit dir, by relative path."""
         files: dict[str, bytes] = {}
