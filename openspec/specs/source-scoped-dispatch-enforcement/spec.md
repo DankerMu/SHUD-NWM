@@ -1,7 +1,10 @@
 # source-scoped-dispatch-enforcement Specification
 
 ## Purpose
-TBD - created by archiving change source-specific-model-variant-routing. Update Purpose after archive.
+Guarantee that a run is produced only for a source its selected model variant declares applicable and stays
+single-source end to end. An out-of-scope pairing becomes a blocked candidate before forcing production, no legacy
+path or other source is substituted, and a source missing data for a cycle yields a recorded no-run, leaving
+cross-source availability to display selection.
 ## Requirements
 ### Requirement: Dispatch fails closed when the requested source is outside applicable_source_ids
 

@@ -1,7 +1,9 @@
 # segment-detail-forecast-chart Specification
 
 ## Purpose
-TBD - created by archiving change m12-segment-forecast-detail. Update Purpose after archive.
+Define the forecast chart of the segment detail page: analysis, GFS and IFS series with design-specified styling,
+threshold values shown with the peak discharge highlighted, series toggles that leave URL identity state untouched,
+and truncation with a labelled horizon when an IFS cycle covers a shorter period.
 ## Requirements
 ### Requirement: Multi-source forecast chart
 The segment detail page SHALL render analysis, GFS forecast, and IFS forecast series with design-specified styling and controls.

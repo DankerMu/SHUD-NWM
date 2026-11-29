@@ -1,7 +1,10 @@
 # structural-entropy-file-budget Specification
 
 ## Purpose
-TBD - created by archiving change governance-7-structural-entropy-controls. Update Purpose after archive.
+Define a line-count budget for source files that is measured and reported without forcing mechanical splits: files
+over the hard or yellow threshold are classified, exemptions are explicit and machine-readable, an oversized file may
+not gain new ownership surface without a recorded disposition, and budget reports cannot count deleted docs, removed
+tests or broken shims as improvement.
 
 ## Requirements
 

@@ -1,7 +1,10 @@
 # slurm-production-orchestration Specification
 
 ## Purpose
-TBD - created by archiving change issue-124-slurm-production-paths. Update Purpose after archive.
+Require every production forecast, analysis and hindcast Slurm stage to map to a real-gateway job type with a
+canonical template under `infra/sbatch`. Analysis submits production manifests rather than rendered scripts, hindcast
+runtime refuses to start without a real forcing package, any remaining legacy template use is explicit, and fake Slurm
+commands cover submit, status, log fetch and cancel.
 ## Requirements
 ### Requirement: Production job type mappings are complete
 

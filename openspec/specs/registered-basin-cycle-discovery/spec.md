@@ -1,7 +1,9 @@
 # registered-basin-cycle-discovery Specification
 
 ## Purpose
-TBD - created by archiving change m20-production-multibasin-continuous-automation. Update Purpose after archive.
+Define how the scheduler discovers work: every runnable active SHUD model in the model registry is selected by default
+with no basin special-cased, operator filters and exclusions are recorded with reasons, and GFS and IFS forecast
+cycles are discovered per source with a deterministic candidate identity so repeated scans create no duplicate work.
 ## Requirements
 ### Requirement: Active registered basin/model discovery
 

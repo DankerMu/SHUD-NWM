@@ -1,7 +1,10 @@
 # z-policy-verdict Specification
 
 ## Purpose
-TBD - created by archiving change direct-grid-build-enablement. Update Purpose after archive.
+Fix the `z_policy` verdict for direct-grid bindings as the outcome of a narrow three-question audit of the pinned SHUD
+solver, and make the committed verdict file, verified against a pinned checksum, the mapping builder's only source for
+it. `sentinel` is allowed only with proof that station elevation is unused; otherwise each used cell gets a
+deterministic elevation from the nearest mesh node, and the builder fails closed on any mismatch.
 
 ## Requirements
 

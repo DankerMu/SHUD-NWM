@@ -1,7 +1,10 @@
 # scoped-agent-context-governance Specification
 
 ## Purpose
-TBD - created by archiving change governance-7-structural-entropy-controls. Update Purpose after archive.
+Require directories with high structural or behavioural entropy to carry scoped agent instruction files that state
+ownership, boundaries and focused verification commands, keep recurring governance terms in one glossary those files
+reuse, and have the entropy or control-plane audit report scoped-instruction coverage and freshness so local context
+does not become another stale authority.
 
 ## Requirements
 

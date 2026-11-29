@@ -1,7 +1,11 @@
 # timeseries-db-retention Specification
 
 ## Purpose
-TBD - created by archiving change fix-retention-freed-bytes-compressed. Update Purpose after archive.
+Define how node-27 bounds its time-series database: a timer-driven runner drops only whole TimescaleDB chunks of the
+two time-series hypertables older than the retention window relative to the latest displayable forecast cycle, dry-run
+by default, with per-tick, lock and statement bounds and the archive gate accepted only as explicitly disabled.
+Receipts report compression-aware freed bytes, error text is credential-redacted, and failures reach an operator as
+alerts.
 
 ## Requirements
 

@@ -1,7 +1,10 @@
 # real-shud-slurm-execution Specification
 
 ## Purpose
-TBD - created by archiving change m23-qhh-22-production-automation. Update Purpose after archive.
+Guarantee that production SHUD runs execute a real SHUD binary through a working Slurm submission path of the compute
+role: preflight rejects stub or unverifiable executables and an unhealthy Slurm path before anything is submitted,
+each submission leaves one job receipt without duplicates, and completion, failure, cancellation and missing output
+are recorded as distinct states so parse and publish never claim false success.
 
 ## Requirements
 

@@ -1,7 +1,10 @@
 # runtime-storage-source-canonicalization Specification
 
 ## Purpose
-TBD - created by archiving change m6-system-hardening-alignment. Update Purpose after archive.
+Keep durable artifacts and source identifiers consistent at storage boundaries: raw, canonical, forcing, run output,
+state, tile and persisted log artifacts go through the object-store root and prefix with no archive tier, the
+workspace root holds only scratch and Slurm execution files, job log reads separate object-store URIs from
+root-constrained local paths, and every boundary applies one shared source-id normalization.
 
 ## Requirements
 

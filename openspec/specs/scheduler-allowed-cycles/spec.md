@@ -1,7 +1,10 @@
 # scheduler-allowed-cycles Specification
 
 ## Purpose
-TBD - created by archiving change issue-495-scheduler-allowed-cycles. Update Purpose after archive.
+Define the scheduler's allowlist of UTC cycle hours: invalid configuration fails before any work starts, cycles
+outside the allowlist are excluded before candidate selection, backfill accounting, readiness checks, forcing
+production or submission while staying auditable as excluded, and source discovery boundaries floor to the nearest
+prior allowed hour.
 ## Requirements
 ### Requirement: Scheduler Allowed Cycle Hours
 

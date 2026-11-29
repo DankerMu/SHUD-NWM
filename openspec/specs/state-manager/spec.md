@@ -1,7 +1,10 @@
 # state-manager Specification
 
 ## Purpose
-TBD - created by archiving change m2-analysis-warm-start. Update Purpose after archive.
+Define how SHUD state snapshots are stored and offered for warm start: snapshot files go to object storage with
+checksummed metadata, become usable only after quality control passes, and are queried as the latest usable state
+under staleness thresholds that degrade the run or fall back to cold start. Checkpoint initial-condition headers of
+invalid shape are refused instead of being rewritten or rekeyed.
 ## Requirements
 ### Requirement: StateSnapshot Storage
 系统 SHALL 将 SHUD `.cfg.ic` 状态文件存储到对象存储，元数据写入 hydro.state_snapshot 表。

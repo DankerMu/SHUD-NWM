@@ -1,7 +1,10 @@
 # visual-regression-governance Specification
 
 ## Purpose
-TBD - created by archiving change m15-frontend-visual-conformance. Update Purpose after archive.
+Define how visual evidence is reviewed and when a visual regression blocks a change: pull requests touching shared
+visual components or map-first pages reference current screenshot evidence and explain acceptable deltas, text
+overflow, overlapping panels and lost accessible names fail conformance, and evidence manifests carry the real
+checked-out commit SHA and list exactly the uploaded screenshots.
 ## Requirements
 ### Requirement: Visual regression governance
 The project SHALL define how visual evidence is reviewed and when regressions block implementation.

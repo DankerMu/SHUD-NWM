@@ -1,7 +1,10 @@
 # single-map-shell-routing Specification
 
 ## Purpose
-TBD - created by archiving change m26-unified-map-display. Update Purpose after archive.
+Define the routing shell of the display frontend: the root route renders one full-screen map with no top navigation,
+the older display routes redirect to it with history replacement while preserving the original query and mapping their
+meaning onto query parameters, and the operations routes stay reachable, are never redirected, and keep their role
+gating.
 
 ## Requirements
 

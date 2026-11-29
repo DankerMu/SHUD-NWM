@@ -1,7 +1,10 @@
 # timeseries-index-hygiene Specification
 
 ## Purpose
-TBD - created by archiving change drop-redundant-river-ts-indexes. Update Purpose after archive.
+Require any index drop on a production time-series hypertable to be justified by live scan and size measurements,
+verified by before-and-after query plans showing no regression, recorded with the reclaimed bytes, and written as
+`DROP INDEX CONCURRENTLY IF EXISTS` so it does not block reads and replays cleanly where the index never existed; a
+plan regression means the index is rebuilt.
 ## Requirements
 ### Requirement: Redundant timeseries-index removal MUST be evidence-gated and replay-safe
 

@@ -1,7 +1,9 @@
 # timeseries-product-archive Specification
 
 ## Purpose
-TBD - created by archiving change audit-producer-window-containment. Update Purpose after archive.
+Keep the product-archive mover retired: its script, wrapper, manifest and receipt schemas, systemd units, env template
+and tests are absent from the repository and no production code references them, while the mover receipts kept under
+the runbook receipts directory stay as immutable evidence.
 
 ## Requirements
 

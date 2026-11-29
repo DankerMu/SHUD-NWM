@@ -1,7 +1,10 @@
 # state-and-accessibility-conformance Specification
 
 ## Purpose
-TBD - created by archiving change m15-frontend-visual-conformance. Update Purpose after archive.
+Require loading, empty, error, restricted, access-denied, partial-data, focus and icon-control states on the tested
+frontend routes to be visible, named and consistent, covered by deterministic assertions or screenshot fixtures.
+Restricted or unavailable data shows a warning with accessible text and no fake data, and denied pages expose no
+protected content.
 ## Requirements
 ### Requirement: State and accessibility conformance
 Loading, empty, error, restricted, RBAC-denied, hover/focus, and icon-control states SHALL be visible, named, and consistent.
