@@ -266,11 +266,19 @@ state-index 自动剪枝（`nhms-scheduler-state-index-prune.service`，每日 0
 # 计算控制主机，生产用户
 ERR=/scratch/frd_muziyao/nhms-prod/workspace/scheduler/logs/nhms-compute-scheduler.err
 TZ=UTC ls -l --time-style=+%FT%TZ "$ERR"
-tail -n 200 "$ERR"                                        # 只在修改时刻不早于那一趟失败时才有意义
+tail -n 200 "$ERR"                                        # 修改时刻不早于那一趟的开始时刻，末尾才是那一趟写的
 ```
 
-修改时刻早于 journal 里那一趟失败的时刻，说明这一趟没有往 stderr 写过东西（被信号杀掉、超时、
-systemd 侧起不来都会这样）：失败原因就只有 journal 里的 result 和退出码，文件尾部是更早的旧行。
+拿这个修改时刻和 journal 里那一趟的 `Starting …` 行比（`ls` 这一行给的是 UTC；journal 默认按主机
+时区显示，加 `--utc` 对齐）：
+
+- 不早于开始时刻：那一趟往 stderr 写过东西，文件末尾是它写的（200 行里靠前的可能是更早的旧行）。
+- 早于开始时刻：那一趟没有往 stderr 写过任何东西（systemd 侧起不来，或进程没报错就被信号杀掉、
+  超时）。失败原因只有 journal 里的 result 和退出码，文件尾部全是旧行。
+
+不要拿 `Failed with result` 那一行的时刻比：traceback 先写进文件，进程退出后 systemd 才记失败，
+有效的尾部总是不晚于它。
+
 `resources` 一类多半是 Slurm 侧，转
 [`../failed-basin-retry.md`](../failed-basin-retry.md)。
 
