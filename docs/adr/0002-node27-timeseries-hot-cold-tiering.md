@@ -28,9 +28,9 @@ not as the in-place cutover; Decision 4's river segmentby/orderby list, its
 "Amendment (2026-09-19)" below)
 
 Amendment: 2026-10-11 (the forcing narrow store shipped the same way — `000061`
-expand on 2026-09-20; the forcing contract `000066` is merged code and **not yet
-applied**: Decision 4's forcing segmentby/orderby list is superseded for the
-narrow table now, and for the whole forcing plane when `000066` is applied — see
+expand on 2026-09-20; the forcing contract `000066` was applied on 2026-11-06:
+Decision 4's forcing segmentby/orderby list is superseded for the whole forcing
+plane — see
 "Amendment (2026-10-11)" below)
 
 Revision: 2026-11-05 (the 14T `/dev/md0` volume at `/data/GHDC` is retired;
@@ -255,7 +255,7 @@ narrowed it. The 2919 legacy-routed runs that lost their last physical copy, and
 the pre-existing populated-but-empty coverage rows found beside them, are
 accounted for in the receipt's §8 and §10, not here.
 
-## Amendment (2026-10-11): the forcing narrow store; the delivered geometry after 000066 takes effect when that migration is applied
+## Amendment (2026-10-11): the forcing narrow store; the delivered geometry after 000066 (applied 2026-11-06)
 
 **Effect date: 2026-11-06.** `000066_forcing_timeseries_contract.sql` was applied
 on node-27 on that day, in the window procedure of
@@ -284,7 +284,7 @@ and this amendment supersedes that sentence:
 
 ### The delivered forcing geometry and compression configuration (after 000066)
 
-| | `met.forcing_station_timeseries` once `000066` is applied |
+| | `met.forcing_station_timeseries` after `000066` |
 |---|---|
 | time dimension | single, `valid_time`, **1 day** (set by `000061`, unchanged by `000066`) |
 | segmentby | `forcing_version_key, station_key` |
@@ -303,17 +303,17 @@ from the migration source and are pinned on a real catalog by
 
 Decision 4's forcing column list (segmentby `forcing_version_id, station_id`,
 `000047`) describes the table `000061` renamed to `_legacy` and `000066` drops.
-For the narrow table it is already history; for the forcing plane as a whole it
-becomes history when `000066` is applied. Decision 4's *principle* still holds
+For the narrow table it was already history; for the forcing plane as a whole it
+became history when `000066` was applied on 2026-11-06. Decision 4's *principle* still holds
 and is satisfied: the narrow primary key is exactly the union of the segmentby
 and orderby lists, and both foreign-key columns are segmentby columns, so
 TimescaleDB 2.10.2's FK-coverage rule is met as it is for river.
 
 ### What this amendment does not claim
 
-It does not claim `000066` has run, and it changes no retention or compression
-policy. Legacy-routed forcing versions whose `cycle_time` is outside the window
-lose their last physical copy when the migration is applied — the same
+It changes no retention or compression policy; `000066` ran on 2026-11-06
+(runbook §4.12). Legacy-routed forcing versions whose `cycle_time` was outside the window
+lost their last physical copy when the migration was applied — the same
 visibility loss retention imposes, accepted in the spec's recorded deviation on
 the choice of `cycle_time` over `end_time`. Decision 6's dimension-table half
 stays deferred.

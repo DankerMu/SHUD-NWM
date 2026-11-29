@@ -88,6 +88,10 @@ No test, script or doc asserts on any of the changed strings. One comment quotes
 
 - `apps/frontend/src/pages/__tests__/M11Shell.test.tsx:101`: the scenario title of task 2.6.
 
+- [x] 2.10 After review, by hand in the main spec: `slurm-job-chain` "Dependency chain orchestration" is scoped
+  to the per-stage cycle executor (`orchestrate_cycle`) and says that the M1 requirements of the capability that
+  count five stages or name `download_gfs` do not constrain it.
+
 ## Evidence Floor
 
 - `openspec validate drop-retired-premises-from-live-specs --strict --no-interactive` before the
