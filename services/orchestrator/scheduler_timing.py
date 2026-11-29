@@ -6,8 +6,8 @@ records ``time.monotonic()`` deltas for wall-clock durations and
 ``time.process_time()`` deltas for CPU accounting, exposes three nested
 context managers (``pass_span`` / ``stage_span`` / ``candidate_span``),
 serialises a level-gated ``timing:`` block for the pass evidence JSON, and
-emits one-line JSON records to stdout on pass / stage boundaries so
-systemd-journald consumers see live phase transitions.
+emits one-line JSON records to stdout on pass / stage boundaries; readers follow whatever
+stdout is connected to, for the compute role's unit a file (``StandardOutput=append:``), not the journal.
 
 Downstream wiring (``scheduler_runtime``, ``scheduler_execution``,
 ``chain_forecast_execution``) happens in follow-up issues; this module owns
@@ -339,7 +339,7 @@ class SchedulerPassTiming:
     ) -> Iterator[dict[str, Any]]:
         """Open a candidate record; no-op below level ``candidate``.
 
-        Never emits stdout (candidate volume would flood journald).
+        Never emits stdout (candidate volume would flood the stdout stream).
         """
 
         if self._level != "candidate":
@@ -603,14 +603,14 @@ class SchedulerPassTiming:
     def _emit_stdout(self, record: dict[str, Any]) -> None:
         """Write one JSON line to stdout, flushed immediately.
 
-        journald consumes stdout line-oriented; the record MUST be a single
-        line ending in ``\\n`` with no embedded newlines inside the JSON
-        body.
+        Readers follow whatever stdout is connected to, line by line; the
+        record MUST be a single line ending in ``\\n`` with no embedded
+        newlines inside the JSON body.
         """
 
         # ``print`` appends exactly one ``\n`` and ``json.dumps`` without
-        # ``indent`` never introduces embedded newlines.  ``flush=True``
-        # is required so journald sees lines during a multi-hour pass.
+        # ``indent`` never introduces embedded newlines.  ``flush=True`` is required: the compute
+        # role's unit sends stdout to a file (``StandardOutput=append:``), block-buffered without it.
         print(json.dumps(record, ensure_ascii=False), flush=True, file=sys.stdout)
 
 
