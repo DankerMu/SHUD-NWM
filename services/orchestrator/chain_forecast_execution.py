@@ -223,9 +223,11 @@ def _run_cycle_chain_stages(self, context: CycleOrchestrationContext) -> Pipelin
                 # #2570 A4: recorded at entry so every exit path -- including an
                 # exception that escapes the stage loop -- commits the real
                 # entering basin count; the terminal populate below overwrites
-                # it with the same value plus the outcome counters.
+                # it with the same value plus the outcome counters. The entering
+                # basins' identities key the stage's candidate records (#3498).
                 if span is not None:
                     span.set_basin_count(basin_count_at_entry)
+                    span.set_entering_basins(context.active_basins)
                 retry_attempts = 0
                 retry_pipeline_job_id: str | None = None
                 pipeline_result: PipelineResult | None = None
@@ -1483,24 +1485,22 @@ def _submit_and_wait(
             "job_type": stage.job_type,
             "manifest": self._slurm_submission_manifest(manifest),
         }
-        # SUB-3 (#861): direct-measure the Slurm-boundary wall-clock at every
-        # dispatch site. ``collector`` + ``stage_span`` come from the
-        # ``ContextVar`` slots bound in ``scheduler_execution.execute_candidate_cohort``
-        # (collector) and ``_run_cycle_chain`` per pipeline-stage iteration
-        # (stage_span). ContextVar keeps this per-worker-thread safe under
-        # ``concurrent_submit_bound > 1`` — the previous
-        # ``getattr(self, "_scheduler_pass_timing", ...)`` + attribute stash raced
-        # because a shared ``ForecastOrchestrator`` may serve multiple
-        # ``ThreadPoolExecutor`` workers. Both slots are ``None`` in the
-        # ``trigger_forecast`` path from CLI / unit-test fixtures that never enter
-        # a scheduler pass, in which case the timing wrap is a no-op. Spec.md
-        # "python-time and slurm-wait attribution is direct-measured, never
-        # inferred": both ``submit_job`` and ``_poll_until_terminal`` MUST be
-        # wrapped so ``slurm_wait_ms`` is a measurement, not an inference by
-        # subtraction (also covers the already-terminal-on-submit fast path
-        # at L568-572 because ``submit_job`` is wrapped regardless of branch).
-        # SUB-4 (#862) reuses the same ``ns_before_submit`` / ``ns_after_submit``
-        # bookends to also record ``submit_sbatch_ms`` on the candidate record.
+        # SUB-3 (#861): direct-measure the Slurm-boundary wall-clock of this
+        # dispatch site. ``collector`` + ``stage_span`` are the ``ContextVar``
+        # slots a scheduler pass binds (``scheduler_execution.execute_candidate_cohort``
+        # and ``_run_cycle_chain_stages``), but a scheduler pass never reaches this
+        # function: it runs ``orchestrate_cycle``, whose stages are measured by
+        # the ``scheduler_timing.slurm_wait_span`` wraps in
+        # ``chain_stage_execution.submit_and_wait_cycle_stage`` /
+        # ``submit_array_stage`` / ``resume_cycle_stage`` (#3498). On the
+        # ``run_chain`` / ``trigger_forecast`` path that calls this function no
+        # collector is bound, so both wraps here are no-ops. They are kept in
+        # the same shape: ``submit_job`` and ``_poll_until_terminal`` are each
+        # wrapped (the submit wrap also covers the already-terminal-on-submit
+        # fast path below, because ``submit_job`` is wrapped regardless of
+        # branch). SUB-4 (#862) reuses the ``ns_before_submit`` /
+        # ``ns_after_submit`` bookends for ``submit_sbatch_ms`` on the candidate
+        # record.
         ns_before_submit = time.monotonic_ns()
         try:
             submitted = self.slurm_client.submit_job(payload)

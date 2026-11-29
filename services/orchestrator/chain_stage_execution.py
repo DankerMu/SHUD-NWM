@@ -35,6 +35,7 @@ from services.orchestrator.forcing_submit_identity import (
     reordered_forcing_resume_basins,
 )
 from services.orchestrator.scheduler_state_types import DOWNSTREAM_STAGE_ALIASES
+from services.orchestrator.scheduler_timing import cohort_sub_phase_span, slurm_wait_span
 
 
 class StageExecutionOrchestrator(Protocol):
@@ -402,12 +403,14 @@ def submit_and_wait_cycle_stage(
 
     submitted: dict[str, Any]
     manifest_index_path: Path | None = None
-    stage_manifest = orchestrator._build_cycle_stage_manifest(stage, context)
+    with cohort_sub_phase_span("build_stage_manifest_ms"):
+        stage_manifest = orchestrator._build_cycle_stage_manifest(stage, context)
     gateway_boundary_entered = False
     try:
         orchestrator._prepare_forecast_runtime_manifests(stage, context)
         if stage.stage == "forecast":
-            stage_manifest = orchestrator._build_cycle_stage_manifest(stage, context)
+            with cohort_sub_phase_span("build_stage_manifest_ms"):
+                stage_manifest = orchestrator._build_cycle_stage_manifest(stage, context)
         if stage.is_array:
             tasks = gateway_wire_entries(orchestrator._reindexed_manifest_entries(context.active_basins))
             manifest_index_path = orchestrator._write_cycle_manifest_index(context, stage, tasks)
@@ -437,9 +440,10 @@ def submit_and_wait_cycle_stage(
                 "comment": submission_comment,
             }
             gateway_boundary_entered = True
-            submitted = deps.coerce_mapping(
-                orchestrator.slurm_client.submit_job(submit_payload)
-            )
+            with slurm_wait_span("submit_sbatch_ms"):
+                submitted = deps.coerce_mapping(
+                    orchestrator.slurm_client.submit_job(submit_payload)
+                )
         submitted_job_id = submitted.get("job_id")
         valid_legacy_mock_id = (
             isinstance(submitted_job_id, str)
@@ -800,16 +804,17 @@ def submit_and_wait_cycle_stage(
             publication_attempt=submitted_publish_attempt,
         )
     else:
-        terminal_observation = _call_orchestrator_helper(
-            orchestrator,
-            "_poll_cycle_stage_until_terminal",
-            stage=stage,
-            context=context,
-            pipeline_job_id=pipeline_job_id,
-            initial_job=submitted,
-            initial_status=submitted_status,
-            log_publication=log_publication,
-        )
+        with slurm_wait_span("poll_until_terminal_ms"):
+            terminal_observation = _call_orchestrator_helper(
+                orchestrator,
+                "_poll_cycle_stage_until_terminal",
+                stage=stage,
+                context=context,
+                pipeline_job_id=pipeline_job_id,
+                initial_job=submitted,
+                initial_status=submitted_status,
+                log_publication=log_publication,
+            )
     if terminal_observation.unverified_error_code is not None:
         return (
             unverified_poll_stage_result(
@@ -862,7 +867,8 @@ def submit_and_wait_cycle_stage(
     else:
         orchestrator._record_cycle_stage_accounting_event(stage, context, pipeline_job_id, terminal, log_uri=log_uri)
 
-    orchestrator._after_cycle_stage_terminal(stage, context, result_status, terminal, aggregation)
+    with cohort_sub_phase_span("post_stage_hook_ms"):
+        orchestrator._after_cycle_stage_terminal(stage, context, result_status, terminal, aggregation)
     orchestrator._raise_publish_error_after_durable_update(publication_attempt)
     return (
         StageRunResult(
@@ -1121,16 +1127,17 @@ def resume_cycle_stage(
         and is_forecast_cohort_stage(stage)
     )
     if status not in deps.terminal_job_statuses and job.get("slurm_job_id"):
-        terminal_observation = _call_orchestrator_helper(
-            orchestrator,
-            "_poll_cycle_stage_until_terminal",
-            stage=stage,
-            context=resume_context,
-            pipeline_job_id=str(job["job_id"]),
-            initial_job={"job_id": job["slurm_job_id"], "status": status},
-            initial_status=status,
-            log_publication=orchestrator._display_log_publication_for_pipeline_job(job),
-        )
+        with slurm_wait_span("poll_until_terminal_ms"):
+            terminal_observation = _call_orchestrator_helper(
+                orchestrator,
+                "_poll_cycle_stage_until_terminal",
+                stage=stage,
+                context=resume_context,
+                pipeline_job_id=str(job["job_id"]),
+                initial_job={"job_id": job["slurm_job_id"], "status": status},
+                initial_status=status,
+                log_publication=orchestrator._display_log_publication_for_pipeline_job(job),
+            )
         if terminal_observation.unverified_error_code is not None:
             return (
                 unverified_poll_stage_result(
@@ -1256,7 +1263,8 @@ def resume_cycle_stage(
             status = str(updated_job.get("status") or status)
     effective_job = updated_job if accepted_submit_projection and updated_job is not None else job
 
-    orchestrator._after_cycle_stage_terminal(stage, context, status, terminal, aggregation)
+    with cohort_sub_phase_span("post_stage_hook_ms"):
+        orchestrator._after_cycle_stage_terminal(stage, context, status, terminal, aggregation)
     orchestrator._raise_publish_error_after_durable_update(deferred_publish_attempt)
     return (
         StageRunResult(
@@ -1634,15 +1642,16 @@ def submit_array_stage(
             raise
         if manifest.get("comment"):
             submission_manifest["comment"] = manifest["comment"]
-        return deps.coerce_mapping(
-            submit_job_array(
-                stage.job_type,
-                cycle_id=context.cycle_id,
-                stage_name=stage.stage,
-                tasks=tasks,
-                manifest=submission_manifest,
+        with slurm_wait_span("submit_sbatch_ms"):
+            return deps.coerce_mapping(
+                submit_job_array(
+                    stage.job_type,
+                    cycle_id=context.cycle_id,
+                    stage_name=stage.stage,
+                    tasks=tasks,
+                    manifest=submission_manifest,
+                )
             )
-        )
     error = deps.make_slurm_client_error(
         "SLURM_ARRAY_SUBMIT_UNSUPPORTED",
         f"Slurm client does not support array submission for {stage.stage}.",
