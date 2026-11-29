@@ -1,7 +1,10 @@
 # gfs-data-acquisition Specification
 
 ## Purpose
-TBD - created by archiving change m1-gfs-forecast-loop. Update Purpose after archive.
+Define the GFS adapter's acquisition contract: discovery of the four daily cycles and their availability, a download
+manifest covering the seven required variables across the forecast hours, latency-aware raw GRIB2 download into object
+storage, and checksum verification. Guarantee idempotent re-runs, and failure handling that records cycle status and
+retry counts without committing partial files.
 ## Requirements
 ### Requirement: Cycle discovery
 

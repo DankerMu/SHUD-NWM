@@ -608,3 +608,46 @@ def test_workflow_lint_wiring_fails_when_another_job_needs_the_lane() -> None:
 
         with pytest.raises(AssertionError):
             _assert_workflow_lint_wiring(mutated)
+
+
+# --- ci.yml wiring: strict validation of every capability spec (#3480) ------------------
+
+OPENSPEC_JOB = "openspec-validate"
+OPENSPEC_OUTPUT = "openspec"
+# The exact command the gate runs; the version is the CLI the repo validates with locally.
+OPENSPEC_RUN = "npx --yes @fission-ai/openspec@1.13.2 validate --specs --strict --no-interactive"
+
+
+def test_openspec_lane_is_gated_on_its_own_changes_output() -> None:
+    workflow = yaml.safe_load(CI_WORKFLOW.read_text(encoding="utf-8"))
+    job = workflow["jobs"][OPENSPEC_JOB]
+
+    assert job["needs"] == "changes"
+    assert job["if"] == f"needs.changes.outputs.{OPENSPEC_OUTPUT} == 'true'"
+    assert workflow["jobs"]["changes"]["outputs"][OPENSPEC_OUTPUT] == (
+        f"${{{{ steps.filter.outputs.{OPENSPEC_OUTPUT} }}}}"
+    )
+    assert type(job["timeout-minutes"]) is int
+    # scripts/ci/full_regression_watch.py takes every "Unit Tests…" job for a full-regression shard.
+    assert not job["name"].startswith("Unit Tests")
+
+
+def test_openspec_lane_filter_covers_the_spec_tree_and_this_workflow() -> None:
+    changes = yaml.safe_load(CI_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["changes"]
+    (filter_step,) = [step for step in changes["steps"] if step.get("id") == "filter"]
+    paths = yaml.safe_load(filter_step["with"]["filters"])[OPENSPEC_OUTPUT]
+
+    # ci.yml itself: a workflow-only PR that rewires the lane must run it.
+    assert {"openspec/**", ".github/workflows/ci.yml"} <= set(paths)
+
+
+def test_openspec_lane_runs_the_pinned_cli_in_strict_mode_and_cannot_swallow_a_failure() -> None:
+    job = _frontend_job(OPENSPEC_JOB)
+    checkout, setup_node, run_step = job["steps"]
+
+    assert checkout == {"uses": "actions/checkout@v4"}
+    assert setup_node == {"uses": "actions/setup-node@v4", "with": {"node-version": "20"}}
+    # Strict mode turns warnings (the archive placeholder Purpose) into a non-zero exit;
+    # no `if:` / `continue-on-error` / `shell:` on the step, so that exit fails the job.
+    assert run_step == {"run": OPENSPEC_RUN}
+    assert "continue-on-error" not in job

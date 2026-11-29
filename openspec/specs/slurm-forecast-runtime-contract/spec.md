@@ -1,7 +1,10 @@
 # slurm-forecast-runtime-contract Specification
 
 ## Purpose
-TBD - created by archiving change m8-fourth-review-remediation. Update Purpose after archive.
+Guarantee that every forecast array task resolves to a complete SHUD runtime manifest before Slurm submission. A
+missing or invalid manifest fails with a stable error code instead of advancing the cycle, the manifest index and the
+runtime CLI resolution rule are tested as one contract, and manifests written by the db-free chain validate against
+`run_manifest.schema.json`.
 
 ## Requirements
 

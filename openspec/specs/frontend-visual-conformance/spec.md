@@ -1,7 +1,10 @@
 # frontend-visual-conformance Specification
 
 ## Purpose
-TBD - created by archiving change m11-overview-basin-drilldown. Update Purpose after archive.
+Hold the overview pages to the GIS and UI design documents as visual acceptance references: page structure, layout
+tokens and component proportions, loading, empty and error states scoped to their region, and screenshot evidence at
+the supported viewports that blocks major drift. Keep font utilities effective on form controls by forbidding an
+unlayered font reset in the global stylesheet.
 
 ## Requirements
 

@@ -1,7 +1,10 @@
 # grid-drift-lifecycle Specification
 
 ## Purpose
-TBD - created by archiving change canonical-source-grid-registry. Update Purpose after archive.
+Define what happens when a registered grid's identity changes: the change becomes a new immutable snapshot version,
+the prior snapshot is retained and marked superseded, and in-place signature replacement is rejected. Expose
+latest-snapshot and supersession queries so that consumers of a superseded snapshot fail closed, and mark derived
+station and interpolation-weight rows stale instead of serving them as active.
 ## Requirements
 ### Requirement: Any grid identity change is a new grid version
 The registry SHALL treat any change to a grid's identity as a new grid version.

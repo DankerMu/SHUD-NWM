@@ -1,7 +1,10 @@
 # shud-runtime Specification
 
 ## Purpose
-TBD - created by archiving change m1-gfs-forecast-loop. Update Purpose after archive.
+Define how the SHUD runtime adapter executes one run from a manifest: workspace preparation with forcing checksum and
+precipitation-unit checks, configuration generation for the simulation window, SHUD execution with captured logs,
+output completeness verification, upload of outputs and logs to object storage, and the status lifecycle of the run.
+The initial-condition time shift refuses malformed headers instead of corrupting the file.
 ## Requirements
 ### Requirement: Workspace preparation
 

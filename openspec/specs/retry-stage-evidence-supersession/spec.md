@@ -1,7 +1,10 @@
 # retry-stage-evidence-supersession Specification
 
 ## Purpose
-TBD - created by archiving change issue-386-retry-stage-supersedes-stale-failure. Update Purpose after archive.
+Define when a successful manual retry linked to a failed cycle stage stops that older failure from blocking scheduler
+readiness. The repaired failure stays auditable with both job ids, evidence reads stay bounded, unrepaired failures
+keep blocking, and repaired-stage evidence composes with the candidate's completed-stage projection without changing
+existing retry behaviour.
 ## Requirements
 ### Requirement: Successful linked retry repairs stale stage failure evidence
 

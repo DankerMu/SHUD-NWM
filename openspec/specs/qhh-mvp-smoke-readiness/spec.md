@@ -1,7 +1,10 @@
 # qhh-mvp-smoke-readiness Specification
 
 ## Purpose
-TBD - created by archiving change m21-qhh-hydro-met-ops-mvp. Update Purpose after archive.
+Fix the evidence that marks the QHH MVP ready for internal launch: a GFS smoke chain from download through display and
+operations controls, IFS handling with honest shorter-horizon labels, no fabricated data counted as success, a release
+checklist that separates MVP proof from excluded production-readiness items, and documentation kept aligned with the
+delivered scope.
 ## Requirements
 ### Requirement: QHH MVP smoke chain
 

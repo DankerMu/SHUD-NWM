@@ -1,7 +1,10 @@
 # meteorology-grid-page Specification
 
 ## Purpose
-TBD - created by archiving change m13-meteorology-products-ui. Update Purpose after archive.
+Define the behaviour of the meteorology grid tab: rendering grid products with variable and source controls, opacity,
+contours, station overlay, timeline, cell query, area statistics and comparison. URL state is restored and corrected
+to supported values, and missing tiles, unsupported comparisons and product switches produce scoped unavailable states
+and cleared stale data instead of fabricated results.
 ## Requirements
 ### Requirement: Meteorology grid page
 The grid page SHALL render raster/grid products with variable/source controls, opacity, contours, station overlay, timeline, cell query, area stats, and comparison widgets.

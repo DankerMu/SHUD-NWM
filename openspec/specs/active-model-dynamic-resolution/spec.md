@@ -1,7 +1,10 @@
 # active-model-dynamic-resolution Specification
 
 ## Purpose
-TBD - created by archiving change direct-grid-display-cutover. Update Purpose after archive.
+Guarantee that no display surface pins or caches a `model_id` across a model cutover: the frontend resolves the live
+`model_id` from the currently selected latest product at request time, the station-series endpoint keeps it a required
+client-supplied filter, and the station MVT cache key follows the active station source identity. Disk-miss responses
+for inactive stations disclose no storage key or identity tuple, while their historical series stay readable.
 
 ## Requirements
 

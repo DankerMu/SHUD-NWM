@@ -1,7 +1,10 @@
 # slurm-array-execution-contract Specification
 
 ## Purpose
-TBD - created by archiving change m6-system-hardening-alignment. Update Purpose after archive.
+Keep real Slurm array templates and worker CLIs compatible: templates invoke only commands the installed entry points
+accept, each array task derives its model, run, source, cycle and workspace from its manifest index entry and rejects
+a missing entry or field before writing output, the publish stage has an executable entrypoint, and smoke tests render
+the real templates so a mock backend cannot hide CLI drift.
 ## Requirements
 ### Requirement: Array templates invoke supported worker commands
 Every real Slurm array template SHALL invoke only CLI commands and arguments accepted by the installed Python entry points.

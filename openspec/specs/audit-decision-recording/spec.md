@@ -1,7 +1,10 @@
 # audit-decision-recording Specification
 
 ## Purpose
-TBD - created by archiving change m17-production-auth-rbac. Update Purpose after archive.
+Record every allowed, denied and release-blocked protected action as a redacted audit or evidence record suitable for
+operations review: allowed actions carry actor, roles, action, target, decision, reason code and execution mode, while
+denied and release-blocked records carry decision, reason, reason code and execution mode and leave the target
+unmutated. Secret-shaped values are replaced with redaction markers.
 ## Requirements
 ### Requirement: Audit Decision Recording
 Allowed, denied, and release-blocked protected actions SHALL produce redacted audit/evidence records suitable for operations review.

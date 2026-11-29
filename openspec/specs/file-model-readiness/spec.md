@@ -1,7 +1,10 @@
 # file-model-readiness Specification
 
 ## Purpose
-TBD - created by archiving change node22-db-free-scheduler-state. Update Purpose after archive.
+Let the compute role's scheduler discover production models and evaluate canonical readiness from versioned file or
+object-store manifests, failing closed on missing or invalid input and never falling back to a database query. Define
+how publishers write those manifests last, how a declared package cutover is bound before a cold start, and how a
+checksum-derived generation token threads through candidates, state lookup and evidence.
 
 ## Requirements
 

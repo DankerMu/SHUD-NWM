@@ -1,7 +1,10 @@
 # qdown-forcing-copyback Specification
 
 ## Purpose
-TBD - created by archiving change issue-493-forcing-copyback. Update Purpose after archive.
+Define how the q_down publisher mirrors each published run's forcing package to the copyback root under the same
+`forcing/<source>/<cycle>/<basin_version_id>/<model_id>` key: one copy per shared package, manifest checksum verified
+first, and missing metadata or unsafe keys failing publish before any display artifact is written. Same-root detection
+compares filesystem identity, so an aliased root is skipped rather than mirrored.
 ## Requirements
 ### Requirement: q_down publish mirrors forcing packages
 

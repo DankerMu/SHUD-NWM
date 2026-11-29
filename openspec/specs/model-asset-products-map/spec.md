@@ -1,7 +1,9 @@
 # model-asset-products-map Specification
 
 ## Purpose
-TBD - created by archiving change m14-model-asset-management-ui. Update Purpose after archive.
+Define the product asset list and mini map shown for a selected model: assets render with stable IDs and checksums,
+and the map previews basin and river geometry. Fixed budgets bound both, so missing or oversized geometry yields an
+explicit notice instead of an unsafe render, and the list shows a capped number of assets with a truncation note.
 ## Requirements
 ### Requirement: Model asset products and mini map
 The page SHALL show associated product assets and a small basin/river map for the selected model.

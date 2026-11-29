@@ -1,7 +1,10 @@
 # api-openspec-traceability-contract Specification
 
 ## Purpose
-TBD - created by archiving change m8-fourth-review-remediation. Update Purpose after archive.
+Keep the OpenAPI contract and delivery evidence traceable: the shared success envelope lets each endpoint declare its
+own `data` type, forecast-series `issue_time` documents both `latest` and ISO datetimes with generated frontend types
+kept fresh, OpenSpec requirement headings parse under strict validation, and release evidence cited by README, ROADMAP
+or OpenSpec is tracked in git or explicitly excluded, with issue links recorded.
 ## Requirements
 ### Requirement: OpenAPI success envelope does not conflict with endpoint data schemas
 

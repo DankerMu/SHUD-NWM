@@ -1,7 +1,10 @@
 # ifs-forecast-integration Specification
 
 ## Purpose
-TBD - created by archiving change m4-ifs-multi-source. Update Purpose after archive.
+Define how an IFS cycle flows through the forecast chain alongside GFS: forcing production from IFS canonical data,
+source-to-scenario routing in the orchestrator, IFS run identifiers and records, result parsing over the cycle's
+actual horizon, automatic idempotent triggering, and source-aware job templates. The two source chains run
+independently, so an IFS failure never blocks GFS.
 ## Requirements
 ### Requirement: IFS Forcing 生产
 

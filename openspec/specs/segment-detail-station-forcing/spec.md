@@ -1,7 +1,9 @@
 # segment-detail-station-forcing Specification
 
 ## Purpose
-TBD - created by archiving change m12-segment-forecast-detail. Update Purpose after archive.
+Define the station and forcing side panel of the segment detail page: when station and forcing data are available it
+lists stations and charts precipitation and temperature forcing for the selected one, and when they are absent or
+restricted it shows the unavailable or restricted reason and never renders synthetic station rows or series.
 ## Requirements
 ### Requirement: Station forcing side panel
 The segment detail page SHALL show station and forcing context when station/forcing contracts are available and explicit unavailable states otherwise.

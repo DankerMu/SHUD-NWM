@@ -1,7 +1,10 @@
 # frontend-rbac-alignment Specification
 
 ## Purpose
-TBD - created by archiving change m17-production-auth-rbac. Update Purpose after archive.
+Keep frontend role gates aligned with backend policy decisions: visible actions match the capabilities the backend
+authorizes for each role, a backend denial of a visible action shows the stable forbidden error and refreshes state
+without assuming success, and the local development role override is presented as test-only, never as production
+authentication.
 ## Requirements
 ### Requirement: Frontend RBAC Alignment
 Frontend gates SHALL match backend policy decisions and clearly distinguish local dev/test role override from production auth.

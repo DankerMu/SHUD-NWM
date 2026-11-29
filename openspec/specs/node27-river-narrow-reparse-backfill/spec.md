@@ -1,7 +1,10 @@
 # node27-river-narrow-reparse-backfill Specification
 
 ## Purpose
-TBD - created by archiving change node27-river-narrow-reparse-backfill. Update Purpose after archive.
+Record the contract of the one-off backfill runner that reparses legacy-routed river runs into the narrow timeseries
+store on node-27: each run's route flip and narrow facts commit in one verified transaction, scope is limited to the
+retention window, execution is operator-gated under the lifecycle mutex, runs are resumable with secret-free receipts,
+and a read-only verify compares legacy and narrow values.
 
 Archive status:
 - status: historical baseline

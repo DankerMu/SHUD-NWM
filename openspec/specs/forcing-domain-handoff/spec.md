@@ -1,7 +1,11 @@
 # forcing-domain-handoff Specification
 
 ## Purpose
-TBD - created by archiving change stabilize-data-compute-plane-handoff. Update Purpose after archive.
+Define the object-store forcing-domain handoff from which node-27 ingest rebuilds or verifies forcing versions,
+stations, station time series and interpolation weights: checksummed manifests and payloads, a complete time-series
+lattice, and stable unavailable reasons when anything is missing. Keep the archived rollback mirror of the retired
+host compatibility-only: it runs only with an explicit DSN, from `N22_DSN` or an owner-only file, plus an allow flag,
+and never reads display runtime configuration.
 
 ## Requirements
 

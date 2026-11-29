@@ -1,7 +1,10 @@
 # forecast-api Specification
 
 ## Purpose
-TBD - created by archiving change m1-gfs-forecast-loop. Update Purpose after archive.
+Define the read API for forecast results: river-segment forecast series, hydro runs, data sources and cycles, and met
+stations, with a uniform error envelope, request ids, pagination and a redacted, bounded server-side error log line.
+Bound the cost of series reads through run-identity convergence, segment-bound index access and latest-cycle discovery
+driven from run metadata, and restrict run responses to a public field allowlist.
 
 ## Requirements
 

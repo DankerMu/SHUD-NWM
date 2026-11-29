@@ -1,7 +1,10 @@
 # map-layer-timeline-controls Specification
 
 ## Purpose
-TBD - created by archiving change m11-overview-basin-drilldown. Update Purpose after archive.
+Define the national overview's map controls: grouped hydrology, meteorology and base layer toggles that mark
+unavailable layers honestly, GFS/IFS source selection, basemap switching, a legend matching the active layer, and a
+bottom control bar whose cycle selector, timeline and playback operate only over valid times served by the layer API.
+With no cycle available the controls render disabled and request no tiles.
 
 ## Requirements
 

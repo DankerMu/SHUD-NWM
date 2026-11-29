@@ -1,7 +1,11 @@
 # cross-cycle-warm-start-chaining Specification
 
 ## Purpose
-TBD - created by archiving change m24-multibasin-continuous-daemon-live. Update Purpose after archive.
+Define how a forecast cycle hands its hydrologic state to its successors: checkpoints from the full-horizon run keyed
+at successor init times, in-process recovery of a missed checkpoint, a solver-success witness manifest, attempt-fresh
+output trees, and fail-closed state admission at publish and at warm-start selection. It also fixes how the cycle
+completion verdict treats init-state absence, successor continuity, and models scoped out before their own
+state-lineage cutover.
 ## Requirements
 ### Requirement: Warm-start IC is produced at the next cycle's init time
 

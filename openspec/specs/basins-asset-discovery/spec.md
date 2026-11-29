@@ -1,7 +1,11 @@
 # basins-asset-discovery Specification
 
 ## Purpose
-TBD - created by archiving change m9-basins-model-assets. Update Purpose after archive.
+Define how SHUD model assets are discovered from an explicit Basins root and inventoried as structured JSON:
+errno-driven handling of missing, unreadable and unsafe-symlink paths that is identical across supported Python
+versions, required-file and `*.cfg.ic` header validation, and a status that keeps partial, malformed or unreadable
+models out of default import. The inventory carries no forcing-payload-derived field, so it stays a stable model
+identity input.
 ## Requirements
 ### Requirement: Basins root discovery is explicit
 

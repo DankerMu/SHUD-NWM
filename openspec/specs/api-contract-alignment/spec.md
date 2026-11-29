@@ -1,7 +1,10 @@
 # api-contract-alignment Specification
 
 ## Purpose
-TBD - created by archiving change m6-system-hardening-alignment. Update Purpose after archive.
+Keep `openapi/nhms.v1.yaml`, the runtime `/openapi.json`, backend responses and generated frontend types describing
+one contract: actual success shapes and envelope policy, named schemas for every body the frontend consumes, a valid
+OpenAPI 3.1 dialect, and server and security metadata equal to the enforced auth boundary without embedding
+credentials. Contract tests fail when any of these drift apart.
 
 ## Requirements
 

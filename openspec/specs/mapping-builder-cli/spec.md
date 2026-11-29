@@ -1,7 +1,10 @@
 # mapping-builder-cli Specification
 
 ## Purpose
-TBD - created by archiving change direct-grid-build-enablement. Update Purpose after archive.
+Define the mapping builder command line that chains the existing integrity, ownership, `.sp.att` rewrite, binding and
+evidence stages into one build of a direct-grid variant package. It accepts only a release-frozen object-store package
+unless an explicit override is given and recorded, writes nothing when any gate blocks, emits no runtime forcing
+artifacts or database rows, and produces byte-identical output for identical inputs.
 
 ## Requirements
 

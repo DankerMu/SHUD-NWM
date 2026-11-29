@@ -1,7 +1,10 @@
 # multibasin-parallel-dispatch Specification
 
 ## Purpose
-TBD - created by archiving change m24-multibasin-continuous-daemon-live. Update Purpose after archive.
+Define how the scheduler submits independent basin/source/cycle candidates concurrently: a durable reservation and
+idempotency key written before the lock is released, recovery of unknown submits without blind resubmission, run
+identity that survives Slurm array retry and reindexing, and isolation so one basin's failure never corrupts or leaks
+into a sibling's products.
 ## Requirements
 ### Requirement: Concurrent multi-candidate submission with durable reservation
 The scheduler SHALL submit independent candidates (different basin/source/cycle) concurrently with

@@ -1,7 +1,10 @@
 # meteorology-navigation-contract Specification
 
 ## Purpose
-TBD - created by archiving change m13-meteorology-products-ui. Update Purpose after archive.
+Define when and how the meteorology route is exposed: navigation appears only when the minimum metadata contracts
+exist, with grid and station sub-tabs whose tab and source state restores from the URL. Unsupported query values are
+corrected to supported defaults while validation evidence is preserved, missing contracts yield a hidden entry or an
+explicit unavailable page, and existing routes keep their navigation and access control.
 ## Requirements
 ### Requirement: Meteorology navigation and tabs
 The frontend SHALL expose meteorology navigation only when minimum contracts exist, with spatial grid and station query sub-tabs. The bundled frontend fixture contracts count as the minimum contract for M13 route exposure; missing live backend products are rendered as restricted/unavailable states within the route.

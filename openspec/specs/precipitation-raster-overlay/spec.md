@@ -1,7 +1,10 @@
 # precipitation-raster-overlay Specification
 
 ## Purpose
-TBD - created by archiving change display-v2-national-timeline-precip-overlay. Update Purpose after archive.
+Define the past-24h precipitation overlay end to end: resolving eight 3-hour canonical slices from the mirror without
+borrowing from cycles newer than the requested one, rendering a cached Web-Mercator palette PNG, the index and PNG
+endpoints with typed 404/422 answers, the bounded per-source prewarm of tiles and PNGs, and a frontend raster layer
+that follows the hydrology source, cycle and valid time.
 
 ## Requirements
 

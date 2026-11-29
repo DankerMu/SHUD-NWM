@@ -1,7 +1,9 @@
 # display-cutover-rehearsal-receipt Specification
 
 ## Purpose
-TBD - created by archiving change direct-grid-display-cutover. Update Purpose after archive.
+Record in the display cutover rehearsal receipt that the flow-curve cross-cutover continuity evidence is deferred to
+the pilot's first real cutover, with the rationale that no production basin is activated in the rehearsal. The
+deferral is a recorded absence bound to backfill, so it is never read as a passed verification.
 
 ## Requirements
 

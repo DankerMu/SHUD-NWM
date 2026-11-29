@@ -1,7 +1,10 @@
 # registry-only-basin-deletion Specification
 
 ## Purpose
-TBD - created by archiving change basin-catalog-semantics-and-rename-leftovers. Update Purpose after archive.
+Bound the one-shot deletion of the owner-named rename-leftover basins and their registry rows: it runs as a dry run by
+default through the one-shot SQL runner, aborts unless the pinned inventories match and no business data or hypertable
+row references the targets, backs up exactly the rows it deletes, and pairs with a rollback that restores them
+byte-for-byte or refuses.
 
 ## Requirements
 

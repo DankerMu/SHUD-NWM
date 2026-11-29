@@ -1,7 +1,10 @@
 # direct-grid-forcing-production Specification
 
 ## Purpose
-TBD - created by archiving change direct-grid-forcing. Update Purpose after archive.
+Define how forcing is produced for a direct-grid model asset: each station's values are read by exact lookup of its
+bound canonical grid cell, with no IDW interpolation and no fallback to it, from canonical products only and with the
+same units and conversions as IDW production. Outputs keep the SHUD forcing package shape and multi-station ownership,
+identify `direct_grid` in lineage, and stay idempotent on rerun.
 
 ## Requirements
 

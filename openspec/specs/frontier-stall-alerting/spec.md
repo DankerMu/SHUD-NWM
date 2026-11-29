@@ -1,7 +1,10 @@
 # frontier-stall-alerting Specification
 
 ## Purpose
-TBD - created by archiving change node27-frontier-stall-alert. Update Purpose after archive.
+Define the periodic node-27 check that watches the published frontier by progress against a persisted snapshot, not by
+wall-clock lag, and emails a stall alert, bounded resends and one recovery notice. Guarantee that internal failures of
+the check, such as corrupt state, failed queries and failed or slow sends, only increase alerting, that every blocking
+call is time-bounded, and that connection strings are redacted.
 ## Requirements
 ### Requirement: The published frontier SHALL be watched progress-based and stalls SHALL alert by email
 

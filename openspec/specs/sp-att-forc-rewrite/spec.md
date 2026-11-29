@@ -1,7 +1,10 @@
 # sp-att-forc-rewrite Specification
 
 ## Purpose
-TBD - created by archiving change forcing-mapping-asset-build. Update Purpose after archive.
+Define how the mapping builder produces a variant `.sp.att`: the `FORC` column is rewritten by element ID from a
+baseline copy, every other value stays unchanged and the baseline is never overwritten. The variant package may differ
+from the baseline only in that file, the direct-grid binding artifact and the manifest, proven by checksums, a core
+fingerprint and a semantic diff, and the builder fails closed otherwise.
 ## Requirements
 ### Requirement: sp.att FORC is rewritten by element ID without changing other content
 The mapping builder SHALL produce a new `.sp.att` whose `FORC` column is updated by element ID while every non-`FORC` value remains byte and semantically unchanged, and SHALL never overwrite baseline files.

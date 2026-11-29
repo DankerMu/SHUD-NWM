@@ -1,7 +1,10 @@
 # mapping-evidence-package Specification
 
 ## Purpose
-TBD - created by archiving change forcing-mapping-asset-build. Update Purpose after archive.
+Define the immutable evidence package the mapping builder emits with each variant: baseline and grid identity,
+algorithm and projection-database versions, ownership table, station bindings, distance QA, capacity report, gate
+results, approvals and rollback target, with its checksum bound to the mapping asset. Builds are deterministic per
+algorithm version, and checksum-excluded fields are enumerated and never affect a checksum.
 ## Requirements
 ### Requirement: Mapping variant produces an immutable evidence package
 The mapping builder SHALL produce an immutable evidence package (§14) whose checksum is bound to the mapping-asset checksum.

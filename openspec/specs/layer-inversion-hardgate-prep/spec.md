@@ -1,7 +1,10 @@
 # layer-inversion-hardgate-prep Specification
 
 ## Purpose
-TBD - created by archiving change governance-5-e4-layer-inversion-hardgate-prep. Update Purpose after archive.
+Keep the dependency between the API and the code beneath it one-directional: service and shared modules never import
+`apps.api.*`, HTTP response adaptation stays in API routes or injected adapters, and shared helpers live below the API
+layer. The entropy audit reports violations under its own `apps-api-layer-inversion` check so it can become a hard
+gate, and the role-boundary document carries no stale exception.
 ## Requirements
 ### Requirement: Services do not import API layer modules
 

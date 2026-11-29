@@ -1,7 +1,9 @@
 # basin-drilldown-page Specification
 
 ## Purpose
-TBD - created by archiving change m11-overview-basin-drilldown. Update Purpose after archive.
+Keep the basin drill-down page and basin-detail mode retired: clicking a basin on the national overview only fits the
+camera to it, and the legacy `/basins/:basinId` path redirects with replace to `/`, dropping the path parameter and
+preserving every other query key.
 ## Requirements
 ### Requirement: Basin drill-down page is retired
 

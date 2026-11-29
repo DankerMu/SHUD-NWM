@@ -106,6 +106,9 @@ Do not hand-edit this file.
 
 - 分支命名 `feat/issue-<N>-<short-desc>`；PR body 含变更摘要、测试证据、Evidence Floor 覆盖声明、偏离记录；合并前通过 issue 指定的全部验证命令。
 - OpenSpec change 在实现 PR 的最后一推里归档（`openspec archive <change> --yes`），不另开 merge 后的归档 PR。
+  - 归档新建了 capability 时，同一推里把新 spec 的占位 Purpose（`TBD - created by archiving change …`）换成实写（#3480）。
+  - CI 的 `openspec-validate`（"OpenSpec Validate"，diff 含 `openspec/**` 时跑）执行
+    `openspec validate --specs --strict --no-interactive`；占位 Purpose 在 strict 下算失败。推之前本地先跑同一条。
 - 跨 PR 轮次上限记忆 `.review-gate-issues.json` 只经 `scripts/review_gate.py` 写：
   - `fix_gate.py open --pr <PR>` 旁跑 `uv run python scripts/review_gate.py check --issue <N> --pr <PR>`（exit 2 = 该 issue 已在别的 PR 撞过硬停，先要用户决定）。
   - 仅下列两种关闭跑 `uv run python scripts/review_gate.py record --issue <N> --pr <PR> --rounds <R> --outcome <OUTCOME>`，干净 merge 不记录：

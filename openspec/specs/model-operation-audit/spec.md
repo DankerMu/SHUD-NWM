@@ -1,7 +1,10 @@
 # model-operation-audit Specification
 
 ## Purpose
-TBD - created by archiving change m18-model-asset-operations. Update Purpose after archive.
+Guarantee that every model lifecycle operation leaves redacted, queryable audit evidence: successful operations record
+actor, roles, action, scope, state change, reason and lineage checksums, and blocked ones record the blocker without
+mutating state. Lifecycle and active-model responses omit raw mesh properties and their source paths and checksums for
+every outcome, including the audit-persistence failure body.
 ## Requirements
 ### Requirement: Model Operation Audit
 Every model lifecycle operation SHALL produce redacted, queryable audit evidence.

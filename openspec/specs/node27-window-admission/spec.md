@@ -1,7 +1,10 @@
 # node27-window-admission Specification
 
 ## Purpose
-TBD - created by archiving change refresh-node27-window-admission. Update Purpose after archive.
+Record the admission contract of the one-off node-27 expand window for the narrow river timeseries table: exactly one
+pending migration with historical ledger entries preserved, a pinned and qualified target release, an owned
+governance-pin handoff, immutability checks on stable unit semantics, bounded display readiness, and a re-forward path
+that reattaches the retained table under verified provenance and recovers the old state with all data kept.
 
 Archive status:
 - status: historical baseline

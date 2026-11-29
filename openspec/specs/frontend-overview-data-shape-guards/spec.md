@@ -1,7 +1,10 @@
 # frontend-overview-data-shape-guards Specification
 
 ## Purpose
-TBD - created by archiving change add-overview-data-shape-guards. Update Purpose after archive.
+Guard the national overview data chain against malformed API payloads: each response is validated for the minimum
+shape its consumers dereference, and a failing payload is never cached, never throws during render and degrades the
+affected state to an explicit data-anomaly notice distinct from request-failure text. The precipitation index error
+code is read only from the API error envelope.
 
 ## Requirements
 

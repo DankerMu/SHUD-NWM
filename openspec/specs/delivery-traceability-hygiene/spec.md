@@ -1,7 +1,11 @@
 # delivery-traceability-hygiene Specification
 
 ## Purpose
-TBD - created by archiving change m6-system-hardening-alignment. Update Purpose after archive.
+Keep delivery records consistent with what the repository contains: docs name canonical source, storage-root and Slurm
+template paths, OpenSpec task checkboxes are backed by implementation or test evidence, standalone JSON schemas mirror
+runtime statuses and fields, and release decisions cite verification commands with outcomes. The cross-PR review-gate
+memory file holds one issue-keyed mapping with complete entries and in-vocabulary closure outcomes, enforced by a
+repository check.
 ## Requirements
 ### Requirement: Delivery docs name canonical paths
 Implementation planning and README documentation SHALL name the canonical source paths used by package entry points and active tests.

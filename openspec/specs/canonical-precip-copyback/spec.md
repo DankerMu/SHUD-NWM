@@ -1,7 +1,11 @@
 # canonical-precip-copyback Specification
 
 ## Purpose
-TBD - created by archiving change display-v2-national-timeline-precip-overlay. Update Purpose after archive.
+Define how canonical precipitation products and grid definitions are mirrored from the compute hosts' object store to
+the copyback root that node-27 reads: an idempotent, fail-open mirror at the `convert` stage's terminal entry with a
+chain-exit recovery, a scheduler-journal receipt whose per-tree entries separate planned from completed copies, and a
+standalone backfill script. Retention prunes mirrored cycles and the precipitation PNG cache on one watermark, never
+the grid.
 
 ## Requirements
 

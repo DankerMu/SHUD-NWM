@@ -1,7 +1,10 @@
 # strict-warm-start Specification
 
 ## Purpose
-TBD - created by archiving change issue-496-strict-warm-start. Update Purpose after archive.
+Define strict forecast warm start: a forecast starts only from the usable, lineage-compatible state snapshot whose
+valid time equals its cycle time, and a missing or invalid successor fails with a stable error and no side effects
+instead of falling back, except for the first cycle of a model without prior state. The scheduler's comparison of a
+terminal run's recorded initial state with the strict resolution decides reuse or recompute.
 
 ## Requirements
 

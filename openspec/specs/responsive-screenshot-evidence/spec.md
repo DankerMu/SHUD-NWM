@@ -1,7 +1,10 @@
 # responsive-screenshot-evidence Specification
 
 ## Purpose
-TBD - created by archiving change m15-frontend-visual-conformance. Update Purpose after archive.
+Define the screenshot evidence that visual conformance produces: a named route and viewport matrix, per-artifact
+metadata with manifest entries, overlap assertions, and a bounded evidence directory. Live browser receipts for maps
+that use an external basemap provider declare whether their origin is on the provider key allowlist, never contain the
+key, and cannot count a visible map-source error as a pass.
 ## Requirements
 ### Requirement: Responsive screenshot evidence
 Visual conformance SHALL produce screenshot evidence for named routes and viewport matrix.

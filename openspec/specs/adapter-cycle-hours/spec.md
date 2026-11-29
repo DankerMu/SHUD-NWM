@@ -1,7 +1,10 @@
 # adapter-cycle-hours Specification
 
 ## Purpose
-TBD - created by archiving change issue-497-adapter-cycle-hours-runbook. Update Purpose after archive.
+Define how the GFS and IFS adapters take their UTC cycle hours from environment configuration, normalized and
+validated fail-fast with the four-cycle default when unset, while the scheduler's allowed-cycle hard gate stays
+authoritative. It also fixes what the production runbook names as the source of truth for forcing packages and display
+artifacts, and how it handles strict warm-start failures.
 
 ## Requirements
 

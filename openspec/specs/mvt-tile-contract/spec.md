@@ -1,7 +1,10 @@
 # mvt-tile-contract Specification
 
 ## Purpose
-TBD - created by archiving change m16-production-mvt-performance. Update Purpose after archive.
+Define the hydrology vector-tile API: the canonical national `{source}/{cycle}` discharge route with its legacy
+alias, one seconds-precision spelling for every instant, cycle and valid-time lists that fail closed unless every
+active river network is covered, typed 422/424 refusals instead of empty tiles or 5xx, and cache identities that
+rotate when the run selection or segment geometry changes.
 
 ## Requirements
 

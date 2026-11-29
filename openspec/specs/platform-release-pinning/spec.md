@@ -1,7 +1,10 @@
 # platform-release-pinning Specification
 
 ## Purpose
-TBD - created by archiving change cmfd-direct-grid-platform-readiness. Update Purpose after archive.
+Pin the baseline that direct-grid migration evidence depends on in one readiness release manifest: the exact identity
+of every software component, schema migration, CRS database and algorithm version, each read from its authoritative
+source with the source location recorded. The manifest is immutable, versioned and checksum-bound, and any missing or
+unresolved identity blocks readiness evidence.
 ## Requirements
 ### Requirement: Readiness release manifest pins all migration-relevant identities
 The platform SHALL publish a single readiness release manifest that records the exact identity of every software component, database schema, coordinate database, and algorithm version on which direct-grid migration evidence depends.

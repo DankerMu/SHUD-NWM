@@ -1,7 +1,9 @@
 # multibasin-product-discovery Specification
 
 ## Purpose
-TBD - created by archiving change m25-multibasin-frontend-production. Update Purpose after archive.
+Define public basin and model discovery for the display: `GET /api/v1/basins?has_display_product=true` lists only
+basins with a display-ready run, judged by the same ready set as latest-product, and evidence-only basins and their
+models stay out of every public list and detail route while the internal model lookup still returns them.
 
 ## Requirements
 

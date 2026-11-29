@@ -1,7 +1,10 @@
 # hydromet-multibasin-display Specification
 
 ## Purpose
-TBD - created by archiving change m25-multibasin-frontend-production. Update Purpose after archive.
+Define how the single-map display at `/` serves many basins: a basin selector fed by the basin discovery endpoint with
+no hard-coded list, river segments and stations discovered through map layers and popups instead of list modules, a
+status bar showing each product as ready, degraded or unavailable, and every data request derived from the selected
+latest-product identity.
 ## Requirements
 ### Requirement: 流域选择器数据驱动
 

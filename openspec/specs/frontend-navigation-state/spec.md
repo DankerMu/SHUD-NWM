@@ -1,7 +1,10 @@
 # frontend-navigation-state Specification
 
 ## Purpose
-TBD - created by archiving change m11-overview-basin-drilldown. Update Purpose after archive.
+Define the frontend's navigation entries and the URL query contract that restores shareable overview state: source,
+cycle, valid time, hydrology layer, basemap and the station-overlay flag, with invalid values corrected to defaults
+and the retired `basinId` key dropped. Require operator context to carry over from the overview to monitoring, and
+tests that cover routes, query parsing and serialization.
 
 ## Requirements
 

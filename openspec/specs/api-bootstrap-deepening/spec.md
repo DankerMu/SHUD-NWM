@@ -1,7 +1,11 @@
 # api-bootstrap-deepening Specification
 
 ## Purpose
-TBD - created by archiving change governance-8-module-deepening. Update Purpose after archive.
+Keep the API app factory's observable behaviour stable (`create_app`, per-role route registration, static and health
+serving, middleware, OpenAPI content, display cache warmup) while bootstrap responsibilities live in focused modules
+for OpenAPI patching, route registry, static/health mounting and role wiring. Each extraction carries role-boundary
+and OpenAPI verification, keeps the protected-mutation guard seam separate, and updates the structural disposition
+inventory.
 
 ## Requirements
 

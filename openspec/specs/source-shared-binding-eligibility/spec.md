@@ -1,7 +1,10 @@
 # source-shared-binding-eligibility Specification
 
 ## Purpose
-TBD - created by archiving change canonical-source-grid-registry. Update Purpose after archive.
+Define when two forcing sources may share one grid binding in the source grid registry: eligibility is keyed on grid
+signature equality, never on grid id strings, through a source-agnostic canonical grid key derived from signature,
+pinned bounding box and native resolution, and is granted only when both sources are verified and explicitly listed,
+with source ids normalized by the shared rule.
 ## Requirements
 ### Requirement: Sharing is keyed on grid signature equality
 The registry SHALL decide GFS/IFS shared-binding eligibility by `grid_signature` equality, not by `grid_id` string equality.

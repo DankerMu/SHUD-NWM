@@ -1,7 +1,10 @@
 # legacy-display-page-retirement Specification
 
 ## Purpose
-TBD - created by archiving change m26-unified-map-display. Update Purpose after archive.
+Keep the list-based hydro-met page retired: the page component and its list, search, pagination and filter modules do not
+exist in the frontend, and feature discovery happens through map layers and click popups. The honest-display loaders
+for river forecasts and station series remain and are reused by the popups, and route tests assert the single-page map
+model.
 ## Requirements
 ### Requirement: 删除 HydroMetPage 玩具页并迁移 honest-display 库
 

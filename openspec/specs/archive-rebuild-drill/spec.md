@@ -1,7 +1,9 @@
 # archive-rebuild-drill Specification
 
 ## Purpose
-TBD - created by archiving change retention-drill-salvage-window-scope. Update Purpose after archive.
+Keep the archive rebuild drill retired as a runnable capability: its script, wrapper, receipt schema, env template and
+tests stay absent from the repository and unreferenced by production code, while the historical drill receipts remain
+as immutable evidence.
 
 ## Requirements
 

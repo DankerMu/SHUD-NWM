@@ -1,7 +1,10 @@
 # model-registration Specification
 
 ## Purpose
-TBD - created by archiving change m1-gfs-forecast-loop. Update Purpose after archive.
+Define how basins, basin versions, river network versions with their segments, mesh versions and model instances are
+registered and linked, with ID conventions and reference checks that reject duplicate, incomplete or dangling records.
+It also covers model package validation, the active flag that makes a model eligible for forecast runs, the river
+segment crosswalk to external identifiers, paginated model listing, and an idempotent demo bootstrap.
 ## Requirements
 ### Requirement: Basin and basin version registration
 

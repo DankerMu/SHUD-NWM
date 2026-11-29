@@ -1,7 +1,10 @@
 # hydro-met-mvp-ui Specification
 
 ## Purpose
-TBD - created by archiving change m21-qhh-hydro-met-ops-mvp. Update Purpose after archive.
+Define the hydrology and meteorology display entry at `/`, which the legacy path only redirects to: it bootstraps from
+the latest display product, shows station forcing curves and river-segment `q_down` discharge curves from the API for
+the selected item, and renders explicit unavailable, truncated or shorter-horizon states without synthetic data.
+Require component tests and a browser smoke for these interactions.
 ## Requirements
 ### Requirement: Hydro-met MVP entry
 

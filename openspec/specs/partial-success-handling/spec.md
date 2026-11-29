@@ -1,7 +1,10 @@
 # partial-success-handling Specification
 
 ## Purpose
-TBD - created by archiving change m3-slurm-nationalization. Update Purpose after archive.
+Define how a cycle proceeds when some basins fail inside an array stage: per-task result aggregation from `sacct`,
+partial cycle states, re-indexed manifests that carry only succeeded basins forward with their original task ids, a
+cycle status reflecting the worst outcome, a per-basin breakdown in the pipeline status API, and publication limited
+to basins that completed every stage.
 ## Requirements
 ### Requirement: Array job result aggregation
 

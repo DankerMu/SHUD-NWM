@@ -1,7 +1,10 @@
 # basin-catalog-manifest-audit Specification
 
 ## Purpose
-TBD - created by archiving change basin-catalog-semantics-and-rename-leftovers. Update Purpose after archive.
+Explain by machine every difference between the default basin catalog, the display-product basin set and the basins in
+the compute role's scheduler manifest. A read-only audit passes only when the display set equals the manifest set and
+every extra catalog basin has no active model instance; violations name the offending basins, and an unusable manifest
+or database fails closed without a pass verdict.
 
 ## Requirements
 

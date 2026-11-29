@@ -1,7 +1,10 @@
 # rbac-policy-enforcement Specification
 
 ## Purpose
-TBD - created by archiving change m17-production-auth-rbac. Update Purpose after archive.
+Define the role-based policy the backend enforces before any production-sensitive mutation: a canonical set of
+pipeline, QC, tile, source, model, user and Slurm action ids, the actions each of viewer, analyst, operator,
+model_admin and sys_admin may perform, stable 401/403/503 refusals with no side effect, and a recorded policy decision
+for every allow, deny or release block.
 
 ## Requirements
 

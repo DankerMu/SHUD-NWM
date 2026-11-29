@@ -1,7 +1,10 @@
 # grid-snapshot-registration Specification
 
 ## Purpose
-TBD - created by archiving change canonical-source-grid-registry. Update Purpose after archive.
+Define how a source grid is registered as an immutable, append-only Grid Snapshot: required identity fields and
+ordered cells, a signature computed by the single shared helper and checked against a live producer computation, a
+checksum-bound definition, and a pinned download bbox with a reusable fail-closed guard. Canonical met products
+reference snapshots by foreign key, and the GFS and IFS 0.25° grids share one canonical grid key.
 ## Requirements
 ### Requirement: Grid is registered as an immutable Grid Snapshot
 The registry SHALL register each usable direct-grid grid as an immutable Grid Snapshot carrying its full ordered-cell geometry, grid signature, definition checksum, and pinned download bbox.

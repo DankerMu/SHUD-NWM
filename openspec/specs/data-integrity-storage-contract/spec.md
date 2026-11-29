@@ -1,7 +1,10 @@
 # data-integrity-storage-contract Specification
 
 ## Purpose
-TBD - created by archiving change m8-fourth-review-remediation. Update Purpose after archive.
+Protect derived records and storage keys from silent cross-contamination: best-available selection records keep model,
+basin and source lineage so same-time products do not overwrite each other, the GFS, IFS and ERA5 adapters validate
+caller-supplied forecast hours before building manifests, and the local object-store adapter rejects S3-style URIs
+outside the configured prefix on a segment boundary while still accepting bare keys.
 ## Requirements
 ### Requirement: Best-available selections preserve model and basin lineage
 

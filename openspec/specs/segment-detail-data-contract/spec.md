@@ -1,7 +1,10 @@
 # segment-detail-data-contract Specification
 
 ## Purpose
-TBD - created by archiving change m12-segment-forecast-detail. Update Purpose after archive.
+Define the normalized view model behind segment detail: identity, basin and model metadata, forecast series, lineage
+and availability flags are assembled before leaf components render, missing or non-finite values are omitted and
+flagged as unavailable, and a field the existing APIs cannot supply within a bounded request count needs a recorded
+endpoint decision before a read-only endpoint is added.
 ## Requirements
 ### Requirement: Normalized segment detail view model
 The system SHALL normalize segment identity, basin/model metadata, forecast series, lineage, and availability flags before rendering leaf components.

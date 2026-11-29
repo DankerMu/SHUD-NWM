@@ -1,7 +1,11 @@
 # basins-registry-import Specification
 
 ## Purpose
-TBD - created by archiving change m9-basins-model-assets. Update Purpose after archive.
+Define how validated Basins inventory records are imported into the model registry: deterministic, idempotent
+version-chain rows, basin geometry from GIS sidecars, reach-level river rows sourced only from `gis/river.shp` with
+the segment crosswalk from `gis/seg.shp`, and models inactive until explicitly activated. It fixes the fail-closed
+checks, per-basin transactionality, lock order, output-river backfill scope and two-row-class counting invariant that
+keep registry identity and river geometry trustworthy.
 
 ## Requirements
 

@@ -1,7 +1,10 @@
 # qhh-latest-display-product Specification
 
 ## Purpose
-TBD - created by archiving change m21-qhh-hydro-met-ops-mvp. Update Purpose after archive.
+Define the latest-product contract for the QHH display: `GET /api/v1/mvp/qhh/latest-product` returns the newest usable
+product per source with the identifiers, counts and horizon the single-map display needs to request stations, segments
+and series without manual ids, or an explicit unavailable state. Its fallback and station-membership queries keep
+bounded scans while returning the same rows.
 
 ## Requirements
 
