@@ -100,7 +100,7 @@ path, and §8.10 for the journal-root realpath precondition both depend on.
 
 ### Operator-action decisions (`manual_retry_required: true`)
 
-Four DB-free decisions wait on an operator. Until the read-only operator-action listing
+Seven DB-free decisions wait on an operator. Until the read-only operator-action listing
 CLI lands (#1186, follow-up PR), list them by reading the newest `scheduler_*.json` pass
 evidence file under the evidence root and filtering `blocked_candidates` by the decision
 literal (plus the not-selected `source_cycles` entries for breaker-released cycles); the
@@ -128,6 +128,15 @@ exact commands, the evidence-root source and the execution discipline of the com
 - `blocked_cohort_membership_unprovable` — a `permanently_failed` multi-member cohort row
   whose recorded `cohort_members` is incomplete, so it can not be attributed (#2603). Fix the
   cause, then mark the cohort run once with the same manual-retry script; see
+  [`scheduler-dbfree-typed-reasons.md`](scheduler-dbfree-typed-reasons.md).
+- `blocked_missing_forecast_output_recompute_exhausted` — the output-absence recompute
+  (`retry_missing_forecast_output`) reached its own cap of two per candidate and cycle (#3478).
+  `retry_policy.occurrences` is the recompute count; it is never reset. Find why the forecast
+  output is still not recorded as durable after two recomputes, then mark the run once with the
+  same manual-retry script. The marker restarts at the failed stage when the journal records
+  the candidate's own forecast as succeeded and otherwise re-runs the full chain; it does not
+  move the count. `confirm-operator-reentry` does not accept this decision. Details and the
+  known limitation (#3492) are in
   [`scheduler-dbfree-typed-reasons.md`](scheduler-dbfree-typed-reasons.md).
 - `blocked_strict_warm_start_init_state_mismatch` — the strict warm-start retry budget; see
   the next section (`confirm-operator-reentry --pin <budget_reentry_count>`).

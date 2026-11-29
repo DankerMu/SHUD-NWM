@@ -214,6 +214,17 @@ JOURNAL_PREDECESSOR_QUARANTINE_RETRY_DECISION = "retry_journal_predecessor_ident
 #: (this module is below the scheduler in the import order and must not import it),
 #: exactly like ``STRICT_WARM_START_BUDGET_BLOCKED_DECISION`` below.
 JOURNAL_PREDECESSOR_QUARANTINE_BLOCKED_DECISION = "blocked_journal_predecessor_identity_quarantine"
+#: Models of this cohort the scheduler restarted through the output-absence
+#: recompute channel (#3478).  Same capture-once reservation shape as the
+#: quarantine provenance; it is what the channel's own per-candidate-cycle cap
+#: counts, because nothing else on a forecast master tells a recompute apart
+#: from an ordinary, manual or quarantine retry.
+MISSING_OUTPUT_RECOMPUTE_PROVENANCE_FIELD = "missing_output_recompute_model_ids"
+#: The candidate-state decision whose submissions carry that stamp, and the one
+#: the cap is keyed on.  Parallel literal of the decision
+#: ``scheduler_state_failure._missing_forecast_output_recompute_evidence`` emits
+#: (this module is below the scheduler in the import order).
+MISSING_FORECAST_OUTPUT_RECOMPUTE_DECISION = "retry_missing_forecast_output"
 #: Models of this cohort whose submission RE-ENTERS a spent strict warm-start
 #: retry budget on an operator confirmation (#1768, round 3 r3-02).  Same
 #: capture-once reservation shape as the quarantine provenance; it is the pin a
@@ -309,6 +320,11 @@ ACCEPTED_SUBMIT_MASTER_ORDINARY_UPSERT_FIELDS = (
     # Same capture-once shape (r3-02): a rewritten budget re-entry stamp would
     # move the confirmation pin after the fact.
     BUDGET_REENTRY_PROVENANCE_FIELD,
+    # Same capture-once shape (#3478): a rewritten recompute stamp would move the
+    # recompute cap's count after the fact.  Not cross-attempt identity, so NOT in
+    # ``ACCEPTED_SUBMIT_MASTER_IMMUTABLE_FIELDS``: a reclaim whose request carries
+    # another decision must still match the master it reclaims.
+    MISSING_OUTPUT_RECOMPUTE_PROVENANCE_FIELD,
     # Same capture-once shape (#2542): the per-member floors the reconcile
     # charges from; a rewritten list would re-bill members after the fact.
     RETRY_ATTEMPT_FLOORS_FIELD,
@@ -868,6 +884,9 @@ def normalize_accepted_submit_evidence(row: Mapping[str, Any]) -> dict[str, Any]
     normalized[BUDGET_REENTRY_PROVENANCE_FIELD] = normalize_quarantine_rerun_model_ids(
         normalized.get(BUDGET_REENTRY_PROVENANCE_FIELD)
     )
+    normalized[MISSING_OUTPUT_RECOMPUTE_PROVENANCE_FIELD] = normalize_quarantine_rerun_model_ids(
+        normalized.get(MISSING_OUTPUT_RECOMPUTE_PROVENANCE_FIELD)
+    )
     normalized[RETRY_ATTEMPT_FLOORS_FIELD] = normalize_retry_attempt_floors(
         normalized.get(RETRY_ATTEMPT_FLOORS_FIELD)
     )
@@ -1288,6 +1307,30 @@ def canonical_budget_reentry_model_ids(*, basins: Sequence[Mapping[str, Any]]) -
     return tuple(model_ids)
 
 
+def canonical_missing_output_recompute_model_ids(*, basins: Sequence[Mapping[str, Any]]) -> tuple[str, ...]:
+    """Project which basins of this cohort are output-absence recomputes (#3478).
+
+    Listed, in basin order and without duplicates, are the basins whose
+    ``state_evidence.decision`` is :data:`MISSING_FORECAST_OUTPUT_RECOMPUTE_DECISION`
+    -- the same literal the recompute cap is keyed on, so "what is counted" and
+    "what is capped" can not drift apart.  A cohort with none yields ``()``.
+    Which of these a reservation actually records is the caller's: the chain
+    stamps a model only on the first reservation of its invocation.
+    """
+
+    model_ids: list[str] = []
+    for basin in basins:
+        state_evidence = basin.get("state_evidence")
+        if not isinstance(state_evidence, Mapping):
+            continue
+        if state_evidence.get("decision") != MISSING_FORECAST_OUTPUT_RECOMPUTE_DECISION:
+            continue
+        model_id = str(basin.get("model_id") or "")
+        if model_id and model_id not in model_ids:
+            model_ids.append(model_id)
+    return tuple(model_ids)
+
+
 def normalize_quarantine_rerun_model_ids(value: Any) -> list[str]:
     """Return the durable, de-duplicated §8.7 quarantine-rerun model list.
 
@@ -1340,6 +1383,8 @@ __all__ = (
     "JOURNAL_PREDECESSOR_QUARANTINE_BLOCKED_DECISION",
     "JOURNAL_PREDECESSOR_QUARANTINE_RETRY_DECISION",
     "MAX_FORECAST_COHORT_MEMBERS",
+    "MISSING_FORECAST_OUTPUT_RECOMPUTE_DECISION",
+    "MISSING_OUTPUT_RECOMPUTE_PROVENANCE_FIELD",
     "OPERATOR_VERIFIED_ABSENCE_DECISION",
     "QUARANTINE_RERUN_PROVENANCE_FIELD",
     "SLURM_ACCOUNTING_SUBMITTED_AT_FIELD",
@@ -1360,6 +1405,7 @@ __all__ = (
     "canonical_forecast_cohort_members",
     "canonical_budget_reentry_model_ids",
     "canonical_forecast_stage",
+    "canonical_missing_output_recompute_model_ids",
     "canonical_quarantine_rerun_model_ids",
     "forecast_cohort_digest",
     "forecast_cohort_identity_is_valid",

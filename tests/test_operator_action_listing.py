@@ -157,6 +157,29 @@ def _sink_refusal_row(model_id: str = "model_e") -> dict[str, Any]:
     )
 
 
+def _recompute_cap_row(model_id: str = "model_f", *, occurrences: int = 2) -> dict[str, Any]:
+    """The output-absence recompute cap's decision (#3478), written by ``scheduler_candidates.py``.
+
+    Shape from the producer (design D5): ``retry_policy`` with
+    ``manual_retry_required: True``, the count as ``occurrences`` and the threshold,
+    and the failed-basin-retry runbook -- no operator re-entry command.
+    """
+
+    return _candidate_row(
+        model_id=model_id,
+        decision="blocked_missing_forecast_output_recompute_exhausted",
+        reason="missing_forecast_output_recompute_exhausted",
+        retry_policy={
+            "automatic_retry_allowed": False,
+            "manual_retry_required": True,
+            "occurrences": occurrences,
+            "occurrence_threshold": 2,
+            "recovery_runbook": "failed-basin-retry",
+        },
+        extra_evidence={"restart_stage": "forecast", "restart_from_stage": "forecast"},
+    )
+
+
 def _unrelated_blocked_row() -> dict[str, Any]:
     return _candidate_row(
         model_id="model_z",
@@ -385,6 +408,18 @@ def _action_projection(payload: dict[str, Any]) -> list[tuple[Any, ...]]:
                 None,
                 None,
                 None,
+                None,
+            ),
+        ),
+        (
+            _recompute_cap_row,
+            (
+                "model_f",
+                "blocked_missing_forecast_output_recompute_exhausted",
+                "missing_forecast_output_recompute_exhausted",
+                None,
+                None,
+                2,
                 None,
             ),
         ),
@@ -2428,6 +2463,7 @@ def test_operator_action_decisions_are_closed_over_every_manual_retry_writer() -
         "blocked_journal_predecessor_identity_quarantine",
         "blocked_operator_reentry_restart_stage_refused",
         "blocked_cohort_membership_unprovable",
+        "blocked_missing_forecast_output_recompute_exhausted",
     }
     assert set(operator_action_listing.OPERATOR_ACTION_DECISIONS) == decisions
 

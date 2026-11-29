@@ -9,6 +9,7 @@ from services.orchestrator.accepted_submit_identity import (
     BUDGET_REENTRY_PROVENANCE_FIELD,
     IDENTITY_MISMATCH_RELEASED_DECISION,
     INIT_STATE_IDENTITY_FIELD,
+    MISSING_OUTPUT_RECOMPUTE_PROVENANCE_FIELD,
     QUARANTINE_RERUN_PROVENANCE_FIELD,
     accepted_submit_contract_is_current,
     accepted_submit_pipeline_job_model_id,
@@ -16,6 +17,7 @@ from services.orchestrator.accepted_submit_identity import (
     canonical_budget_reentry_model_ids,
     canonical_forecast_cohort_init_state_identities,
     canonical_forecast_cohort_members,
+    canonical_missing_output_recompute_model_ids,
     canonical_quarantine_rerun_model_ids,
     forecast_cohort_digest,
     forecast_cohort_identity_is_valid,
@@ -664,6 +666,7 @@ class ForecastOrchestratorCycleMixin:
         if not hasattr(self.repository, "reserve_pipeline_job"):
             return None
         reservation_evidence = None
+        missing_output_recompute_model_ids: tuple[str, ...] = ()
         if (
             getattr(self.repository, "supports_accepted_submit_reconcile", False)
             and _chain.chain_stage_execution.is_forecast_cohort_stage(stage)
@@ -698,6 +701,16 @@ class ForecastOrchestratorCycleMixin:
             budget_reentry_model_ids = canonical_budget_reentry_model_ids(
                 basins=context.active_basins,
             )
+            # #3478: same capture, for the output-absence recompute cap's count.
+            # One scheduler decision is one recompute: a forecast this invocation
+            # reserves again (inline stage retry, partial-array nested retry)
+            # carries the same basin evidence and records only the models no
+            # earlier reservation of the invocation recorded.
+            missing_output_recompute_model_ids = tuple(
+                model_id
+                for model_id in canonical_missing_output_recompute_model_ids(basins=context.active_basins)
+                if model_id not in context.missing_output_recompute_stamped_model_ids
+            )
             expected_user = self.config.reconcile_slurm_user
             expected_account = self.config.reconcile_slurm_account
             reservation_evidence = {
@@ -707,6 +720,7 @@ class ForecastOrchestratorCycleMixin:
                 INIT_STATE_IDENTITY_FIELD: list(init_state_identities),
                 QUARANTINE_RERUN_PROVENANCE_FIELD: list(quarantine_rerun_model_ids),
                 BUDGET_REENTRY_PROVENANCE_FIELD: list(budget_reentry_model_ids),
+                MISSING_OUTPUT_RECOMPUTE_PROVENANCE_FIELD: list(missing_output_recompute_model_ids),
                 "restart_stage": "forecast",
                 "submission_attempt": submission_attempt,
                 "submission_attempt_started_at": datetime.now(UTC),
@@ -815,7 +829,13 @@ class ForecastOrchestratorCycleMixin:
                     {"source_id": context.source_id, **reserve_kwargs, **reservation_evidence}
                 )
             reserve_kwargs["reservation_evidence"] = reservation_evidence
-        return _chain.reserve_candidate(self.repository, **reserve_kwargs)
+        reservation = _chain.reserve_candidate(self.repository, **reserve_kwargs)
+        # #3478: the models count as stamped once THIS pass wrote the row that
+        # carries them (a fresh reserve or a reclaim); a lost reservation wrote
+        # nothing, so a later reservation of the invocation may still stamp them.
+        if missing_output_recompute_model_ids and getattr(reservation, "created", False) is True:
+            context.missing_output_recompute_stamped_model_ids.update(missing_output_recompute_model_ids)
+        return reservation
 
     def _reservation_already_inflight(self, reservation: _chain.ReservationResult | None) -> bool:
         """True when THIS pass lost the reservation and must NOT sbatch.

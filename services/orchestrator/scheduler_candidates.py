@@ -15,7 +15,10 @@ from packages.common.source_identity import normalize_source_id
 from services.orchestrator import scheduler_discovery as _scheduler_discovery
 from services.orchestrator import scheduler_generation as _scheduler_generation
 from services.orchestrator import scheduler_lineage as _scheduler_lineage
-from services.orchestrator.accepted_submit_identity import JOURNAL_PREDECESSOR_QUARANTINE_RETRY_DECISION
+from services.orchestrator.accepted_submit_identity import (
+    JOURNAL_PREDECESSOR_QUARANTINE_RETRY_DECISION,
+    MISSING_FORECAST_OUTPUT_RECOMPUTE_DECISION,
+)
 from services.orchestrator.chain_source_cycle import (
     RAW_MANIFEST_READY_CYCLE_STATUSES,
     _raw_manifest_uri_matches_source_cycle,
@@ -1183,6 +1186,12 @@ def build_candidates(
                         }
                     )
                     continue
+            # #3478: the output-absence recompute's own cap.  The only point the
+            # first decision (past the strict warm-start rewrites) and both post-sync
+            # re-decisions (which skip them) converge with no rewrite after it.
+            state_decision = _missing_forecast_output_recompute_cap(
+                context.active_repository, candidate, state_decision
+            )
             if state_decision is not None and state_decision.action == "blocked":
                 blocked.append(
                     _blocked_candidate(
@@ -3189,3 +3198,84 @@ def _accepted_horizon_from_hours(forecast_hours: Sequence[int]) -> dict[str, Any
         "last_lead_hour": max(hours) if hours else None,
         "lead_count": len(hours),
     }
+
+
+#: #3478 (owner ruling of 2026-11-29): how many output-absence recomputes one
+#: candidate may receive in one cycle.  A constant, not a tunable; never reset.
+_MISSING_FORECAST_OUTPUT_RECOMPUTE_CAP = 2
+
+
+def _missing_forecast_output_recompute_cap(
+    active_repository: Any | None,
+    candidate: SchedulerCandidateLike,
+    state_decision: CandidateStateDecision | None,
+) -> CandidateStateDecision | None:
+    """Block a recompute decision once the candidate's cycle holds the cap's count of them (#3478).
+
+    Keyed on the final evidence literal the reservation stamp reads, so what is
+    capped is what is counted.  Every other decision -- including a blocker the
+    ladder returned first (the forcing-package guard, the top-level
+    ``permanent: true`` guard) and a manual-retry marker -- is returned
+    unchanged, and so is the recompute when the repository has no
+    ``missing_output_recompute_count`` or the count can not be read (fail toward
+    liveness, as the §8.7 breaker does).  The retry budget is not read (#1161).
+    """
+
+    if state_decision is None or state_decision.evidence.get("decision") != MISSING_FORECAST_OUTPUT_RECOMPUTE_DECISION:
+        return state_decision
+    counter = (
+        getattr(active_repository, "missing_output_recompute_count", None) if active_repository is not None else None
+    )
+    if not callable(counter):
+        return state_decision
+    try:
+        occurrences = counter(
+            source_id=candidate.source_id,
+            cycle_time=candidate.cycle_time_utc,
+            model_id=candidate.model_id,
+        )
+    except Exception:  # noqa: BLE001 - a foreign accessor must not break the pass
+        return state_decision
+    if type(occurrences) is not int or occurrences < _MISSING_FORECAST_OUTPUT_RECOMPUTE_CAP:
+        return state_decision
+    return CandidateStateDecision(
+        "blocked",
+        "missing_forecast_output_recompute_exhausted",
+        _missing_forecast_output_recompute_exhausted_evidence(state_decision.evidence, occurrences=occurrences),
+    )
+
+
+def _missing_forecast_output_recompute_exhausted_evidence(
+    terminal_evidence: Mapping[str, Any],
+    *,
+    occurrences: int,
+) -> dict[str, Any]:
+    """Evidence for the recompute cap's fail-stop (#3478 D5).
+
+    ``blocked_missing_forecast_output_recompute_exhausted`` is absent from both
+    forced-resubmit whitelists, so nothing revives the candidate into a
+    submission.  It carries no operator re-entry policy: ``confirm-operator-reentry``
+    accepts only the §8.7 breaker's and the strict budget's decisions.  The exit
+    is the manual-retry marker, whose lane runs before the recompute channel.
+    """
+    return _evidence_safe(
+        {
+            **dict(terminal_evidence),
+            "decision": "blocked_missing_forecast_output_recompute_exhausted",
+            "reason": "missing_forecast_output_recompute_exhausted",
+            "restart_stage": "forecast",
+            "restart_from_stage": "forecast",
+            "native_shud_resubmitted": False,
+            # The recompute evidence this spreads forced a native rerun; the capped
+            # row forces none (#3478).
+            "force_native_shud_rerun": False,
+            "replacement_submitted": False,
+            "retry_policy": {
+                "automatic_retry_allowed": False,
+                "manual_retry_required": True,
+                "occurrences": occurrences,
+                "occurrence_threshold": _MISSING_FORECAST_OUTPUT_RECOMPUTE_CAP,
+                "recovery_runbook": "failed-basin-retry",
+            },
+        }
+    )

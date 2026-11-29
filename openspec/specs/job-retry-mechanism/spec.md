@@ -1395,7 +1395,10 @@ exceptions to those clauses' blanket prohibitions, not reinterpretations:
   output is absent, the recompute channel may schedule an automatic restart
   from the forecast stage for its approved code set (including
   `OUT_OF_MEMORY`), including with an exhausted retry budget (the channel
-  carries no budget gate), and is exempt from the consultation obligation
+  carries no retry-budget gate; how often it may fire for one candidate and
+  cycle is bounded by its own count — see "The output-absence recompute
+  SHALL be capped per candidate and cycle by a count of its own"), and is
+  exempt from the consultation obligation
   above (it gates on its own approved code set instead; an explicit
   top-level `permanent: true` in the state still stops it — see
   "Output-absence recompute restarts a downstream failure from the forecast
@@ -3029,6 +3032,10 @@ classification derived from the failure code or from the retry budget, and the p
 is offered to the upstream-artifact guard, so the guard's blocker for a recompute is not produced either. The
 scenarios of this requirement that do not name the key describe a state that does not carry it.
 
+The decision this requirement describes is the decision of the db-free ladder. Candidate evaluation applies a cap
+to it afterwards — "The output-absence recompute SHALL be capped per candidate and cycle by a count of its own" — and the scenarios of this
+requirement describe a candidate below that cap.
+
 The channel's decision is a forecast restart like any other and SHALL pass the upstream-artifact guard of "Missing
 upstream artifacts SHALL demote failure-state retries to a stable repair-eligible blocker". When the guard
 refuses, the candidate's decision is the guard's blocker and not the recompute.
@@ -3110,3 +3117,105 @@ The scenario "Multi-member cohort permanent state_save_qc failure blocks members
   `missing_forcing_package_uri`: for `parse`, `state_save_qc` and `publish` the decision is still
   `blocked` / `permanent_failure_guard`
 - **AND** the same state without the key, or with top-level `permanent: false`, is recomputed
+
+### Requirement: The output-absence recompute SHALL be capped per candidate and cycle by a count of its own
+
+The file journal SHALL record, on the cohort master row of every forecast submission it reserves, which of the
+reserved models the scheduler restarted through the output-absence recompute channel: the models whose state
+evidence carries `decision: retry_missing_forecast_output` at reservation and that no earlier reservation of the
+same chain invocation recorded (see the next paragraph). The record (`missing_output_recompute_model_ids`) is
+written once at reservation and SHALL NOT change afterwards; a master row without it — every row written before
+this requirement — records no model.
+
+The journal SHALL count, for a source, a cycle and a model, the cohort master rows of that cycle whose record names
+the model, whatever their status — a reservation later released, refused by Slurm or failed counts as well. One
+counted row is one restart the scheduler decided through the channel: within one chain invocation the record names
+a model only on the first forecast cohort reservation that carries the recompute decision for it; a forecast
+reservation the same invocation makes again — an inline retry of a failed forecast stage or a nested retry of its
+failed array tasks — does not name it. Rows of another cycle or model, per-model terminal copies, and masters
+stamped only for a quarantine rerun or a budget re-entry are not counted.
+
+Candidate evaluation SHALL consult that count after the decision ladder and after every rewrite of the ladder's
+decision. When the decision is still the recompute (`decision: retry_missing_forecast_output`) and the count is two
+or more, the candidate SHALL be `blocked` with reason `missing_forecast_output_recompute_exhausted`; its evidence
+SHALL carry `decision: blocked_missing_forecast_output_recompute_exhausted`, `restart_stage: forecast`,
+`force_native_shud_rerun: false`, `retry_policy.automatic_retry_allowed: false`, `retry_policy.manual_retry_required: true`,
+`retry_policy.occurrences` (the count) and `retry_policy.occurrence_threshold` (the threshold), and no forecast is
+submitted for it. The threshold is a constant, not a tunable. A count of zero or one
+leaves the recompute decision unchanged.
+
+The cap reads only the count. It SHALL NOT read the retry budget: a candidate below the cap with an exhausted
+downstream budget is still recomputed. It is consulted only for a recompute decision, so a blocker the ladder
+returned first — the upstream-artifact guard's, or the permanent-failure guard's for a state that carries top-level
+`permanent: true` — stands, and a manual-retry marker, whose lane precedes the channel, is not capped. The count is
+per candidate and cycle and is never reset; a forecast submission minted by a manual retry is not counted. When the
+repository offers no such count, or the journal cannot be read, the recompute decision SHALL stand.
+
+The blocked decision SHALL be listed for the operator with the other decisions that require a manual retry, and it
+SHALL NOT be a decision that forces a terminal resubmission. Its exit is the manual-retry marker; it is not a
+decision `confirm-operator-reentry` accepts. The candidate's cycle stays incomplete while it is blocked, as for a
+candidate blocked by the permanent-failure guard.
+
+#### Scenario: The third recompute of a candidate in a cycle is blocked
+
+- **WHEN** a candidate matches the recompute geometry, its forcing witness is found, and the journal holds two
+  cohort master rows of its cycle whose recompute record names its model
+- **THEN** the candidate is `blocked` with reason `missing_forecast_output_recompute_exhausted`, its evidence
+  carries `decision: blocked_missing_forecast_output_recompute_exhausted`, `retry_policy.occurrences: 2`,
+  `retry_policy.occurrence_threshold: 2` and `retry_policy.manual_retry_required: true`
+- **AND** a live pass submits no forecast for it and lists it among its blocked candidates
+
+#### Scenario: The first and the second recompute are not blocked
+
+- **WHEN** a candidate matches the recompute geometry, its forcing witness is found, and the journal holds no, or
+  one, cohort master row of its cycle whose recompute record names its model
+- **THEN** the decision is `retry` with reason `recompute_forecast_after_missing_output`
+- **AND** the cohort master reserved for that restart records the model in `missing_output_recompute_model_ids`
+
+#### Scenario: A forecast retried inside one invocation is one recompute
+
+- **WHEN** a candidate whose cycle holds no cohort master naming it in `missing_output_recompute_model_ids` is
+  recomputed, its forecast cohort submission fails with `NODE_FAILURE`, the chain retries the forecast stage inside
+  the same invocation, and the retry succeeds
+- **THEN** exactly one cohort master of the cycle records the model in `missing_output_recompute_model_ids`
+- **AND** when the downstream stage then fails again without durable forecast output, the next evaluation is `retry`
+  with reason `recompute_forecast_after_missing_output`
+
+#### Scenario: The cap does not read the retry budget
+
+- **WHEN** a candidate's `state_save_qc` stage has failed with `NODE_FAILURE` as many times as its retry limit
+  allows, the pipeline status is `permanently_failed`, no durable SHUD forecast output exists, its forcing witness
+  is found, and the journal holds one cohort master row whose recompute record names its model
+- **THEN** the candidate is recomputed from `forecast` and is not listed as blocked
+
+#### Scenario: A repairable blocker is shown before the cap
+
+- **WHEN** a candidate at the cap matches the recompute geometry and its recorded forcing package is absent from
+  the object store
+- **THEN** the decision is `blocked` with reason `missing_forcing_package_uri`, not
+  `missing_forecast_output_recompute_exhausted`
+
+#### Scenario: A manual retry is not capped
+
+- **WHEN** a candidate at the cap carries an active manual-retry marker
+- **THEN** the decision is the manual retry's, not `missing_forecast_output_recompute_exhausted`, and the forecast
+  master reserved for it records no model in `missing_output_recompute_model_ids`
+
+#### Scenario: A re-decision after a status sync is capped too
+
+- **WHEN** a candidate at the cap is first seen with an active Slurm job (the ladder's `active_slurm_job` skip, or
+  the pass's active-job listing), the status sync of the same live pass turns that job terminal, and the
+  re-decision is the recompute
+- **THEN** the candidate is `blocked` with reason `missing_forecast_output_recompute_exhausted`
+
+#### Scenario: Only recompute submissions are counted
+
+- **WHEN** the journal holds, for a candidate's cycle, two cohort master rows that name its model only in the
+  quarantine-rerun record, or that carry no record at all, and the candidate matches the recompute geometry
+- **THEN** the count is zero and the candidate is recomputed
+
+#### Scenario: Without a count there is no cap
+
+- **WHEN** a candidate matches the recompute geometry and the repository offers no recompute count, or the journal
+  cannot be read
+- **THEN** the decision is `retry` with reason `recompute_forecast_after_missing_output`

@@ -767,6 +767,58 @@ failed / cancelled / unverified（聚合事件里缺席）的成员。逐 task �
   影响。出口同 `permanent_failure_guard`：把 manual-retry marker 打在该 cohort 的 run id 上
   （`FileJournalRetryService.record_manual_repair`，见 manual-recovery runbook），下一趟即解除。
 
+## `missing_forecast_output_recompute_exhausted`（#3478）
+
+### 含义
+
+输出缺失重算（`decision: retry_missing_forecast_output`）是这样一条通道：下游 `parse` / `state_save_qc` / `publish` /
+`copyback` 失败，而 journal 里没有可用的 forecast 输出（hydro run 不是成功态，也没有“`output_uri` + forecast 成功行”）时，
+从 `forecast` 重跑。它不读普通 retry 预算（#1161），所以 #3478 之前没有上限。现在它有自己的上限：**每个候选每个
+cycle 2 次**。调度器第 3 次得出同样的决定时，候选判 blocked，`decision: blocked_missing_forecast_output_recompute_exhausted`，
+不再提交 forecast。
+
+- **计数口径**：该 cycle 的 forecast cohort **master** 行里，`missing_output_recompute_model_ids`（提交预留时按 basin
+  decision 落下的戳）含本模型的条数。不看行的状态：预留后被释放、被 Slurm 拒绝、或作业失败的都算。同一次链调用里的
+  inline 重试和 partial-array 嵌套重试不再落戳，所以一次调度决定计 1。reconcile 复制到 per-model terminal 行的那份不计；
+  只带 §8.7 quarantine 戳或预算重入戳的 master 不计；#3478 之前写的行没有这个字段，计 0。
+- **不清零**：上限是常量 2，没有 env key；计数只增不减。
+- **读不出计数就不设限**：journal 读失败时重算照旧（fail toward liveness，与 §8.7 断路器同向）。
+- **先于它的判定照旧**：记录的 forcing 包缺失仍是 `missing_forcing_package_uri`；状态顶层 `permanent: true` 仍是
+  `permanent_failure_guard`（`copyback` 是 `missing_copyback_source`）。这两种情况不会显示成本 reason。
+- **冻结面**：该 cycle 的完成判定读作 `gap`，继续占着本 source 的 backfill 名额，与 `permanent_failure_guard` 的 cycle
+  相同；没有断路器那样的释放。
+
+### 证据形状
+
+blocked 行的 `state_evidence`：
+
+| 字段 | 值 |
+|---|---|
+| `decision` / `reason` | `blocked_missing_forecast_output_recompute_exhausted` / `missing_forecast_output_recompute_exhausted` |
+| `restart_stage` / `restart_from_stage` | `forecast`（被拦下的那次重算本来要从哪里重启） |
+| `native_shud_resubmitted` / `replacement_submitted` / `force_native_shud_rerun` | 都是 `false` |
+| `retry_policy.automatic_retry_allowed` / `manual_retry_required` | `false` / `true` |
+| `retry_policy.occurrences` / `occurrence_threshold` | 计数 / `2` |
+| `retry_policy.recovery_runbook` | `failed-basin-retry` |
+| `retry_policy.attempt` / `retry_limit` / `override_reason` | 被拦下的那次重算留下的读数：普通预算的 attempt 与上限，`missing_forecast_output_recompute`。不代表还会自动重试 |
+| `failure.stage` / `failure.reason_code` | 失败的下游阶段和它的错误码 |
+
+`list-operator-actions` 把它列为待办，`occurrences` 即计数，`attempt` / `retry_limit` 是上表那两个读数。
+
+### 处置
+
+1. **先找原因**：两次从 forecast 重算之后输出仍不被记为可用。看 `failure.stage` / `failure.reason_code`，该 cycle 的
+   forecast master 与 task 行是否成功，run 目录下的输出是否还在。原因不修，下一步只是再失败一次。
+2. **出口是 manual-retry marker**（`scripts/node22_manual_retry_failed_runs.py`，先预览再 `--execute`；命令与纪律见
+   [`node22-control-plane-manual-recovery.md`](node22-control-plane-manual-recovery.md)）。marker 的车道在本通道之前，
+   不受上限约束，它提交的 forecast master 不落戳、不动计数。cohort 的无 `model_id` `state_save_qc` 行失败时，marker 打在
+   **cohort master id** 上，会重跑全部成员。`confirm-operator-reentry` 不接受这个 decision。
+3. **marker 从哪里重启按 #2600，不按本通道的口径**：journal 记录了该候选自己的 forecast 成功（hydro run 成功态，或有点名
+   本模型 / 本 run 的 forecast 成功行）时，从失败的那个下游阶段重启，**不重跑 forecast**；否则重跑全链。
+4. **手工重跑之后同样的形态再出现**，候选在下一趟立刻再次 blocked（计数不清零），需要再处理一次。
+5. **已知限制（#3492）**：journal 记着 forecast 成功、而输出实际已经不在时，marker 只重跑下游，目前没有让它从 forecast
+   重跑的操作员命令。遇到这种情况带着 blocked 行证据升级给 scheduler owner，不要手改 journal。
+
 ## 错误码 `SLURM_STATUS_QUERY_UNAVAILABLE` / `STAGE_RUNTIME_STATUS_PERSIST_FAILED`（#2570 A）
 
 两者都是 stage 结果 `reconcile_unverified` 的 `error_code`，unit 的成员记为 reconciling（不是 `submission_failed` /
