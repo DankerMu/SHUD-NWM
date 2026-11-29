@@ -21,6 +21,7 @@ refresh service, writes a ``latest.json`` built by the refresh's own
 from __future__ import annotations
 
 import dataclasses
+import itertools
 import json
 import os
 import stat
@@ -31,6 +32,7 @@ from typing import Any
 
 import pytest
 
+import scripts.model_succession.model as succession_model
 import scripts.model_succession.scheduler as scheduler_steps
 import scripts.node22_model_succession as tool
 from packages.common.contracts.time_normalization import cycle_id_for
@@ -532,6 +534,12 @@ def build_space(
     monkeypatch.setenv(tool.SYSTEMCTL_ENV, str(systemctl.binary))
     # The begin step polls; the tests do not wait between two queries.
     monkeypatch.setattr(scheduler_steps, "sleep", lambda _seconds: None)
+    # The host wall clock is not monotonic (#3458): the receipts' clock steps 1 ms per read, from now. Its
+    # microseconds stay 500 mod 1000, never 0, so every ``utc_text`` keeps six digits and sorts as it is timed.
+    now = datetime.now(UTC)
+    origin = now.replace(microsecond=now.microsecond // 1000 * 1000) + timedelta(microseconds=500)
+    ticks = itertools.count()
+    monkeypatch.setattr(succession_model, "utc_now", lambda: origin + timedelta(milliseconds=next(ticks)))
     scratch = tmp_path / "tmp"
     scratch.mkdir()
     monkeypatch.setenv("TMPDIR", str(scratch))
