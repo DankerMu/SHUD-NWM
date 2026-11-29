@@ -91,16 +91,27 @@ pass evidence 顶层 `no_progress_circuit` 块：
   `SCHEDULER_NO_PROGRESS_CIRCUIT_STATE_WRITE_FAILED` 日志。
 - **超出 evidence 字节预算的 pass 上该块会被整块丢弃**（它是两道字节门里第一个
   被舍的项，以保证尺寸裁决、既有键裁剪与 pass 终态都与本功能不存在时逐字相同）。
-  此时 journalctl 的聚合 WARNING 与状态文件里的计数都不受影响——按下面的 grep
+  此时写进调度器 stderr 文件的聚合 WARNING 与状态文件里的计数都不受影响——按下面的 grep
   走，别以为"没这个块=没开闸"。
 
-告警（journalctl 是当前唯一被实际消费的通道，每个开闸的完整 pass 一条聚合行）：
+人工核查（每个开闸的完整 pass 写一条聚合 WARNING）。这一行写到调度器的 stderr，而 unit 把 stderr
+改道到文件（`infra/systemd/node22/nhms-compute-scheduler.service` 的 `StandardError=append:`），
+**不进 journal**：`journalctl --user -u nhms-compute-scheduler.service` 里只有 user manager 的
+Starting / Finished 行，不带 `--user` 则什么都没有。自动告警不靠这一行，由 §6.2 的停摆探针读
+`no-progress-tracker.json` 承担（判决 `no_progress_circuit_open`）。
 
 ```bash
 # 计算控制主机，生产用户
-journalctl -u nhms-compute-scheduler.service --since "-24h" \
-  | grep SCHEDULER_NO_PROGRESS_CIRCUIT_OPEN
+ERR=/scratch/frd_muziyao/nhms-prod/workspace/scheduler/logs/nhms-compute-scheduler.err
+TZ=UTC ls -l --time-style=+%FT%TZ "$ERR"                  # 先看这个文件最后一次写入是什么时候
+grep SCHEDULER_NO_PROGRESS_CIRCUIT_OPEN "$ERR" | tail -n 3
 ```
+
+这个文件的行**没有时间戳**，文件也不轮转，所以没有"最近 24 小时"这样的时间窗：先用文件的最后修改
+时刻判断近期有没有写入，再用行内每个 subject 的 `last=<pass_id>`（pass id 形如
+`scheduler_<YYYYMMDDHH>_…`）对时间。旧行会一直留在文件里。2026-11-29 的只读实测见
+[`../receipts/2026-11-29-issue-3443-no-progress-token-location.md`](../receipts/2026-11-29-issue-3443-no-progress-token-location.md)：
+文件里的 token 行全部写于 2026-11-23 切换之前，切换以来闸没有开过。
 
 **`consecutive_passes` 数的是完整观察 pass，不是 timer tick**：早退、prelock
 阻塞、lock 争用、资源中止的 pass 既不计数也不清零（它们的候选列表本就是空的，
@@ -128,7 +139,7 @@ journalctl -u nhms-compute-scheduler.service --since "-24h" \
 ### 6.2 调度器停摆探针 `nhms-node22-scheduler-stall-health`（#2570）
 
 计算角色的 DB-free 调度器卡住时以前**没有任何出口会响**：`no_progress_circuit`
-只打一行 journal，`resource_limit_blocked` 只落产物，
+只往调度器的 stderr 文件打一行（§6.1），`resource_limit_blocked` 只落产物，
 `monitoring.py` 在没有 `DATABASE_URL` 的计算控制主机上根本起不来。本探针补上这条出口。
 
 形状与 file-provider refresh 探针同构：**本机、DB-free、只读、有界、固定优先级
@@ -247,8 +258,10 @@ state-index 自动剪枝（`nhms-scheduler-state-index-prune.service`，每日 0
 **没有失败值允许表**：systemd 对 oneshot 的取值域含 `exit-code`/`signal`/
 `timeout`/`core-dump`/`resources`/`protocol` 等，本机（#2570，2026-09-23 记录）只实测到过 `success`，
 所以判据是「非 `success` 即报」。
-处置（计算控制主机）：`journalctl --user -u nhms-compute-scheduler.service -n 200` 找上一趟的
-失败原因；`resources` 一类多半是 Slurm 侧，转
+处置（计算控制主机）：`journalctl --user -u nhms-compute-scheduler.service -n 20` 只给 systemd 的
+起止行与退出码；调度器自己的输出不进 journal，上一趟的失败原因（traceback）看
+`tail -n 200 /scratch/frd_muziyao/nhms-prod/workspace/scheduler/logs/nhms-compute-scheduler.err`。
+`resources` 一类多半是 Slurm 侧，转
 [`../failed-basin-retry.md`](../failed-basin-retry.md)。
 
 ##### stall-scheduler-not-triggering
@@ -276,8 +289,10 @@ state-index 自动剪枝（`nhms-scheduler-state-index-prune.service`，每日 0
 这是**独立兜底**：timer 照常触发、service 每次秒退不写产物时，systemd 侧四个信号
 全绿而产物断流。「service 不在跑」是结构性闸门，不靠「360 > 实测最长 193.9」的
 数值侥幸。
-处置（计算控制主机）：`journalctl --user -u nhms-compute-scheduler.service --since -6h`，找为什么
-每趟都提前 return（多半是 preflight 或 lock）。
+处置（计算控制主机）：`journalctl --user -u nhms-compute-scheduler.service --since -6h` 只能确认
+每趟的起止时刻；为什么每趟都提前 return（多半是 preflight 或 lock）要看调度器的 stdout 文件
+`/scratch/frd_muziyao/nhms-prod/workspace/scheduler/logs/nhms-compute-scheduler.log`：每趟末尾有一行
+汇总 JSON，`passes[0].status` 就是这一趟的终态（`tail -n 5` 即可）；报错在同目录的 `.err`。
 
 ##### stall-pass-limit-blocked
 
@@ -667,8 +682,12 @@ systemctl --user show nhms-compute-scheduler.timer nhms-compute-scheduler.servic
   -p Id,UnitFileState | tee /tmp/sched-after.txt
 systemctl --user show nhms-compute-scheduler.timer nhms-compute-scheduler.service \
   -p Id,ActiveState,SubState | tee /tmp/sched-after-runtime.txt
-diff /tmp/sched-before.txt /tmp/sched-after.txt && echo PROTECTED_UNCHANGED
+test -s /tmp/sched-before.txt && test -s /tmp/sched-after.txt &&
+  diff /tmp/sched-before.txt /tmp/sched-after.txt && echo PROTECTED_UNCHANGED
 ```
+
+两份快照都必须非空：`tee` 让管道的退出码取它自己的，`systemctl --user show` 失败（例如没有 user bus）
+时两份快照都是空文件，空对空的 `diff` 不能算"保护集未变"，所以先 `test -s`。
 
 `PROTECTED_UNCHANGED` 只对 `Id,UnitFileState` 判定：`ActiveState`/`SubState` 会随
 一趟 pass 起落而变（在飞时 service 是 `activating`），含进 diff 就无法机器判定。

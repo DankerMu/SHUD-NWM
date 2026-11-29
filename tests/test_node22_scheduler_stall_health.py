@@ -46,6 +46,14 @@ Issue #2969 adds the ``k``-series at the end (OpenSpec change
 boundaries, the shared preflight-blocked run, its receipt block and the writer
 parity over the whole boundary set.  Its ``/ghdc`` flip replay is likewise a
 reconstruction from the writer's ``db_free_runtime_preflight_blocked`` branch.
+
+Issue #3443 adds the ``n``-series at the end: static pins that bind the
+runbook's manual no-progress check and the verdict 4 / 7 disposals to the
+scheduler unit's ``StandardOutput=`` / ``StandardError=`` ``append:`` files,
+and the §6.2.3 snapshot diff to its non-empty guard.  They pin "the page agrees
+with the unit", not which stream carries the token; that was observed read-only
+on the compute control host (``docs/runbooks/receipts/
+2026-11-29-issue-3443-no-progress-token-location.md``).
 """
 
 from __future__ import annotations
@@ -54,7 +62,10 @@ import ast
 import json
 import os
 import re
+import shlex
+import subprocess
 import sys
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -4688,3 +4699,358 @@ def test_k11_the_runbook_documents_every_sibling_section() -> None:
     shared = text.split("##### stall-scheduler-root-blocked", 1)[1].split("##### stall-submission-stalled", 1)[0]
     for field in sorted(PREFLIGHT_BLOCKED_RUN_KEYS):
         assert f"`{field}`" in shared, field
+
+
+# ---------------------------------------------------------------------------
+# Issue #3443 -- the runbook reads the scheduler's output where the unit sends it
+# ---------------------------------------------------------------------------
+
+SCHEDULER_UNIT = UNIT_DIR / "node22" / "nhms-compute-scheduler.service"
+SCHEDULER_DROP_IN_DIR = UNIT_DIR / "node22" / "nhms-compute-scheduler.service.d"
+NO_PROGRESS_TOKEN = "SCHEDULER_NO_PROGRESS_CIRCUIT_OPEN"
+NO_PROGRESS_RECEIPT = RUNBOOK.parents[1] / "receipts" / "2026-11-29-issue-3443-no-progress-token-location.md"
+# The disposal of verdict 4, and the verdict 7 section (`evidence_stale`) whose
+# disposal used to name `journalctl --user ... --since -6h`.
+VERDICT_4_MARKER = "**4. `scheduler_service_failed`**"
+VERDICT_7_MARKER = "##### stall-evidence-stale"
+SNAPSHOT_BEFORE = "/tmp/sched-before.txt"
+SNAPSHOT_AFTER = "/tmp/sched-after.txt"
+# A path in prose ends where no character that could continue it follows.
+PATH_END = r"(?![\w./-])"
+
+NoProgressCheck = Callable[[str, str, Path], None]
+
+
+def _scheduler_output_paths(unit_text: str) -> tuple[str, str]:
+    """`(stdout file, stderr file)` of the scheduler unit's `append:` routing.
+
+    Fails loudly once either directive is no longer `append:<file>`: that is the
+    moment the runbook's manual checks must be rewritten, which is the point.
+    """
+
+    paths: list[str] = []
+    for directive in ("StandardOutput", "StandardError"):
+        values = [
+            line.strip().split("=", 1)[1]
+            for line in unit_text.splitlines()
+            if line.strip().startswith(f"{directive}=")
+        ]
+        assert len(values) == 1, f"nhms-compute-scheduler.service sets {directive}= {len(values)} times"
+        kind, _, path = values[0].partition(":")
+        assert kind == "append" and path.startswith("/"), (
+            f"{directive}={values[0]} is no longer append:<file>: the scheduler's output moved, so "
+            "stuck-detection.md §6.1 and the verdict 4 / 7 disposals must be rewritten to read it there"
+        )
+        paths.append(path)
+    return paths[0], paths[1]
+
+
+def _fenced_blocks(text: str) -> list[str]:
+    return re.findall(r"^```[^\n]*\n(.*?)^```", text, flags=re.MULTILINE | re.DOTALL)
+
+
+def _logical_commands(block: str) -> list[str]:
+    """The shell commands of a block, a command continued by `\\`, `|`, `&&` or `||` joined onto one line."""
+
+    commands: list[str] = []
+    current = ""
+    for line in block.splitlines():
+        current = f"{current} {line.strip()}" if current else line.strip()
+        if current.endswith("\\"):
+            current = current[:-1].rstrip()
+        elif not current.endswith(("|", "&&")):
+            if current:
+                commands.append(current)
+            current = ""
+    if current:
+        commands.append(current)
+    return commands
+
+
+def _expand_variables(word: str, assigned: dict[str, str]) -> str:
+    """`$NAME` / `${NAME}` replaced by a value assigned earlier in the same block; others left as they are."""
+
+    return re.sub(r"\$\{?([A-Za-z_]\w*)\}?", lambda match: assigned.get(match.group(1), match.group(0)), word)
+
+
+def _check_circuit_grep_reads_stderr_file(text: str, unit_text: str, workdir: Path) -> None:
+    """Every fenced `grep` for the token reads the unit's stderr file, literally or through a variable."""
+
+    _stdout, stderr_path = _scheduler_output_paths(unit_text)
+    checked = 0
+    for block in _fenced_blocks(text):
+        if NO_PROGRESS_TOKEN not in block:
+            continue
+        assigned: dict[str, str] = {}
+        for command in _logical_commands(block):
+            words = shlex.split(command, comments=True)
+            if len(words) == 1 and re.fullmatch(r"[A-Za-z_]\w*=.*", words[0]):
+                name, value = words[0].split("=", 1)
+                assigned[name] = value
+                continue
+            for pipeline in re.split(r"&&|\|\||;", command):
+                segments = [shlex.split(segment, comments=True) for segment in pipeline.split("|")]
+                if not any(seg[:1] == ["grep"] and any(NO_PROGRESS_TOKEN in w for w in seg) for seg in segments):
+                    continue
+                checked += 1
+                operands = {_expand_variables(word, assigned) for segment in segments for word in segment}
+                assert stderr_path in operands, (
+                    f"the runbook greps {NO_PROGRESS_TOKEN} without reading the unit's StandardError file "
+                    f"{stderr_path}: {pipeline.strip()}"
+                )
+    assert checked, f"no fenced grep for {NO_PROGRESS_TOKEN} is left in the runbook"
+
+
+def _check_no_journal_grep_for_token(text: str, unit_text: str, workdir: Path) -> None:
+    """No `journalctl ... | grep <token>` and no system-journal query of the scheduler unit, code or prose."""
+
+    joined = re.sub(r"\\\n\s*", " ", text)
+    joined = re.sub(r"(\||&&)[ \t]*\n\s*", r"\1 ", joined)
+    for line in joined.splitlines():
+        assert not re.search(r"journalctl[^\n]*\|\s*grep[^\n]*SCHEDULER_NO_PROGRESS_CIRCUIT", line), (
+            f"the runbook greps the journal for the no-progress token, which the unit routes to a file: {line}"
+        )
+        for invocation in re.findall(r"journalctl\b[^|`;\n]*", line):
+            if "nhms-compute-scheduler" in invocation:
+                assert "--user" in invocation.split(), (
+                    f"a journalctl query of the scheduler's user unit without --user reads nothing: {invocation}"
+                )
+
+
+def _disposal(text: str, marker: str) -> str:
+    """The `处置` paragraph of the section that starts at `marker` (up to the next heading)."""
+
+    assert text.count(marker) == 1, f"{marker!r} occurs {text.count(marker)} times in the runbook"
+    section = re.split(r"^#{1,6} ", text.split(marker, 1)[1], maxsplit=1, flags=re.MULTILINE)[0]
+    assert section.count("处置（") == 1, f"the section at {marker!r} has {section.count('处置（')} disposals"
+    return section.split("处置（", 1)[1].split("\n\n", 1)[0]
+
+
+def _check_verdict_4_disposal_names_stderr_file(text: str, unit_text: str, workdir: Path) -> None:
+    _stdout, stderr_path = _scheduler_output_paths(unit_text)
+    assert re.search(re.escape(stderr_path) + PATH_END, _disposal(text, VERDICT_4_MARKER)), (
+        f"the verdict 4 disposal no longer names the unit's StandardError file {stderr_path}"
+    )
+
+
+def _check_verdict_7_disposal_names_stdout_file(text: str, unit_text: str, workdir: Path) -> None:
+    stdout_path, _stderr = _scheduler_output_paths(unit_text)
+    assert re.search(re.escape(stdout_path) + PATH_END, _disposal(text, VERDICT_7_MARKER)), (
+        f"the verdict 7 disposal no longer names the unit's StandardOutput file {stdout_path}"
+    )
+
+
+def _snapshot_diff_command(text: str) -> str:
+    """The logical command of §6.2.3 that ends in `echo PROTECTED_UNCHANGED`, continuations joined."""
+
+    blocks = [block for block in _fenced_blocks(text) if "echo PROTECTED_UNCHANGED" in block]
+    assert len(blocks) == 1, f"{len(blocks)} code blocks echo PROTECTED_UNCHANGED"
+    commands = [command for command in _logical_commands(blocks[0]) if "echo PROTECTED_UNCHANGED" in command]
+    assert len(commands) == 1, commands
+    return commands[0]
+
+
+def _check_snapshot_diff_text(text: str, unit_text: str, workdir: Path) -> None:
+    """Both snapshots are `test -s`-ed before the `diff`, in one `&&` chain ending in the echo."""
+
+    command = _snapshot_diff_command(text)
+    steps = [step.strip() for step in command.split("&&")]
+    assert not [step for step in steps if re.search(r"[;|]", step)], f"not a plain && chain: {command}"
+    assert steps[-1] == "echo PROTECTED_UNCHANGED", command
+    diffs = [index for index, step in enumerate(steps) if step == f"diff {SNAPSHOT_BEFORE} {SNAPSHOT_AFTER}"]
+    assert len(diffs) == 1, f"no single diff of the two snapshots: {command}"
+    guards = steps[: diffs[0]]
+    assert f"test -s {SNAPSHOT_BEFORE}" in guards, f"the before snapshot is not test -s-ed before the diff: {command}"
+    assert f"test -s {SNAPSHOT_AFTER}" in guards, f"the after snapshot is not test -s-ed before the diff: {command}"
+
+
+def _run_snapshot_diff(command: str, workdir: Path, before: str, after: str) -> list[str]:
+    """Run the runbook's command with both snapshot paths rewritten into `workdir`; return its stdout lines."""
+
+    workdir.mkdir(parents=True, exist_ok=True)
+    before_file, after_file = workdir / "before.txt", workdir / "after.txt"
+    before_file.write_text(before)
+    after_file.write_text(after)
+    rewritten = command.replace(SNAPSHOT_BEFORE, shlex.quote(str(before_file)))
+    rewritten = rewritten.replace(SNAPSHOT_AFTER, shlex.quote(str(after_file)))
+    assert "/tmp/sched-" not in rewritten, f"refusing to run against the real snapshots: {rewritten}"
+    result = subprocess.run(
+        ["bash", "-c", rewritten], cwd=workdir, capture_output=True, text=True, timeout=30, check=False
+    )
+    return result.stdout.splitlines()
+
+
+# `systemctl --user show ... -p Id,UnitFileState` output, and the same after an enablement change.
+SNAPSHOT = (
+    "Id=nhms-compute-scheduler.timer\nUnitFileState=enabled\n\n"
+    "Id=nhms-compute-scheduler.service\nUnitFileState=static\n"
+)
+SNAPSHOT_CASES = {
+    "both_empty": ("", "", False),
+    "equal_non_empty": (SNAPSHOT, SNAPSHOT, True),
+    "different_non_empty": (SNAPSHOT, SNAPSHOT.replace("=enabled", "=disabled"), False),
+}
+
+
+def _snapshot_run_check(case: str) -> NoProgressCheck:
+    before, after, unchanged = SNAPSHOT_CASES[case]
+
+    def check(text: str, unit_text: str, workdir: Path) -> None:
+        stdout = _run_snapshot_diff(_snapshot_diff_command(text), workdir / case, before, after)
+        printed = "PROTECTED_UNCHANGED" in stdout
+        assert printed is unchanged, (
+            f"{case}: the §6.2.3 command {'did not print' if unchanged else 'printed'} PROTECTED_UNCHANGED"
+        )
+
+    return check
+
+
+def _check_receipt_link_resolves(text: str, unit_text: str, workdir: Path) -> None:
+    targets = re.findall(r"\]\(([^)\s#]*issue-3443[^)\s#]*)\)", text)
+    assert targets, "the runbook no longer links the #3443 receipt"
+    for target in targets:
+        assert (RUNBOOK.parent / target).is_file(), f"the runbook links {target}, which does not exist"
+    assert NO_PROGRESS_RECEIPT.resolve() in {(RUNBOOK.parent / target).resolve() for target in targets}
+
+
+def _check_unit_routing(text: str, unit_text: str, workdir: Path) -> None:
+    _scheduler_output_paths(unit_text)
+
+
+NO_PROGRESS_CHECKS: dict[str, NoProgressCheck] = {
+    "unit_routing": _check_unit_routing,
+    "circuit_grep_reads_stderr": _check_circuit_grep_reads_stderr_file,
+    "no_journal_grep": _check_no_journal_grep_for_token,
+    "verdict_4_names_stderr": _check_verdict_4_disposal_names_stderr_file,
+    "verdict_7_names_stdout": _check_verdict_7_disposal_names_stdout_file,
+    "snapshot_text": _check_snapshot_diff_text,
+    **{f"snapshot_run_{case}": _snapshot_run_check(case) for case in SNAPSHOT_CASES},
+    "receipt_link": _check_receipt_link_resolves,
+}
+
+
+def _run_no_progress_check(name: str, tmp_path: Path) -> None:
+    NO_PROGRESS_CHECKS[name](RUNBOOK.read_text(), SCHEDULER_UNIT.read_text(), tmp_path)
+
+
+def test_n1_the_scheduler_unit_sends_stdout_and_stderr_to_append_files() -> None:
+    """The binding's source of truth: the tracked unit, not overridden by a drop-in, emitting this token."""
+
+    from services.orchestrator import scheduler_no_progress
+
+    stdout_path, stderr_path = _scheduler_output_paths(SCHEDULER_UNIT.read_text())
+
+    assert stdout_path.endswith("/nhms-compute-scheduler.log")
+    assert stderr_path.endswith("/nhms-compute-scheduler.err")
+    drop_ins = sorted(SCHEDULER_DROP_IN_DIR.glob("*.conf"))
+    assert drop_ins
+    for drop_in in drop_ins:
+        overrides = [line for line in _directive_lines(drop_in) if line.startswith(("StandardOutput", "StandardError"))]
+        assert overrides == [], f"{drop_in.name} reroutes the scheduler's output: {overrides}"
+    assert scheduler_no_progress.CIRCUIT_OPEN_LOG_TOKEN == NO_PROGRESS_TOKEN
+
+
+def test_n2_the_manual_circuit_check_greps_the_units_stderr_file(tmp_path: Path) -> None:
+    _run_no_progress_check("circuit_grep_reads_stderr", tmp_path)
+
+
+def test_n3_no_journal_grep_for_the_token_and_no_system_journal_query(tmp_path: Path) -> None:
+    _run_no_progress_check("no_journal_grep", tmp_path)
+
+
+@pytest.mark.parametrize("check", ["verdict_4_names_stderr", "verdict_7_names_stdout"])
+def test_n4_the_verdict_4_and_7_disposals_name_the_units_files(check: str, tmp_path: Path) -> None:
+    _run_no_progress_check(check, tmp_path)
+
+
+@pytest.mark.parametrize("check", ["snapshot_text", *(f"snapshot_run_{case}" for case in SNAPSHOT_CASES)])
+def test_n5_an_empty_snapshot_cannot_print_protected_unchanged(check: str, tmp_path: Path) -> None:
+    """The text pin and the shell semantics: run under bash against temp snapshots, never /tmp/sched-*."""
+
+    _run_no_progress_check(check, tmp_path)
+
+
+def test_n6_the_runbook_links_the_token_location_receipt(tmp_path: Path) -> None:
+    _run_no_progress_check("receipt_link", tmp_path)
+
+
+# Each mutant: (which file, regex, replacement, the checks it must turn red).
+# D8 and D9 go beyond the brief's table: no other mutant reaches the stdout half of n4
+# or the `--user` half of n3 (D1 trips n3's pipe assertion first).
+NO_PROGRESS_MUTANTS: dict[str, tuple[str, str, str, tuple[str, ...]]] = {
+    "D1_section_6_1_back_to_the_journal_grep": (
+        "runbook",
+        # From the `ERR=` line through the grep line, whatever sits between them inside the block.
+        r'^ERR=.*\n(?:(?!```).*\n)*?^grep SCHEDULER_NO_PROGRESS_CIRCUIT_OPEN "\$ERR" \| tail -n 3$',
+        'journalctl -u nhms-compute-scheduler.service --since "-24h" \\\n  | grep SCHEDULER_NO_PROGRESS_CIRCUIT_OPEN',
+        ("circuit_grep_reads_stderr", "no_journal_grep"),
+    ),
+    "D2_err_assigned_another_path": (
+        "runbook",
+        r"^ERR=\S+$",
+        "ERR=/scratch/frd_muziyao/nhms-prod/workspace/scheduler/logs/nhms-compute-scheduler.log",
+        ("circuit_grep_reads_stderr",),
+    ),
+    "D3_unit_stderr_file_renamed": (
+        "unit",
+        r"nhms-compute-scheduler\.err$",
+        "nhms-compute-scheduler.stderr",
+        ("circuit_grep_reads_stderr", "verdict_4_names_stderr"),
+    ),
+    "D4_unit_stderr_back_to_the_journal": (
+        "unit",
+        r"^StandardError=append:\S+$",
+        "StandardError=journal",
+        ("unit_routing",),
+    ),
+    "D5_snapshot_guard_removed": (
+        "runbook",
+        r"^test -s /tmp/sched-before\.txt && test -s /tmp/sched-after\.txt &&\n  diff",
+        "diff",
+        ("snapshot_text", "snapshot_run_both_empty"),
+    ),
+    "D6_verdict_4_disposal_back_to_journalctl_only": (
+        "runbook",
+        r"处置（计算控制主机）：`journalctl --user -u nhms-compute-scheduler\.service -n 20`[^。]*。\n",
+        "处置（计算控制主机）：`journalctl --user -u nhms-compute-scheduler.service -n 200` 找上一趟的\n失败原因；",
+        ("verdict_4_names_stderr",),
+    ),
+    "D7_receipt_link_target_renamed": (
+        "runbook",
+        r"\]\(\.\./receipts/2026-11-29-issue-3443-no-progress-token-location\.md\)",
+        "](../receipts/2026-11-29-issue-3443-no-progress-token.md)",
+        ("receipt_link",),
+    ),
+    "D8_verdict_7_disposal_back_to_journalctl_only": (
+        "runbook",
+        r"处置（计算控制主机）：`journalctl --user -u nhms-compute-scheduler\.service --since -6h`[\s\S]*?`\.err`。",
+        "处置（计算控制主机）：`journalctl --user -u nhms-compute-scheduler.service --since -6h`，找为什么\n"
+        "每趟都提前 return（多半是 preflight 或 lock）。",
+        ("verdict_7_names_stdout",),
+    ),
+    "D9_verdict_4_journal_query_without_user": (
+        "runbook",
+        r"`journalctl --user -u nhms-compute-scheduler\.service -n 20`",
+        "`journalctl -u nhms-compute-scheduler.service -n 20`",
+        ("no_journal_grep",),
+    ),
+}
+
+
+def _apply_no_progress_mutant(mutant: str, text: str, unit_text: str) -> tuple[str, str]:
+    target, pattern, replacement, _red = NO_PROGRESS_MUTANTS[mutant]
+    source = text if target == "runbook" else unit_text
+    mutated, count = re.subn(pattern, lambda _match: replacement, source, flags=re.MULTILINE)
+    assert count == 1 and mutated != source, f"mutant {mutant} no longer applies to the {target} ({count} matches)"
+    return (mutated, unit_text) if target == "runbook" else (text, mutated)
+
+
+@pytest.mark.parametrize("mutant", sorted(NO_PROGRESS_MUTANTS))
+def test_n7_each_mutant_turns_its_checks_red(mutant: str, tmp_path: Path) -> None:
+    """Red proof on in-memory copies: the tracked runbook and unit are never written."""
+
+    text, unit_text = _apply_no_progress_mutant(mutant, RUNBOOK.read_text(), SCHEDULER_UNIT.read_text())
+    for check in NO_PROGRESS_MUTANTS[mutant][3]:
+        match = "is no longer append:" if check == "unit_routing" else None
+        with pytest.raises(AssertionError, match=match):
+            NO_PROGRESS_CHECKS[check](text, unit_text, tmp_path / check)
