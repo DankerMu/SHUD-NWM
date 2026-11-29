@@ -1,7 +1,10 @@
 # direct-grid-binding-contract Specification
 
 ## Purpose
-TBD - created by archiving change direct-grid-forcing. Update Purpose after archive.
+Define the contract a direct-grid model asset satisfies before forcing can be produced: every SHUD forcing station
+bound to exactly one canonical grid cell, manifest identities for binding, model input package, `.sp.att`, source
+scope and grid signature, and `.sp.att` forcing ownership consistent with the bindings. The manifest is the authority
+over any database mirror, and any violation blocks readiness without falling back to IDW weights.
 
 ## Requirements
 

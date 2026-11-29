@@ -1,7 +1,11 @@
 # direct-grid-binding-artifact Specification
 
 ## Purpose
-TBD - created by archiving change forcing-mapping-asset-build. Update Purpose after archive.
+Define the direct-grid binding and manifest that the mapping builder emits: fields that parse through the direct-grid
+contract parser, checksum-consistent manifest and binding artifact, immutable station ids, safe collision-free forcing
+filenames, and station coordinates equal to the registered cell centre under 12-decimal rounding in a declared WGS84
+basis. The builder fails closed on mismatch and emits no artifact or database row that belongs to the runtime forcing
+producer.
 
 ## Requirements
 

@@ -1,7 +1,10 @@
 # diagnostic-script-production-retirement Specification
 
 ## Purpose
-TBD - created by archiving change m24-multibasin-continuous-daemon-live. Update Purpose after archive.
+Keep the QHH diagnostic scripts out of the production path: a guardrail test fails if the scheduler or chain would
+invoke them, retained scripts are marked diagnostic-only with a stated smoke command and pass condition, and the
+production runtime manifest is assembled by the chain with the selected initial state and init mode rather than by the
+QHH manifest script's hardcoded packaged state.
 ## Requirements
 ### Requirement: An enforceable guardrail proves production excludes QHH scripts
 A guardrail artifact (test) SHALL prove that the production scheduler/chain path does not invoke QHH

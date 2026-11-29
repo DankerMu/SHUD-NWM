@@ -1,7 +1,10 @@
 # best-available-selection Specification
 
 ## Purpose
-TBD - created by archiving change m2-analysis-warm-start. Update Purpose after archive.
+Record which meteorological source each analysis time step actually used: after an analysis run,
+`met.best_available_selection` is upserted per time step and variable with the selected source, source cycle, fallback
+order and quality flag. A query endpoint filters by time range and variable and leaves gaps visible, and the fallback
+order follows a time-window policy in which ERA5 is the authority for historical data.
 ## Requirements
 ### Requirement: Best Available Selection Write
 系统 SHALL 在 analysis run 完成后写入 met.best_available_selection，记录每个时间步实际使用的数据源。

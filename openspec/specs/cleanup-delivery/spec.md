@@ -1,7 +1,10 @@
 # cleanup-delivery Specification
 
 ## Purpose
-TBD - created by archiving change m35-frontend-modernization. Update Purpose after archive.
+Fix the delivery shape of the frontend as a Vite single-page app: no legacy standalone HTML,
+`apps/frontend/index.html` as the SPA entry, FastAPI serving `apps/frontend/dist/` with an SPA fallback route, a CI
+step that installs, builds and tests the frontend, a gzip bundle-size budget, and an `.env.example` whose defaults
+start the dev server.
 ## Requirements
 ### Requirement: Legacy file removal
 The system SHALL delete the legacy standalone `apps/frontend/monitoring.html` after migration. The legacy `apps/frontend/index.html` SHALL be replaced by the Vite SPA entry `apps/frontend/index.html` (a minimal HTML file that loads the React app bundle). The Vite entry file MUST NOT be deleted.

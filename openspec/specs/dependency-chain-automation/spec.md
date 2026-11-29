@@ -1,7 +1,11 @@
 # dependency-chain-automation Specification
 
 ## Purpose
-TBD - created by archiving change m3-slurm-nationalization. Update Purpose after archive.
+Define how the orchestrator drives one forecast cycle per `(source, cycle_time)` through its Slurm stages: lazy
+one-at-a-time submission after polling `sacct`, a `pipeline_job` record and status events per stage, per-stage failure
+states that stop downstream submission, crash recovery from persisted state, and independent concurrent cycles. A
+mixed-cohort forced-resubmit veto emits one bounded typed record in scheduler evidence without changing eligibility or
+the journal.
 ## Requirements
 ### Requirement: Five-stage lazy submit orchestration
 

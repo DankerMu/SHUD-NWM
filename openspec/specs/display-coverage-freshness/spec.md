@@ -1,7 +1,11 @@
 # display-coverage-freshness Specification
 
 ## Purpose
-TBD - created by archiving change display-coverage-residual-debt. Update Purpose after archive.
+Keep `hydro.run_display_coverage` truthful and its staleness observable on node-27: publishing does not make refreshed
+coverage stale, a refresh refuses to zero a populated row inside the retention window unless forced, batch refresh
+isolates per-run failures and refusals, and a read-only freshness check alerts when the national catalog's covered
+frontier falls behind ingest. It also fixes exit-code attribution, governance registration of the check's units, and
+per-phase autopipe tick logging.
 
 ## Requirements
 

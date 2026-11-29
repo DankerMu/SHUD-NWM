@@ -1,7 +1,10 @@
 # archive-status-semantics Specification
 
 ## Purpose
-TBD - created by archiving change governance-7-structural-entropy-controls. Update Purpose after archive.
+Define how archived and superseded docs and OpenSpec material declare machine-readable status, supersession and
+current-authority metadata, so audits and agents can tell historical evidence from current instructions. The entropy
+audit allowlists only findings whose markers are complete, keeps unmarked or partially marked material visible for
+triage, and repository guidance directs agents to current authority first.
 
 ## Requirements
 

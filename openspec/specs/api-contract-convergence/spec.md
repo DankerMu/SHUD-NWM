@@ -1,7 +1,11 @@
 # api-contract-convergence Specification
 
 ## Purpose
-TBD - created by archiving change m7-second-review-remediation. Update Purpose after archive.
+Reconcile the documented and the implemented API surface: one prefix strategy between OpenAPI paths and servers,
+request and response shapes that match backend routes, route-set drift tests in both directions, declared error
+responses that correspond to reachable raise sites, and an explicit response model on every JSON route. Frontend
+base-URL configuration and generated types stay executable against that contract, and unimplemented display lineage
+routes are not presented as delivered.
 
 ## Requirements
 

@@ -1,7 +1,10 @@
 # basins-runtime-consumption Specification
 
 ## Purpose
-TBD - created by archiving change m9-basins-model-assets. Update Purpose after archive.
+Guarantee that imported Basins models are consumable end to end: a Basins-backed model package stages into a SHUD run
+workspace under dry-run without a live solver, model and river-segment endpoints expose the imported assets once a
+model is explicitly activated, and model detail responses, OpenAPI and generated frontend types carry real asset
+metadata for the asset-management page instead of placeholder data.
 ## Requirements
 ### Requirement: Basins packages are consumable by SHUD runtime staging
 

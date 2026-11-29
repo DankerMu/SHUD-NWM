@@ -1,7 +1,11 @@
 # authority-table-planner-hygiene Specification
 
 ## Purpose
-TBD - created by archiving change authority-stats-hygiene-trgm-equality-trap. Update Purpose after archive.
+Keep query plans on the `core`, `met` and `hydro` authority tables sound: the node-27 ingest tick re-analyzes
+non-hypertable tables whose planner statistics were wiped, core identity tables carry per-table autoanalyze settings,
+and identifier columns carry no bare-column trigram GIN that equality lookups can select. The river-segment trigram
+index lives on a `lower()` expression, the station one is dropped, and both migrations are idempotent and never block
+readers.
 ## Requirements
 ### Requirement: Authority tables MUST regain planner statistics after a statistics wipe without operator action
 

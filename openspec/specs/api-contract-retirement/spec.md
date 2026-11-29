@@ -1,7 +1,10 @@
 # api-contract-retirement Specification
 
 ## Purpose
-TBD - created by archiving change governance-5-e3-api-contract-retirement. Update Purpose after archive.
+Define the preconditions for deprecating or removing a legacy-looking API route: an inventory of frontend, backend,
+OpenAPI, generated-type, doc and test consumers, a documented replacement route or compatibility policy before
+consumers migrate, and OpenAPI plus generated frontend types updated in the same slice. A compatibility endpoint that
+current consumers still use stays active contract surface, not dead code.
 ## Requirements
 ### Requirement: Legacy-looking API contracts require consumer inventory
 

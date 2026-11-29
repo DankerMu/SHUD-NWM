@@ -1,7 +1,10 @@
 # active-document-entropy-burndown Specification
 
 ## Purpose
-TBD - created by archiving change governance-7-structural-entropy-controls. Update Purpose after archive.
+Keep legacy display route aliases and retired active-tree paths out of current instructions: every mention in an
+active spec, current doc or source comment either uses the current authority or is marked as redirect alias,
+compatibility or historical context that the entropy audit can classify. Cleanup preserves historical evidence with
+status metadata rather than deleting it to lower finding counts.
 
 ## Requirements
 
