@@ -1,7 +1,7 @@
 # legacy-display-page-retirement Specification
 
 ## Purpose
-Keep the list-based hydro-met page retired: `HydroMetPage` and its list, search, pagination and filter modules do not
+Keep the list-based hydro-met page retired: the page component and its list, search, pagination and filter modules do not
 exist in the frontend, and feature discovery happens through map layers and click popups. The honest-display loaders
 for river forecasts and station series remain and are reused by the popups, and route tests assert the single-page map
 model.

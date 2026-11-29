@@ -1,7 +1,7 @@
 # hydro-met-mvp-ui Specification
 
 ## Purpose
-Define the hydrology and meteorology display entry at `/`, with `/hydro-met` as a redirect alias: it bootstraps from
+Define the hydrology and meteorology display entry at `/`, which the legacy path only redirects to: it bootstraps from
 the latest display product, shows station forcing curves and river-segment `q_down` discharge curves from the API for
 the selected item, and renders explicit unavailable, truncated or shorter-horizon states without synthetic data.
 Require component tests and a browser smoke for these interactions.
