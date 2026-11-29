@@ -78,10 +78,20 @@ curl -s http://127.0.0.1:8080/health
 计算主机共用的 `.venv`（Python 3.11.x，经 NFS 被两台主机上的 Slurm 作业和 scheduler 定时器共用）**禁止** `uv sync` 与任何会重建环境的 `uv run` 变体：
 用钉住的解释器 `/scratch/frd_muziyao/NWM/.venv/bin/python -m scripts.canonical_precip_copyback_backfill`。
 
-调度器 timer 的周期（5 min）短于单 pass（约 7.5 min），passes 背靠背，**自然空窗不存在**，必须停 timer：
+调度器 timer 的周期是 5 min（`OnUnitActiveSec=5min`，`infra/systemd/node22/nhms-compute-scheduler.timer`）。
+一趟 pass 的时长随负载变（计算主机 `w3`/`w2`）：
+
+- 有新周期要处理时一趟以小时计：两个源都有新周期的 pass 为 98–114 min（#3344，2026-11-25/26）。这样的
+  一趟结束后下一趟立刻开始，没有空窗。
+- 没有新周期要处理时一趟约 70 s，两趟之间的间隙中位 4 min 45 s（计算控制主机 journal，
+  2026-11-28T13:00Z–2026-11-29T04:00Z：139 趟里 138 趟在 67–119 s 之间，另一趟 72 min）。
+
+这个间隙短于回填实际用过的窗口（2026-09-06 为 7 min，原 node-22 主机），下一趟会不会变长也事先不知道，
+**不能当静默窗口用**，必须停 timer：
 
 ```bash
 cd /scratch/frd_muziyao/NWM
+grep -n '^NHMS_SCHEDULER_LOOKBACK_HOURS=' infra/env/compute.scheduler-dbfree.env   # 回看窗口（小时）：停 timer 的时长要远小于它
 # 先确认没有 `node22-run-cycle-once.sh` 在跑（`pgrep -u "$(id -u)" -f '^(/[^ ]*/)?bash( -[^ ]+)* [^ ]*node22-run-cycle-once\.sh( |$)'` 为空）——它结束时会自动恢复 timer，会打穿本窗口
 pgrep -u "$(id -u)" -f '^(/[^ ]*/)?bash( -[^ ]+)* [^ ]*node22-run-cycle-once\.sh( |$)'                                 # 必须无输出
 systemctl --user is-active nhms-scheduler-state-index-prune.service            # 必须是 inactive 或 failed（state-index 自动剪枝在跑就等它结束，它结束时也会恢复 timer）
@@ -109,7 +119,13 @@ systemctl --user start nhms-compute-scheduler.timer
 - 第一遍汇总 `totals.copied > 0`、`totals.failed == 0`；
 - **第二遍** `totals.copied == 0 && totals.failed == 0`，且逐条 `status ∈ {ok, no_precip_products}`
   （缺降水产物的周期记 `no_precip_products` 且三计数全 0，「全 skipped」按构造不成立）；
-- 窗口时长要远小于 `NHMS_SCHEDULER_LOOKBACK_HOURS`（96），否则可能真丢周期；receipt 记 stop/start 时刻与窗口时长；
+- 窗口时长要远小于调度器的回看窗口 `NHMS_SCHEDULER_LOOKBACK_HOURS`，否则可能真丢周期；receipt 记 stop/start
+  时刻与窗口时长。
+  - 界限只是 lookback，不加 `NHMS_SCHEDULER_CYCLE_LAG_HOURS`：每趟的候选窗口止于「当前时刻 − lag」、跨度是
+    lookback（`services/orchestrator/scheduler_discovery.py` 的 `discover_cycles`）。lag 只把窗口整体后移，
+    不让它变宽。
+  - 不照抄数字：模板 `infra/env/compute.scheduler-dbfree.env.example` 自 2026-09-22 起是 32；生效值由上面
+    代码块开头、停 timer 之前的那条 `grep` 读出。
 - 重启后首个 pass 对窗口内结束作业做 reconcile 是**预期**事件，不是故障。
 
 容量：每源每周期 `prcp_rate_or_amount/` 约 66 MB（gfs 56 个 `.nc`、IFS 53 个）。回填前后各记一次
