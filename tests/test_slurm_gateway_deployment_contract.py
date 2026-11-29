@@ -10,10 +10,13 @@ inline credential value; the compute role's runbook §3.2.2 executable block:
 - creates the secret at mode 0600 BEFORE any token bytes are written, then
   generates the credential with the exact active interpreter of the compute hosts via
   ``secrets.token_urlsafe`` written DIRECTLY into the 0600 file;
-- resets the inherited EnvironmentFile list, explicitly re-adds the live base
-  env (compute.host.env for the gateway, compute.scheduler-dbfree.env for the
-  scheduler drop-in) BEFORE the same scratch secret path, sets the live
-  loopback 8090 URL;
+- installs BOTH drop-ins (``install -m 0600``) from their tracked copies under
+  ``infra/systemd/node22/`` — the paths and sha256 ``MANIFEST.json`` pins — and
+  types neither out by hand (#3445: a hand-written heredoc was a second source
+  that drifted from the tracked copy); the tracked copies reset the inherited
+  EnvironmentFile list, explicitly re-add the live base env (compute.host.env
+  for the gateway, compute.scheduler-dbfree.env for the scheduler drop-in)
+  BEFORE the same scratch secret path, and set the live loopback 8090 URL;
 - verifies the EFFECTIVE EnvironmentFiles of BOTH units resolve BOTH their live
   base env AND the shared scratch secret via path-only ``grep -F`` checks
   (paths only, never values);
@@ -48,13 +51,20 @@ inline credential value; the compute role's runbook §3.2.2 executable block:
 This is a STATIC source oracle over the tracked files: it parses the fenced
 bash blocks (not whole-section substring search), distinguishes executable
 lines from comments/prose, and additionally pins the EXECUTABLE OPENER lines
-(``cat > ... <<'EOF'``, ``token_probe() {``, ``ACTIVE_PY - <<'PY'``, restore
-function declaration) so a commented-out heredoc/function opener cannot pass
-while its body is treated as executable.
+(the two drop-in ``install`` commands, ``token_probe() {``,
+``ACTIVE_PY - <<'PY'``, restore function declaration) so a commented-out
+heredoc/function opener cannot pass while its body is treated as executable.
+The drop-in ``install`` lines are also RUN (in a temp ``HOME``) to prove they
+produce the manifest-pinned bytes at mode 0600.
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
+import re
+import shlex
+import stat
 import subprocess
 from pathlib import Path
 
@@ -77,6 +87,18 @@ ACTIVE_PY = "/scratch/frd_muziyao/NWM/.venv/bin/python"
 GATEWAY_UNIT = "infra/systemd/nhms-slurm-gateway.service"
 SCHEDULER_DROPIN = "10-slurm-gateway-token.conf"
 GATEWAY_DROPIN = "10-node22-live.conf"
+# The two drop-ins the rollout installs, keyed like MANIFEST.json's
+# `deployed_relative_path` (relative to the user unit dir).
+SCHEDULER_DROPIN_DEPLOYED = f"nhms-compute-scheduler.service.d/{SCHEDULER_DROPIN}"
+GATEWAY_DROPIN_DEPLOYED = f"nhms-slurm-gateway.service.d/{GATEWAY_DROPIN}"
+DROPINS_DEPLOYED = (SCHEDULER_DROPIN_DEPLOYED, GATEWAY_DROPIN_DEPLOYED)
+UNIT_MANIFEST = "infra/systemd/node22/MANIFEST.json"
+# The production checkout the rollout installs from, and the user unit dir it
+# installs into (`$HOME` stays literal: the runbook never assigns it).
+PROD_CHECKOUT = "/scratch/frd_muziyao/NWM"
+USER_UNIT_DIR = "$HOME/.config/systemd/user"
+# The block's own variables the drop-in install lines are written with.
+DROPIN_INSTALL_VARS = ("TRACKED_UNITS", "GATEWAY_DROPIN_DIR")
 # #1103 moved §3.1.4/§3.2/§3.3/§3.4 into this sub-runbook; §3.2.2 (the rollout
 # block this suite pins) went with them.
 RUNBOOK = "docs/runbooks/production-ops/gateway-and-services.md"
@@ -217,6 +239,88 @@ def _join_executable(blocks: list[str]) -> str:
     return "\n".join(line for block in blocks for line in _executable_lines(block))
 
 
+def _logical_commands(blocks: list[str]) -> list[str]:
+    """Executable lines with backslash continuations joined into one command each."""
+    out: list[str] = []
+    pending = ""
+    for line in (line for block in blocks for line in _executable_lines(block)):
+        if line.endswith("\\"):
+            pending += line[:-1].rstrip() + " "
+            continue
+        out.append(pending + line)
+        pending = ""
+    if pending:
+        out.append(pending.rstrip())
+    return out
+
+
+def _manifest_entry(deployed_relative_path: str) -> dict[str, str]:
+    """The single MANIFEST.json entry deployed at ``deployed_relative_path``."""
+    entries = [
+        entry
+        for entry in json.loads(_read(UNIT_MANIFEST))["entries"]
+        if entry["deployed_relative_path"] == deployed_relative_path
+    ]
+    assert len(entries) == 1, f"{UNIT_MANIFEST}: expected one entry for {deployed_relative_path}, got {entries}"
+    return entries[0]
+
+
+def _directive_lines(relative: str) -> str:
+    """Directive lines of a tracked unit file: blank lines and ``#``/``;`` comments dropped."""
+    return "\n".join(
+        stripped
+        for line in _read(relative).splitlines()
+        if (stripped := line.strip()) and not stripped.startswith(("#", ";"))
+    )
+
+
+def _block_assignments(commands: list[str]) -> dict[str, str]:
+    """Values of the block's own ``TRACKED_UNITS=`` / ``GATEWAY_DROPIN_DIR=`` (each assigned once)."""
+    values: dict[str, str] = {}
+    for name in DROPIN_INSTALL_VARS:
+        hits = [command for command in commands if command.startswith(f"{name}=")]
+        assert len(hits) == 1, f"{name}= must be assigned exactly once in the rollout block, got {hits}"
+        (values[name],) = shlex.split(hits[0][len(name) + 1 :])
+    return values
+
+
+def _expand(word: str, values: dict[str, str]) -> str:
+    for name, value in values.items():
+        word = word.replace("${" + name + "}", value).replace("$" + name, value)
+    return word
+
+
+def _dropin_installs(commands: list[str], values: dict[str, str]) -> dict[str, list[tuple[int, str | None, str]]]:
+    """Per drop-in, ``(command index, mode, resolved source)`` of every file ``install``
+    whose destination resolves to ``$HOME/.config/systemd/user/<deployed_relative_path>``.
+
+    Selection is by DESTINATION only (the fence/pointer/secret lines are
+    ``install -m 0600 /dev/null ...`` too); source and mode are reported as written.
+    """
+    found: dict[str, list[tuple[int, str | None, str]]] = {deployed: [] for deployed in DROPINS_DEPLOYED}
+    for index, command in enumerate(commands):
+        if not command.startswith("install "):
+            continue
+        words = shlex.split(command)[1:]
+        if "-d" in words:
+            continue
+        mode: str | None = None
+        positional: list[str] = []
+        while words:
+            word = words.pop(0)
+            if word == "-m" and words:
+                mode = words.pop(0)
+            else:
+                positional.append(word)
+        if len(positional) != 2:
+            continue
+        source, destination = (_expand(word, values) for word in positional)
+        for deployed in DROPINS_DEPLOYED:
+            if destination == f"{USER_UNIT_DIR}/{deployed}":
+                found[deployed].append((index, mode, source))
+    return found
+
+
 # ---------------------------------------------------------------------------
 # 1. generic systemd unit: active placeholder EnvironmentFile, no secrets
 # ---------------------------------------------------------------------------
@@ -288,25 +392,25 @@ def test_rollout_backup_uses_separate_root_and_pointer_files_atomic_0600() -> No
     assert 'BACKUP_POINTER="$HOME/.config/systemd/user/gateway-rollout-backup"' in ordered
 
 
-def test_rollout_has_backup_before_gateway_environment_reset_and_secret() -> None:
+def test_rollout_has_backup_before_dropin_installs_and_secret() -> None:
     """Backup precedes every overwrite: root/pointer/state, then writes."""
     ordered = _join_executable(_rollout_bash_blocks())
     backup_marker = "BACKUP_ROOT="
     secret_marker = "secrets.token_urlsafe"
-    gateway_reset = (
-        "EnvironmentFile=\n"
-        f"EnvironmentFile={GATEWAY_BASE_ENV}\n"
-        f"EnvironmentFile={SECRET_PATH}"
-    )
     assert ordered.index(backup_marker) < ordered.index(secret_marker), (
         "backup must precede secret generation"
     )
     assert ordered.index(".state") < ordered.index(secret_marker), (
         "per-path absence/presence snapshot must precede secret generation"
     )
-    assert ordered.index(backup_marker) < ordered.index(gateway_reset), (
-        "backup must precede the gateway EnvironmentFile reset"
-    )
+    commands = _logical_commands(_rollout_only_blocks())
+    backup_index = next(i for i, command in enumerate(commands) if command.startswith(backup_marker))
+    state_index = next(i for i, command in enumerate(commands) if ".state" in command)
+    for deployed, hits in _dropin_installs(commands, _block_assignments(commands)).items():
+        assert hits, f"no executable install of the {deployed} drop-in"
+        for index, _mode, _source in hits:
+            assert backup_index < index, f"backup must precede the {deployed} install"
+            assert state_index < index, f"per-path snapshot must precede the {deployed} install"
 
 
 def test_rollout_creates_secret_0600_before_token_bytes_then_exact_python() -> None:
@@ -335,46 +439,35 @@ def test_rollout_creates_secret_0600_before_token_bytes_then_exact_python() -> N
     assert f">> {SECRET_PATH}" not in ordered, "credential file must be overwritten, not appended"
 
 
-GATEWAY_DROPIN_OPENER = 'cat > "$GATEWAY_DROPIN_DIR/10-node22-live.conf" <<\'EOF\''
-SCHEDULER_DROPIN_OPENER = (
-    'cat > "$HOME/.config/systemd/user/'
-    'nhms-compute-scheduler.service.d/10-slurm-gateway-token.conf" <<\'EOF\''
-)
-
-
-def _heredoc_block(opener: str) -> str:
-    """Fenced bash block whose executable opener lines contain ``opener``."""
-    for block in _rollout_bash_blocks():
-        if opener in _executable_lines(block):
-            return block
-    raise AssertionError(f"executable heredoc opener not found: {opener}")
-
-
 def test_rollout_gateway_dropin_resets_environment_file_and_sets_8090() -> None:
-    ordered = _join_executable(_rollout_bash_blocks())
+    """The tracked gateway drop-in the rollout installs (directive lines only)."""
+    gateway = _directive_lines(_manifest_entry(GATEWAY_DROPIN_DEPLOYED)["tracked_path"])
     assert (
         f"EnvironmentFile=\n"
         f"EnvironmentFile={GATEWAY_BASE_ENV}\n"
         f"EnvironmentFile={SECRET_PATH}"
-    ) in ordered
-    assert f"Environment=SLURM_GATEWAY_URL={LIVE_URL}" in ordered
-    assert "EnvironmentFile=/opt/SHUD-NWM/infra/env/slurm-gateway.secret" not in ordered
+    ) in gateway
+    assert f"Environment=SLURM_GATEWAY_URL={LIVE_URL}" in gateway
+    assert "EnvironmentFile=/opt/SHUD-NWM/infra/env/slurm-gateway.secret" not in gateway
+    assert "EnvironmentFile=/opt/SHUD-NWM/infra/env/slurm-gateway.secret" not in _join_executable(
+        _rollout_bash_blocks()
+    )
 
 
 def test_dropins_explicitly_readd_live_base_env_before_shared_secret() -> None:
-    """Both executable drop-in heredocs must reset the inherited EnvironmentFile
-    list and re-add the live base env BEFORE the shared secret.
+    """Both tracked drop-ins the rollout installs must reset the inherited
+    EnvironmentFile list and re-add the live base env BEFORE the shared secret.
 
     The live gateway base unit loads compute.host.env and the scheduler base
     unit loads compute.scheduler-dbfree.env. An empty ``EnvironmentFile=``
     clears everything inherited, so a drop-in that only appends the secret
     silently DROPS the real base config (workspace / object-store / partition /
     runtime). The exact adjacent sequence — reset, base env, secret — must be
-    present inside each heredoc, and the base env must be effective-listed
-    afterwards (see the effective-verification test below).
+    present in each tracked copy's directive lines, and the base env must be
+    effective-listed afterwards (see the effective-verification test below).
     """
-    gateway_heredoc = _executable_lines(_heredoc_block(GATEWAY_DROPIN_OPENER))
-    scheduler_heredoc = _executable_lines(_heredoc_block(SCHEDULER_DROPIN_OPENER))
+    gateway_body = _directive_lines(_manifest_entry(GATEWAY_DROPIN_DEPLOYED)["tracked_path"])
+    scheduler_body = _directive_lines(_manifest_entry(SCHEDULER_DROPIN_DEPLOYED)["tracked_path"])
 
     gateway_sequence = (
         "EnvironmentFile=\n"
@@ -387,12 +480,9 @@ def test_dropins_explicitly_readd_live_base_env_before_shared_secret() -> None:
         f"EnvironmentFile={SECRET_PATH}"
     )
 
-    # Exact adjacent sequence inside each executable heredoc: reset opener,
-    # base env, then shared secret. A commented opener cannot satisfy this
-    # because _executable_lines drops comment lines and the pin is on the
-    # sequence (a `# EnvironmentFile=` line would break adjacency).
-    gateway_body = "\n".join(gateway_heredoc)
-    scheduler_body = "\n".join(scheduler_heredoc)
+    # Exact adjacent sequence in each tracked copy: reset, base env, then shared
+    # secret. Comments are dropped, so a `# EnvironmentFile=` line cannot
+    # satisfy the pin.
     assert gateway_sequence in gateway_body, (
         f"gateway drop-in must reset EnvironmentFile list, re-add {GATEWAY_BASE_ENV}, "
         f"then {SECRET_PATH} (adjacent, executable)"
@@ -407,11 +497,116 @@ def test_dropins_explicitly_readd_live_base_env_before_shared_secret() -> None:
     assert f"EnvironmentFile=\nEnvironmentFile={SECRET_PATH}" not in scheduler_body, (
         "scheduler drop-in must re-add the live base env before the secret"
     )
-    # No generic template path survives as an executable EnvironmentFile line
-    # inside either heredoc.
+    # No generic template path survives as an EnvironmentFile directive in
+    # either tracked copy.
     assert "EnvironmentFile=/opt/SHUD-NWM/infra/env/slurm-gateway.secret" not in (
         gateway_body + "\n" + scheduler_body
     )
+
+
+def test_rollout_installs_each_dropin_once_from_its_manifest_tracked_copy() -> None:
+    """#3445 AC1: each drop-in is installed exactly once, 0600, from the copy the manifest pins.
+
+    Source and destination are resolved through the block's own
+    ``TRACKED_UNITS=`` / ``GATEWAY_DROPIN_DIR=`` assignments and compared with
+    paths derived from ``MANIFEST.json`` (``tracked_path`` under the production
+    checkout; ``deployed_relative_path`` under the user unit dir).
+    """
+    commands = _logical_commands(_rollout_only_blocks())
+    installs = _dropin_installs(commands, _block_assignments(commands))
+    for deployed in DROPINS_DEPLOYED:
+        entry = _manifest_entry(deployed)
+        hits = installs[deployed]
+        assert len(hits) == 1, (
+            f"expected exactly one executable install into {USER_UNIT_DIR}/{deployed}, got {len(hits)}"
+        )
+        ((_index, mode, source),) = hits
+        assert source == f"{PROD_CHECKOUT}/{entry['tracked_path']}", (
+            f"{deployed} must be installed from the manifest's tracked copy, got {source}"
+        )
+        assert mode == "0600", f"{deployed} must be installed with -m 0600, got {mode}"
+
+
+def test_rollout_dropin_installs_produce_the_manifest_bytes_at_0600(tmp_path: Path) -> None:
+    """#3445 AC2 (behavioural): RUN the rollout's drop-in install lines in a temp HOME.
+
+    Only the two drop-in ``install`` commands, the block's ``TRACKED_UNITS=`` /
+    ``GATEWAY_DROPIN_DIR=`` assignments and the ``mkdir -p`` lines under the
+    user unit dir are executed; no other line of the block (no secret, no
+    systemctl). Installs are picked by destination only, so the source and mode
+    actually run are the runbook's own. Each produced file must be
+    byte-identical to its tracked copy, hash to the manifest's sha256, and be
+    mode 0600.
+    """
+    commands = _logical_commands(_rollout_only_blocks())
+    values = _block_assignments(commands)
+    installs = _dropin_installs(commands, values)
+    for deployed, hits in installs.items():
+        assert hits, f"no executable install of the {deployed} drop-in to run"
+    install_indexes = {index for hits in installs.values() for index, _mode, _source in hits}
+    assignments = tuple(f"{name}=" for name in DROPIN_INSTALL_VARS)
+    selected = [
+        command
+        for index, command in enumerate(commands)
+        if index in install_indexes
+        or command.startswith(assignments)
+        or (
+            command.startswith("mkdir -p ")
+            and all(_expand(word, values).startswith(f"{USER_UNIT_DIR}/") for word in shlex.split(command)[2:])
+        )
+    ]
+    # The runbook installs from the production checkout; run it against this
+    # checkout instead by TEXT substitution of that literal prefix on the
+    # extracted lines only.
+    script = "\n".join(selected).replace(PROD_CHECKOUT, str(REPO_ROOT))
+    assert "/scratch/" not in script, f"extracted lines still reach outside the checkout:\n{script}"
+    home = tmp_path / "home"
+    home.mkdir()
+    run = subprocess.run(["/bin/bash", "-c", f"set -euo pipefail\n{script}\n"],
+                         env={"HOME": str(home), "PATH": "/usr/bin:/bin"},
+                         capture_output=True, text=True, timeout=30, check=False)
+    assert run.returncode == 0, f"{script}\n{run.stderr}"
+    produced = sorted(path.relative_to(home).as_posix() for path in home.rglob("*") if path.is_file())
+    assert produced == sorted(f".config/systemd/user/{deployed}" for deployed in DROPINS_DEPLOYED)
+    for deployed in DROPINS_DEPLOYED:
+        entry = _manifest_entry(deployed)
+        out = home / ".config/systemd/user" / deployed
+        data = out.read_bytes()
+        assert data == (REPO_ROOT / entry["tracked_path"]).read_bytes(), f"{deployed} differs from its tracked copy"
+        assert hashlib.sha256(data).hexdigest() == entry["sha256"], f"{deployed} does not hash to the manifest sha256"
+        assert stat.S_IMODE(out.stat().st_mode) == 0o600, f"{deployed} mode is {oct(stat.S_IMODE(out.stat().st_mode))}"
+
+
+# Redirect / tee write targets of one logical command (quotes kept; compared by substring).
+_REDIRECT_TARGET = re.compile(r">>?\|?\s*([^\s;|&)]+)")
+_TEE_TARGETS = re.compile(r"(?:^|[|;&]\s*)tee((?:\s+[^\s;|&]+)+)")
+
+
+def test_rollout_and_rollback_carry_no_second_source_of_the_dropins() -> None:
+    """#3445 AC1: the tracked copy is the only source of the two drop-ins.
+
+    In the rollout AND rollback blocks no executable command redirects
+    (``>``, ``>>``, ``cat >``, ``printf ... >``) or ``tee``s into either
+    deployed drop-in. The rollback's ``restore_snapshot`` copies with ``cp`` and
+    the backup loop writes ``$BACKUP_DIR/...state`` files, so neither matches.
+    Stricter than "no heredoc body": no non-comment line of either block (heredoc
+    bodies included) may be an ``EnvironmentFile=`` / ``ExecStart=`` directive.
+    """
+    blocks = _rollout_bash_blocks()
+    assert len(_rollout_only_blocks()) >= 1 and len(_rollback_blocks()) >= 1
+    basenames = (SCHEDULER_DROPIN, GATEWAY_DROPIN)
+    for command in _logical_commands(blocks):
+        targets = _REDIRECT_TARGET.findall(command)
+        for tee_args in _TEE_TARGETS.findall(command):
+            targets += [word for word in tee_args.split() if not word.startswith("-")]
+        for target in targets:
+            assert not any(name in target for name in basenames), (
+                f"executable line writes a drop-in by hand (second source): {command}"
+            )
+    for line in (line for block in blocks for line in _executable_lines(block)):
+        assert not line.startswith(("EnvironmentFile=", "ExecStart=")), (
+            f"unit directive typed into the runbook block (second source): {line}"
+        )
 
 
 def test_rollout_effective_environmentfiles_checks_both_paths_per_unit() -> None:
@@ -854,23 +1049,25 @@ def test_rollout_executable_openers_are_live_not_commented() -> None:
 
     The body-only parser would treat heredoc bodies as executable even when the
     opening ``cat > ... <<'EOF'`` / ``python - <<'PY'`` / function declaration
-    is commented out; pin the exact opener lines.
+    is commented out; pin the exact opener lines, and the two drop-in
+    ``install`` commands as whole executable (continuation-joined) commands.
     """
     blocks = _rollout_bash_blocks()
-    scheduler_dropin_path = (
-        f"$HOME/.config/systemd/user/nhms-compute-scheduler.service.d/{SCHEDULER_DROPIN}"
+    dropin_installs = (
+        f'install -m 0600 "$TRACKED_UNITS/{SCHEDULER_DROPIN_DEPLOYED}" "{USER_UNIT_DIR}/{SCHEDULER_DROPIN_DEPLOYED}"',
+        f'install -m 0600 "$TRACKED_UNITS/{GATEWAY_DROPIN_DEPLOYED}" "$GATEWAY_DROPIN_DIR/{GATEWAY_DROPIN}"',
     )
-    gateway_dropin_path = f"$GATEWAY_DROPIN_DIR/{GATEWAY_DROPIN}"
     needle_openers = (
-        f'cat > "{scheduler_dropin_path}" <<\'EOF\'',
-        f'cat > "{gateway_dropin_path}" <<\'EOF\'',
         "token_probe() {",
         "expect_status() {",
         f"{ACTIVE_PY} - <<'PY'",
     )
-    # `_join_executable` drops comment lines, so a commented `# cat > ...` opener
-    # cannot satisfy the pin (that is the exact false-positive class this test
-    # guards against).
+    # `_executable_lines` drops comment lines, so a commented `# install ...` or
+    # `# token_probe() {` cannot satisfy the pin (that is the exact
+    # false-positive class this test guards against).
+    commands = _logical_commands(blocks)
+    for install in dropin_installs:
+        assert install in commands, f"executable drop-in install missing/commented: {install}"
     executable = _join_executable(blocks)
     for opener in needle_openers:
         assert opener in executable, f"executable opener missing/commented: {opener}"
