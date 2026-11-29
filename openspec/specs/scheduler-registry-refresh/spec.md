@@ -510,7 +510,8 @@ file-provider refresh lane of the compute role that records the timer's unit-fil
 state, next-elapse time, and the published manifest's age as four independent
 signals, grades them into exactly one verdict, writes a bounded receipt, and
 exits non-zero for every verdict other than healthy. The verdicts SHALL be
-evaluated in a fixed precedence order — unreadable systemd evidence, then
+evaluated in a fixed precedence order — unreadable systemd evidence or an
+instant ahead of the probe's clock, then
 expired manifest, then stopped timer, then not-enabled timer, then unscheduled
 timer, then stale manifest, then unresolvable manifest — with the first matching
 condition winning and the healthy verdict reachable only when no other condition
@@ -519,6 +520,18 @@ two manifest-age comparisons SHALL be skipped rather than defaulted when no age
 could be resolved. The probe SHALL NOT
 enable, disable, start, stop, restart, or reload any systemd unit, and SHALL NOT
 write any file under the provider store.
+
+An instant ahead of the probe's clock is untrustworthy evidence, not an unresolvable age. When the time at which
+the timer became inactive (read when the timer is not active), or the instant from which the published manifest's
+age is computed (from whichever source resolved it), lies more than five minutes after the probe's own `now`, the
+probe SHALL return the verdict it returns for unreadable systemd evidence, first in the precedence order and before
+every timer verdict: the timer verdicts are measured on the same clock that is then in doubt. A manifest instant
+ahead of the clock SHALL NOT be replaced by an older instant from the receipt history. An instant ahead of `now` by
+five minutes or less SHALL be graded exactly as an instant in the past is; the comparison is made on the time
+difference itself, not on a rounded age. The tolerance SHALL be a constant of the probe, not a tunable, and the
+receipt SHALL carry the tolerance beside the values the rule is read from — the inactive-enter timestamp, the
+manifest age (negative for an instant ahead of the clock) and the probe's own `now` — so the verdict can be
+re-derived from the receipt alone. The next-elapse time is not covered by this rule.
 
 #### Scenario: A stopped but still-enabled timer is detected
 
@@ -675,6 +688,35 @@ write any file under the provider store.
   back restores the unit files that preceded the first install
 - **AND** a baseline whose completion marker is absent is captured afresh, so an
   interrupted first install never leaves a partial baseline in force
+
+#### Scenario: A timer that became inactive in the future is not graded on its dwell
+
+- **WHEN** the refresh timer is not active and the time at which it became inactive is two hours after `now`
+- **THEN** the probe returns the unreadable-evidence verdict and exits non-zero
+- **AND** neither the stopped-timer verdict nor the healthy verdict is returned on that tick
+
+#### Scenario: A manifest dated in the future is not graded fresh
+
+- **WHEN** the timer signals are healthy and the published manifest's instant is more than five minutes after `now`
+- **THEN** the probe returns the unreadable-evidence verdict and exits non-zero
+
+#### Scenario: A manifest dated in the future outranks a stopped timer
+
+- **WHEN** the refresh timer has been inactive for longer than the stopped dwell and the published manifest's instant
+  is more than five minutes after `now`
+- **THEN** the probe returns the unreadable-evidence verdict, not the stopped-timer verdict, and exits non-zero
+
+#### Scenario: A future-dated instant from the receipt history is not graded fresh
+
+- **WHEN** the latest refresh receipt yields no generation time and the receipt history yields one that is more than
+  five minutes after `now`
+- **THEN** the probe returns the unreadable-evidence verdict and exits non-zero
+
+#### Scenario: An instant inside the tolerance is graded as an instant in the past
+
+- **WHEN** the timer is enabled and active with a scheduled tick, and the published manifest's instant is ahead of
+  `now` by five minutes or less
+- **THEN** the probe returns the healthy verdict and exits zero
 
 ### Requirement: The tracked DB-free scheduler env template carries every key the documentation declares mandatory
 

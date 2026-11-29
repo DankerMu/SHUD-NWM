@@ -333,6 +333,7 @@ def test_r14_receipt_is_private_bounded_and_carries_the_required_fields(
         "max_next_dwell_hours",
         "max_manifest_age_hours",
         "stopped_dwell_hours",
+        "future_tolerance_minutes",
     }
     assert payload["manifest_source"] == probe.MANIFEST_SOURCE_LATEST
     assert payload["schema_version"] == probe.RECEIPT_SCHEMA_VERSION

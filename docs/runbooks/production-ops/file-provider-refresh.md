@@ -830,7 +830,7 @@ calendar event **不会**在重新 `start` 时补跑，所以既没有失败日�
 
 | 序 | verdict | 含义 |
 | --- | --- | --- |
-| 1 | `probe_failed` | **systemd** 查不动/报错，或 `ActiveState != active` 但 `InactiveEnterTimestamp` 为空/不可解析（dwell 算术无定义）。只管 systemd 这一路证据——manifest 读不出**不**走这条 |
+| 1 | `probe_failed` | **systemd** 查不动/报错，或 `ActiveState != active` 但 `InactiveEnterTimestamp` 为空/不可解析（dwell 算术无定义）。只管 systemd 这一路证据——manifest 读不出**不**走这条。另一种成因是时刻在探针的 `now` 之后超过 5 分钟（见表下） |
 | 2 | `manifest_expired` | manifest 年龄 ≥ 168 小时——consumer 已经 fail closed，比任何 timer 事实都严重 |
 | 3 | `timer_stopped` | `ActiveState != active` 且已停超过 stopped-dwell。不带 `enabled` 谓词：`disabled` 且停着同样报这条 |
 | 4 | `timer_not_enabled` | `UnitFileState` 不是 `enabled`。此刻恰好 active 也算——它熬不过一次 reload 或重启 |
@@ -838,6 +838,14 @@ calendar event **不会**在重新 `start` 时补跑，所以既没有失败日�
 | 6 | `manifest_stale` | manifest 年龄 ≥ manifest-age 阈值（且 < 168）。两个 manifest 比较都是"等于即命中" |
 | 7 | `manifest_unavailable` | `latest.json` 与 history 回退都解不出 manifest 年龄。**排在 `ok` 之前、所有 timer 判决之后**：解不出的 manifest 不能说明 timer 的任何事，所以不许遮住 `timer_stopped`/`timer_not_enabled`/`timer_not_scheduled`；但它仍是缺失的证据，所以也到不了 `ok` |
 | 8 | `ok` | 以上都不命中 |
+
+**时刻在未来也是 `probe_failed`**（#3484）：timer 不 active 时的 `InactiveEnterTimestamp`，或 manifest 的生成时刻
+（最新 receipt 或历史回退给出的那一个），比探针的 `now` 晚超过 5 分钟（receipt 的
+`future_tolerance_minutes`，是常量不是可调项），就不判级。dwell 和年龄都只和上界比，未来的时刻算出来是负数，
+永远不超界；而 timer 那几档用的是同一个时钟，所以这一条排在所有 timer verdict 之前，最新 receipt 的时刻在未来
+时也不会退回去用历史里更早的一份。5 分钟以内照常判级。处置：在计算控制主机上看 `timedatectl show -p Timezone
+-p NTPSynchronized`，再拿 receipt 的 `generated_at` 对 `inactive_enter_timestamp` 和 `manifest_age_hours`
+（负数即在未来）。`NextElapseUSecRealtime` 落在过去不归这一条管。
 
 两路证据**独立定级**：systemd 读不动是第 1 条，manifest 解不出是第 7 条，互不遮蔽。
 年龄解不出时第 2、6 两条 manifest 比较是**跳过**，不是按 0 或按无穷大代入。
@@ -886,7 +894,7 @@ Receipt 落在 `/scratch/frd_muziyao/nhms-prod/workspace/refresh-timer-health/re
 `schema_version`、`generated_at`、`verdict`、`unit`、`unit_file_state`、`active_state`、
 `sub_state`、`inactive_enter_timestamp`、`next_elapse`、`last_trigger`、
 `manifest_age_hours`、`manifest_source`、`max_next_dwell_hours`、
-`max_manifest_age_hours`、`stopped_dwell_hours`。
+`max_manifest_age_hours`、`stopped_dwell_hours`、`future_tolerance_minutes`。
 
 `manifest_source` 是三形状的封闭值，记录到底是哪一路证据回答了 manifest 年龄：
 

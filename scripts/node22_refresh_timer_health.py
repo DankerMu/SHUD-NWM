@@ -77,6 +77,15 @@ DEFAULT_SYSTEMCTL = "/usr/bin/systemctl"
 DEFAULT_REFRESH_RECEIPT = "/scratch/frd_muziyao/nhms-prod/workspace/provider-refresh/receipts/latest.json"
 DEFAULT_HEALTH_RECEIPT_ROOT = "/scratch/frd_muziyao/nhms-prod/workspace/refresh-timer-health/receipts"
 
+# The stopped-timer comparison and both manifest-age comparisons are upper
+# bounds only, and an instant ahead of `now` makes the idle time or the age
+# negative, which none of them can fail on (#3484).  The inactive-enter time
+# and the manifest instant are written by this host's own clock, so an instant
+# more than this far after `now` is untrustworthy evidence: `probe_failed`,
+# first in the precedence order.  Not a tunable; the next elapse is not
+# covered.
+FUTURE_INSTANT_TOLERANCE_MINUTES = 5
+
 DEFAULT_MAX_NEXT_DWELL_HOURS = 36
 DEFAULT_MAX_MANIFEST_AGE_HOURS = 120
 DEFAULT_STOPPED_DWELL_HOURS = 8
@@ -485,6 +494,14 @@ def resolve_manifest_generated_at(path: Path) -> tuple[datetime | None, str, lis
 # ---------------------------------------------------------------------------
 
 
+def is_beyond_future_tolerance(moment: datetime, now: datetime) -> bool:
+    """Whether ``moment`` lies more than the tolerance after ``now``.
+
+    Strictly more: an instant exactly at the tolerance is graded as before.
+    """
+    return moment - now > timedelta(minutes=FUTURE_INSTANT_TOLERANCE_MINUTES)
+
+
 def grade(
     *,
     now: datetime,
@@ -492,6 +509,7 @@ def grade(
     manifest_age_hours: float | None,
     thresholds: Thresholds,
     systemd_error: str | None,
+    manifest_generated_at: datetime | None = None,
 ) -> str:
     """Return exactly one verdict, first match wins.
 
@@ -504,10 +522,26 @@ def grade(
     own verdict at precedence 7, and the timer signals grade normally in
     between.  ``systemd_error`` therefore carries the systemd evidence failure
     ONLY --- passing a manifest failure in here is the A1 regression, because
-    at precedence 1 it masks every timer verdict beneath it.
+    at precedence 1 it masks every timer verdict beneath it.  That is about an
+    UNRESOLVABLE manifest, which keeps its place at precedence 7.  A manifest
+    that resolved to an instant more than the tolerance after ``now`` is a
+    different thing, untrustworthy evidence, and goes first at precedence 1,
+    above every timer verdict (#3484).  It is terminal: a future-dated
+    ``latest.json`` resolves, so it never falls through to an older history
+    receipt that would grade fresh and hide the clock problem.
+
+    ``manifest_generated_at`` is the instant ``manifest_age_hours`` was
+    computed from, whichever source resolved it.  It is compared as an
+    instant, not through the age, which is rounded to 4 decimals of an hour
+    and cannot represent the tolerance exactly.  ``None`` skips the check.
     """
     # 1. Unreadable systemd evidence can never fall through to healthy.
     if systemd_error is not None:
+        return VERDICT_PROBE_FAILED
+
+    # 1. A manifest dated beyond the tolerance after `now` is untrustworthy
+    #    evidence, not a fresh manifest (#3484).
+    if manifest_generated_at is not None and is_beyond_future_tolerance(manifest_generated_at, now):
         return VERDICT_PROBE_FAILED
 
     active_state = properties.get("ActiveState", "")
@@ -520,6 +554,10 @@ def grade(
         except ValueError:
             return VERDICT_PROBE_FAILED
         if became_inactive is None:
+            return VERDICT_PROBE_FAILED
+        # Nor is it defined for an instant ahead of `now` beyond the
+        # tolerance: the idle time would be negative and never past the dwell.
+        if is_beyond_future_tolerance(became_inactive, now):
             return VERDICT_PROBE_FAILED
     else:
         became_inactive = None
@@ -598,8 +636,9 @@ def build_receipt(
     """Assemble the verdict document.
 
     The field set is closed on purpose: the raw signals, the three integer
-    thresholds and the inspected unit name.  No path, no other environment
-    value, nothing that would turn an ops receipt into a configuration leak.
+    thresholds, the future-instant tolerance and the inspected unit name.  No
+    path, no other environment value, nothing that would turn an ops receipt
+    into a configuration leak.
     ``manifest_source`` is a BASENAME at most (`history:<filename>`), never a
     path, for the same reason.
     """
@@ -619,6 +658,10 @@ def build_receipt(
         "max_next_dwell_hours": thresholds.max_next_dwell_hours,
         "max_manifest_age_hours": thresholds.max_manifest_age_hours,
         "stopped_dwell_hours": thresholds.stopped_dwell_hours,
+        # `inactive_enter_timestamp` (when the timer is not active) and the
+        # manifest instant behind `manifest_age_hours` more than this many
+        # minutes after `generated_at` grade `probe_failed` (#3484).
+        "future_tolerance_minutes": FUTURE_INSTANT_TOLERANCE_MINUTES,
     }
 
 
@@ -812,6 +855,7 @@ def main(argv: list[str] | None = None) -> int:
         manifest_age_hours=manifest_age_hours,
         thresholds=thresholds,
         systemd_error="; ".join(systemd_errors) if systemd_errors else None,
+        manifest_generated_at=generated_at,
     )
     receipt = build_receipt(
         now=now,

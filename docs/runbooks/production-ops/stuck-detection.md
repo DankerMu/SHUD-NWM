@@ -221,6 +221,20 @@ JSON/缺 `started_at`、tracker `schema_version` 不匹配或条目残缺、证�
 unit 仍退出 0，只是 `UnitFileState` 为空）：按下面第 2 档的恢复段落处置，而不是当成
 探针自身故障。
 
+`errors[]` 里若是 `… is N minutes after now, beyond the 5-minute tolerance`（#3484）：timer 的
+`LastTriggerUSec`，或最新一份 pass 产物的 `started_at`，比探针的 `now` 晚了超过 5 分钟
+（receipt 的 `timer.future_tolerance_minutes` / `evidence.future_tolerance_minutes`）。年龄只和上界比，
+未来的时刻算出来是负数，永远不会超界，所以探针不判级而报这一档；pass 正在跑时也一样报。
+这不是调度器停了，是时钟或时区对不上：
+
+```bash
+# 计算控制主机
+timedatectl show -p Timezone -p NTPSynchronized      # 时区应是 Etc/UTC，NTP 应已同步
+date -u +%FT%TZ                                      # 和 receipt 的 generated_at、errors[] 里的时刻对一下
+```
+
+时钟修好之前这一档每个 tick 都会报，**不要**为了让它变回 `ok` 去改产物或重启 timer。
+
 ##### stall-timer-not-enabled
 
 **2. `timer_not_enabled`** —— `nhms-compute-scheduler.timer` 的

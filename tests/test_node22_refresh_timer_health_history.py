@@ -10,6 +10,11 @@ shares with the refresh runner (history filename shape, ``SCHEMA_VERSION``,
 ``services/orchestrator/scheduler_file_providers.py``, the refresh oneshot's
 ``TimeoutStartSec=``, and the production path defaults every file states --
 including ``infra/env/compute.scheduler-provider-refresh.env.example``.
+
+Issue #3484 adds two R8d cases beside R9: a history manifest dated beyond the
+five-minute tolerance after ``now`` is ``probe_failed``, and a future-dated
+``latest.json`` is terminal rather than falling through to an older, fresh
+history receipt.  Mutant it was built to red on: the manifest check removed.
 """
 
 from __future__ import annotations
@@ -131,6 +136,41 @@ def test_r9_history_answers_when_latest_cannot(
     assert payload["verdict"] == "ok"
     assert payload["manifest_source"] == f"history:{name}"
     assert payload["manifest_age_hours"] == pytest.approx(20.0)
+
+
+def test_r8d_a_history_manifest_dated_in_the_future_is_probe_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#3484 on the fallback source: `latest.json` gives no usable time and the
+    history receipt that answers is two hours ahead of `now`."""
+    latest = _unresolvable_latest(tmp_path, "empty_providers")
+    name = _history_name(10, 1)
+    _write_history_receipt(_history_root(tmp_path), name, manifest_age_hours=-2.0)
+
+    status, root, _log = _run(tmp_path, monkeypatch, receipt=latest)
+    payload = json.loads((root / "latest.json").read_text())
+
+    assert (status, payload["verdict"]) == (1, "probe_failed")
+    assert payload["manifest_source"] == f"history:{name}"
+    assert payload["manifest_age_hours"] == -2.0
+    assert payload["future_tolerance_minutes"] == 5
+
+
+def test_r8d_a_future_dated_latest_does_not_fall_through_to_an_older_history_receipt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A future `latest.json` is terminal: the fresh-looking history receipt
+    behind it would grade `ok` and hide the clock problem."""
+    latest = _receipt_root(tmp_path) / "latest.json"
+    latest.write_text(json.dumps(_refresh_receipt_payload(manifest_age_hours=-2.0)))
+    _write_history_receipt(_history_root(tmp_path), _history_name(10, 1), manifest_age_hours=20.0)
+
+    status, root, _log = _run(tmp_path, monkeypatch, receipt=latest)
+    payload = json.loads((root / "latest.json").read_text())
+
+    assert (status, payload["verdict"]) == (1, "probe_failed")
+    assert payload["manifest_source"] == "latest"
+    assert payload["manifest_age_hours"] == -2.0
 
 
 def test_r9_a_dry_run_history_receipt_is_an_ordinary_candidate(

@@ -66,7 +66,22 @@ series the UTC-token branch the production host walks is unpinned.  Mutants it
 was built to red on: the UTC-token branch removed (z1 under the two non-UTC
 zones, z3 and z4 under ``America/New_York`` and ``Asia/Shanghai``); the
 local-zone branch replaced by UTC (z2); ``Z`` dropped from the UTC token set
-(z1, ``Z`` under the two non-UTC zones).
+(z1, ``Z`` under the two non-UTC zones).  Since #3484 a misread into the
+future (z3 under ``America/New_York``) is ``probe_failed``, and one that stays
+in the past shifts the trigger's age (z3 and z4 under ``Asia/Shanghai``, z4
+under ``America/New_York``); the age stays pinned beside the verdict.
+
+Issue #3484 adds the ``a``-series at the end (OpenSpec change
+``future-instants-are-untrustworthy-probe-evidence``, task 1.4): a last
+trigger, or the newest pass's recorded ``started_at``, more than five minutes
+after ``now`` is ``probe_failed`` whether or not the service is running, and an
+instant at or under five minutes ahead grades as before.  a1 is the issue's
+own geometry: a two-minutes-old trigger printed with its UTC wall time and a
+non-UTC token, read under ``America/New_York``, lands 238 minutes ahead.
+Mutants it was built to red on: the trigger check removed (a1, a1b, a2); the
+``started_at`` check removed (a3); either check skipped while the service is
+running (a2, a3 running); the comparison made ``>=`` (a4 exactly-at); the
+tolerance set to 300 minutes (a1, a1b).
 """
 
 from __future__ import annotations
@@ -5226,11 +5241,11 @@ def test_z3_a_utc_rendered_recent_trigger_is_ok_under_every_host_zone(
 ) -> None:
     """The v12 healthy geometry with the trigger two minutes old, printed as `... UTC`.
 
-    The age is pinned as well as the verdict: a host west of UTC that read the
-    wall time locally would put the trigger in the future, which verdict 5
-    does not grade, so under `America/New_York` only the age shows the misread.
-    Under `Asia/Shanghai` the misread ages the trigger by eight hours and the
-    verdict leaves `ok`.
+    The age is pinned as well as the verdict.  A host west of UTC that read the
+    wall time locally would put the trigger in the future: under
+    `America/New_York` 238 minutes ahead, which since #3484 is `probe_failed`
+    (the a-series).  Under `Asia/Shanghai` the misread puts it in the past,
+    ages the trigger by eight hours and the verdict leaves `ok`.
     """
 
     results = _run_under_each_host_zone(tmp_path, monkeypatch, last_trigger_minutes_ago=2)
@@ -5254,3 +5269,181 @@ def test_z4_a_utc_rendered_overdue_trigger_is_not_triggering_under_every_host_zo
     results = _run_under_each_host_zone(tmp_path, monkeypatch, last_trigger_minutes_ago=400)
 
     assert _graded(results) == {zone: (1, "scheduler_not_triggering", 400.0) for zone in HOST_ZONES}
+
+
+# ---------------------------------------------------------------------------
+# Issue #3484 -- an instant ahead of the probe's clock is untrustworthy evidence
+# ---------------------------------------------------------------------------
+
+
+def _ahead_error(label: str, instant: str, minutes: float) -> str:
+    """The evidence-error row, written out literally so the test is not the probe's echo."""
+
+    return f"{label} {instant} is {minutes} minutes after now, beyond the 5-minute tolerance"
+
+
+def _future_pass(root: Path, minutes_ahead: int) -> str:
+    """A healthy submitting pass whose recorded ``started_at`` is ``minutes_ahead`` after ``NOW``."""
+
+    name = _pass_name(0, "aaaaaaaaaaaa")
+    _write_pass(
+        root,
+        name,
+        _pass_payload(started_at=NOW + timedelta(minutes=minutes_ahead), status="submitted", submitted=2),
+    )
+    return name
+
+
+def test_a1_the_issue_geometry_a_zone_misread_trigger_238_minutes_ahead_is_probe_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The measurement of #3484, reproduced without touching the parser.
+
+    A healthy trigger two minutes before ``NOW`` (11:58 UTC) printed with the
+    UTC wall time but a non-UTC token, read on a host in ``America/New_York``
+    (EDT on this date): the parser takes the wall time as local, 11:58 EDT =
+    15:58 UTC, 238 minutes ahead.  Before #3484 the receipt carried -238.0 and
+    the verdict stayed ``ok``, exit 0.
+    """
+
+    root = _evidence_root(tmp_path)
+    _healthy_passes(root)
+    _write_tracker(root, [])
+    misread = _utc_systemd_timestamp(NOW - timedelta(minutes=2)).replace(" UTC", " EDT")
+    assert misread == "Wed 2026-09-23 11:58:00 EDT"
+
+    with _host_zone("America/New_York"):
+        status, receipts, _log = _run(
+            tmp_path,
+            monkeypatch,
+            evidence_root=root,
+            timer_properties=_timer_properties(last_trigger=misread),
+        )
+    receipt = _receipt(receipts)
+
+    assert (status, receipt["verdict"], receipt["exit_code"]) == (1, "probe_failed", 1)
+    assert receipt["timer"]["last_trigger"] == misread
+    assert receipt["timer"]["last_trigger_age_minutes"] == -238.0
+    assert receipt["timer"]["future_tolerance_minutes"] == 5
+    assert receipt["errors"] == [
+        "timer: " + _ahead_error("LastTriggerUSec", "2026-09-23T15:58:00Z", 238.0)
+    ]
+
+
+def test_a1b_a_trigger_238_minutes_ahead_is_probe_failed_on_any_host_zone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same scenario with the instant built directly, not through a zone misread."""
+
+    root = _evidence_root(tmp_path)
+    _healthy_passes(root)
+    _write_tracker(root, [])
+
+    status, receipts, _log = _run(
+        tmp_path,
+        monkeypatch,
+        evidence_root=root,
+        timer_properties=_timer_properties(last_trigger=_systemd_timestamp(NOW + timedelta(minutes=238))),
+    )
+    receipt = _receipt(receipts)
+
+    assert (status, receipt["verdict"]) == (1, "probe_failed")
+    assert receipt["timer"]["last_trigger_age_minutes"] == -238.0
+    assert receipt["errors"] == [
+        "timer: " + _ahead_error("LastTriggerUSec", "2026-09-23T15:58:00Z", 238.0)
+    ]
+
+
+def test_a2_a_trigger_ahead_is_probe_failed_while_a_pass_is_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verdicts 5 and 7 are gated on the service not running; this check is not."""
+
+    root = _evidence_root(tmp_path)
+    _healthy_passes(root)
+    _write_tracker(root, [])
+
+    status, receipts, _log = _run(
+        tmp_path,
+        monkeypatch,
+        evidence_root=root,
+        service_properties=_in_flight_service_properties(),
+        timer_properties=_timer_properties(last_trigger=_systemd_timestamp(NOW + timedelta(minutes=30))),
+    )
+    receipt = _receipt(receipts)
+
+    assert receipt["service"]["running"] is True
+    assert (status, receipt["verdict"]) == (1, "probe_failed")
+    assert receipt["errors"] == [
+        "timer: " + _ahead_error("LastTriggerUSec", "2026-09-23T12:30:00Z", 30.0)
+    ]
+
+
+@pytest.mark.parametrize("running", [False, True], ids=["idle", "running"])
+def test_a3_a_newest_pass_whose_started_at_is_ahead_is_probe_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, running: bool
+) -> None:
+    """Units healthy, the newest artifact records a ``started_at`` six (idle) or
+    thirty (running) minutes after ``NOW``."""
+
+    root = _evidence_root(tmp_path)
+    _healthy_passes(root)
+    _write_tracker(root, [])
+    minutes_ahead = 30 if running else 6
+    name = _future_pass(root, minutes_ahead)
+
+    status, receipts, _log = _run(
+        tmp_path,
+        monkeypatch,
+        evidence_root=root,
+        service_properties=_in_flight_service_properties() if running else _service_properties(),
+    )
+    receipt = _receipt(receipts)
+
+    assert receipt["service"]["running"] is running
+    assert (status, receipt["verdict"]) == (1, "probe_failed")
+    assert receipt["evidence"]["newest_started_at"] == f"2026-09-23T12:{minutes_ahead:02d}:00Z"
+    assert receipt["evidence"]["newest_pass_age_minutes"] == -float(minutes_ahead)
+    assert receipt["evidence"]["future_tolerance_minutes"] == 5
+    assert receipt["errors"] == [
+        "pass evidence: "
+        + _ahead_error(f"{name} started_at", f"2026-09-23T12:{minutes_ahead:02d}:00Z", float(minutes_ahead))
+    ]
+
+
+@pytest.mark.parametrize("minutes_ahead", [4, 5], ids=["inside", "exactly_at"])
+@pytest.mark.parametrize("instant", ["trigger", "pass"])
+def test_a4_an_instant_ahead_by_the_tolerance_or_less_is_graded_as_before(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, instant: str, minutes_ahead: int
+) -> None:
+    """Every other signal healthy: ``ok``, exit 0, the negative age in the receipt."""
+
+    root = _evidence_root(tmp_path)
+    _healthy_passes(root)
+    _write_tracker(root, [])
+    timer_properties = None
+    if instant == "trigger":
+        timer_properties = _timer_properties(
+            last_trigger=_systemd_timestamp(NOW + timedelta(minutes=minutes_ahead))
+        )
+    else:
+        _future_pass(root, minutes_ahead)
+
+    status, receipts, _log = _run(
+        tmp_path, monkeypatch, evidence_root=root, timer_properties=timer_properties
+    )
+    receipt = _receipt(receipts)
+
+    assert (status, receipt["verdict"], receipt["errors"]) == (0, "ok", [])
+    age = (
+        receipt["timer"]["last_trigger_age_minutes"]
+        if instant == "trigger"
+        else receipt["evidence"]["newest_pass_age_minutes"]
+    )
+    assert age == -float(minutes_ahead)
+
+
+def test_a5_the_tolerance_is_a_five_minute_constant_with_no_env_seam() -> None:
+    assert probe.FUTURE_INSTANT_TOLERANCE_MINUTES == 5
+    env_values = [value for name, value in vars(probe).items() if name.startswith("ENV_")]
+    assert not [value for value in env_values if "TOLERANCE" in value or "FUTURE" in value]
