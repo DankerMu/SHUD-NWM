@@ -9,6 +9,18 @@
 - **§10.2 retention fire receipt**: 2 receipts (1 natural + 1 manual) captured.
 - **§10.3 Top-3 python-time ranking**: attached below.
 
+## Erratum (2026-11-29, #3498)
+
+The stage `slurm_wait_ms` values this receipt reads were `0` by construction. The Slurm-wait spans sat in
+`_submit_and_wait`, which a scheduler pass never calls: a pass submits through `orchestrate_cycle` and
+`chain_stage_execution.py::submit_and_wait_cycle_stage`, which had no span. The pass-level `slurm_wait_ms` was
+therefore the restart-reconcile `sacct` wait only, and all gateway submit and poll time, including the wait for
+SHUD to finish, was booked as `python_time_ms` / `dispatch_ms`.
+
+Two conclusions below do not follow from these numbers: "Slurm queue wait is not the bottleneck", and the
+python-time ranking, whose per-stage python time includes the submit and poll time. The receipt is kept as
+recorded and the measurement is not repeated here; #3498 moves the spans onto the path a pass takes.
+
 ## Amendment to SUB-10 receipt
 
 SUB-10 receipt (`docs/runbooks/receipts/issue-868-node22-sub10-implementation-gate-2026-07-05.md`)

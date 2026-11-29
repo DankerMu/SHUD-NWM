@@ -40,6 +40,7 @@ from services.orchestrator.retry_identity import (
 )
 from services.orchestrator.run_tree_copyback import RunTreeCopybackError, copyback_run_trees
 from services.orchestrator.scheduler_timing import (
+    cohort_sub_phase_span,
     current_scheduler_pass_timing,
     current_stage_span,
     set_current_stage_span,
@@ -223,9 +224,11 @@ def _run_cycle_chain_stages(self, context: CycleOrchestrationContext) -> Pipelin
                 # #2570 A4: recorded at entry so every exit path -- including an
                 # exception that escapes the stage loop -- commits the real
                 # entering basin count; the terminal populate below overwrites
-                # it with the same value plus the outcome counters.
+                # it with the same value plus the outcome counters. The entering
+                # basins' identities key the stage's candidate records (#3498).
                 if span is not None:
                     span.set_basin_count(basin_count_at_entry)
+                    span.set_entering_basins(context.active_basins)
                 retry_attempts = 0
                 retry_pipeline_job_id: str | None = None
                 pipeline_result: PipelineResult | None = None
@@ -1045,18 +1048,20 @@ def _retry_partial_array_stage(
         task_results=_stage_task_result_evidence(final_aggregation, context=context),
     )
     if final_result.status != latest_result.status or final_aggregation.status == "succeeded":
-        self._after_cycle_stage_terminal(
-            stage,
-            context,
-            final_result.status,
-            {
-                "status": final_result.status,
-                "exit_code": final_result.exit_code,
-                "error_code": final_result.error_code,
-                "error_message": final_result.error_message,
-            },
-            final_aggregation,
-        )
+        # Runs inside the stage span: part of the stage's ``post_stage_hook_ms`` (#3498).
+        with cohort_sub_phase_span("post_stage_hook_ms"):
+            self._after_cycle_stage_terminal(
+                stage,
+                context,
+                final_result.status,
+                {
+                    "status": final_result.status,
+                    "exit_code": final_result.exit_code,
+                    "error_code": final_result.error_code,
+                    "error_message": final_result.error_message,
+                },
+                final_aggregation,
+            )
     return final_result, final_aggregation
 
 
@@ -1483,24 +1488,22 @@ def _submit_and_wait(
             "job_type": stage.job_type,
             "manifest": self._slurm_submission_manifest(manifest),
         }
-        # SUB-3 (#861): direct-measure the Slurm-boundary wall-clock at every
-        # dispatch site. ``collector`` + ``stage_span`` come from the
-        # ``ContextVar`` slots bound in ``scheduler_execution.execute_candidate_cohort``
-        # (collector) and ``_run_cycle_chain`` per pipeline-stage iteration
-        # (stage_span). ContextVar keeps this per-worker-thread safe under
-        # ``concurrent_submit_bound > 1`` — the previous
-        # ``getattr(self, "_scheduler_pass_timing", ...)`` + attribute stash raced
-        # because a shared ``ForecastOrchestrator`` may serve multiple
-        # ``ThreadPoolExecutor`` workers. Both slots are ``None`` in the
-        # ``trigger_forecast`` path from CLI / unit-test fixtures that never enter
-        # a scheduler pass, in which case the timing wrap is a no-op. Spec.md
-        # "python-time and slurm-wait attribution is direct-measured, never
-        # inferred": both ``submit_job`` and ``_poll_until_terminal`` MUST be
-        # wrapped so ``slurm_wait_ms`` is a measurement, not an inference by
-        # subtraction (also covers the already-terminal-on-submit fast path
-        # at L568-572 because ``submit_job`` is wrapped regardless of branch).
-        # SUB-4 (#862) reuses the same ``ns_before_submit`` / ``ns_after_submit``
-        # bookends to also record ``submit_sbatch_ms`` on the candidate record.
+        # SUB-3 (#861): direct-measure the Slurm-boundary wall-clock of this
+        # dispatch site. ``collector`` + ``stage_span`` are the ``ContextVar``
+        # slots a scheduler pass binds (``scheduler_execution.execute_candidate_cohort``
+        # and ``_run_cycle_chain_stages``), but a scheduler pass never reaches this
+        # function: it runs ``orchestrate_cycle``, whose stages are measured by
+        # the ``scheduler_timing.slurm_wait_span`` wraps in
+        # ``chain_stage_execution.submit_and_wait_cycle_stage`` /
+        # ``submit_array_stage`` / ``resume_cycle_stage`` (#3498). On the
+        # ``run_chain`` / ``trigger_forecast`` path that calls this function no
+        # collector is bound, so both wraps here are no-ops. They are kept in
+        # the same shape: ``submit_job`` and ``_poll_until_terminal`` are each
+        # wrapped (the submit wrap also covers the already-terminal-on-submit
+        # fast path below, because ``submit_job`` is wrapped regardless of
+        # branch). SUB-4 (#862) reuses the ``ns_before_submit`` /
+        # ``ns_after_submit`` bookends for ``submit_sbatch_ms`` on the candidate
+        # record.
         ns_before_submit = time.monotonic_ns()
         try:
             submitted = self.slurm_client.submit_job(payload)
@@ -1580,7 +1583,9 @@ def _submit_and_wait(
             self.repository.update_hydro_run_status(context.run_id, "submitted", slurm_job_id=slurm_job_id)
 
         if current_status in TERMINAL_JOB_STATUSES:
-            # Fast path (spec.md L172-176): submit_job returned terminal, so the
+            # Fast path (spec ``scheduler-pass-timing-instrumentation``, requirement
+            # "python-time and slurm-wait attribution is direct-measured, never
+            # inferred"): submit_job returned terminal, so the
             # ~100 ms of Slurm wall the test scenario attributes lives entirely
             # inside the submit wrap above; ``_poll_until_terminal`` is never
             # called and no additional interval is added here.

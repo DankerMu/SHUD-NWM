@@ -133,11 +133,12 @@ class SchedulerExecutionContext:
     # is inactive.  Called once per pass execution; raises fail-closed when the
     # profile file is missing or malformed.
     resource_profile_override_model_ids: Callable[[], frozenset[str] | None]
-    # SUB-2 wiring for scheduler-pass-timing-instrumentation (#860): SUB-3
-    # (scheduler_execution stage spans) and SUB-4 (chain_forecast_execution
-    # candidate spans) consume the per-pass ``SchedulerPassTiming`` via this
-    # attribute. Typed ``Any`` so this module does not import the collector
-    # (avoids a cycle with ``scheduler_runtime`` on some import paths).
+    # SUB-2 wiring for scheduler-pass-timing-instrumentation (#860): the stage
+    # spans of ``chain_forecast_execution._run_cycle_chain_stages`` (which also
+    # write the candidate records, #3498) and the per-basin fan-out here
+    # consume the per-pass ``SchedulerPassTiming`` via this attribute. Typed
+    # ``Any`` so this module does not import the collector (avoids a cycle
+    # with ``scheduler_runtime`` on some import paths).
     # ``None`` at construction preserves back-compat for callers that build a
     # context without an active pass (e.g. unit-test fixtures for helpers
     # here that never reach a real ``run_once``).
@@ -716,11 +717,11 @@ def _execute_candidate_cohort_impl(
                     "qhh_script_invoked": False,
                 }
             )
-        # Fan-out is a no-op below level ``candidate``. Also a no-op when
-        # ``candidate_span`` never fired for this basin (raw-input staging
-        # failed before ``orchestrate_cycle`` — no candidate records exist
-        # for this basin). Safe to invoke unconditionally.
-        _fan_out_per_basin_ms(context, submitted_candidates, per_basin_ms)
+        # Fan-out is a no-op below level ``candidate``. Also a no-op here:
+        # raw-input staging failed before ``orchestrate_cycle``, so no stage
+        # span closed and no candidate records exist for this basin. Safe to
+        # invoke unconditionally.
+        _fan_out_per_basin_ms(context, submitted_candidates, per_basin_ms, cycle_id=cycle_id)
         return evidence
     stage_raw_input_ms_share = ((time.monotonic_ns() - _ns_before) / 1_000_000.0) / basin_count
     for candidate in submitted_candidates:
@@ -778,7 +779,7 @@ def _execute_candidate_cohort_impl(
                     ],
                 }
             )
-        _fan_out_per_basin_ms(context, submitted_candidates, per_basin_ms)
+        _fan_out_per_basin_ms(context, submitted_candidates, per_basin_ms, cycle_id=cycle_id)
         return evidence
     orchestrator_dispatch_ms_share = ((time.monotonic_ns() - _ns_before) / 1_000_000.0) / basin_count
     for candidate in submitted_candidates:
@@ -793,10 +794,11 @@ def _execute_candidate_cohort_impl(
         )
     )
     # SUB-4 (#862): fan per-basin + per-cohort sub-phase timings onto every
-    # candidate record ``_submit_and_wait`` created under ``orchestrate_cycle``.
+    # candidate record ``orchestrate_cycle`` wrote: one per stage the basin
+    # entered, appended when that stage's span closes (#3498).
     # ``attribute_per_basin_fields`` is a no-op when the collector level is
     # below ``candidate`` (no candidate records exist to update).
-    _fan_out_per_basin_ms(context, submitted_candidates, per_basin_ms)
+    _fan_out_per_basin_ms(context, submitted_candidates, per_basin_ms, cycle_id=cycle_id)
     return evidence
 
 
@@ -804,12 +806,18 @@ def _fan_out_per_basin_ms(
     context: SchedulerExecutionContext,
     submitted_candidates: Sequence[SchedulerExecutionCandidate],
     per_basin_ms: Mapping[str, Mapping[str, float]],
+    *,
+    cycle_id: str,
 ) -> None:
     """Attribute accumulated per-basin ``*_ms`` fields onto every candidate
     record already created under ``orchestrate_cycle`` for this cohort.
 
-    The collector method is a no-op below level ``candidate`` so this call
-    is safe to invoke unconditionally after ``execute_candidate_cohort``.
+    ``cycle_id`` is the cohort's (``context.cycle_id_for(source_id,
+    cycle_time)``, the same ``cycle_id_for`` value ``orchestrate_cycle`` gives
+    its stage spans), so a second cycle of the same basin in one pass keeps
+    its own values.  The collector method is a no-op below level
+    ``candidate`` so this call is safe to invoke unconditionally after
+    ``execute_candidate_cohort``.
     """
 
     collector = context.timing
@@ -823,6 +831,7 @@ def _fan_out_per_basin_ms(
             basin=candidate.basin_id,
             source_id=candidate.source_id,
             fields=dict(fields),
+            cycle_id=cycle_id,
         )
 
 

@@ -9,10 +9,11 @@ serialises a level-gated ``timing:`` block for the pass evidence JSON, and
 emits one-line JSON records to stdout on pass / stage boundaries; readers follow whatever
 stdout is connected to, for the compute role's unit a file (``StandardOutput=append:``), not the journal.
 
-Downstream wiring (``scheduler_runtime``, ``scheduler_execution``,
-``chain_forecast_execution``) happens in follow-up issues; this module owns
-the collector object shape, the union-of-intervals invariants, and the
-stdout emission contract.
+The callers (``scheduler_runtime``, ``scheduler_execution``,
+``chain_forecast_execution``, ``chain_stage_execution``) open the spans and
+attribute the measurements; this module owns the collector object shape, the
+cycle-stage wraps (:func:`slurm_wait_span`, :func:`cohort_sub_phase_span`),
+the union-of-intervals invariants, and the stdout emission contract.
 """
 
 from __future__ import annotations
@@ -23,19 +24,30 @@ import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterable, Iterator, Mapping
 
 __all__ = (
     "SCHEDULER_PASS_TIMING_SCHEMA_VERSION",
     "SchedulerPassTiming",
     "StageSpan",
+    "cohort_sub_phase_span",
     "current_scheduler_pass_timing",
     "current_stage_span",
     "set_current_scheduler_pass_timing",
     "set_current_stage_span",
+    "slurm_wait_span",
 )
 
 SCHEDULER_PASS_TIMING_SCHEMA_VERSION = "nhms.scheduler_pass_timing.v1"
+
+# The four cohort sub-phases of the cycle-stage path, measured once per stage
+# and written onto each entering basin's candidate record as an equal share.
+_CYCLE_STAGE_SUB_PHASES = (
+    "build_stage_manifest_ms",
+    "submit_sbatch_ms",
+    "poll_until_terminal_ms",
+    "post_stage_hook_ms",
+)
 
 # SUB-3 (#861) concurrency-safe wiring: replace the previous
 # ``orchestrator._scheduler_pass_timing`` + ``_scheduler_active_stage_span``
@@ -88,10 +100,11 @@ def set_current_scheduler_pass_timing(
 def set_current_stage_span(span: "StageSpan | None") -> Iterator[None]:
     """Bind ``span`` as the active stage span for the current context.
 
-    Called from ``chain_forecast_execution._run_cycle_chain`` around each
-    per-pipeline-stage iteration so ``_submit_and_wait`` (and any future
-    Slurm-boundary attribution site inside the current worker thread) can
-    read the active stage record without a shared attribute stash.
+    Called from ``chain_forecast_execution._run_cycle_chain_stages`` around each
+    per-pipeline-stage iteration so the cycle-stage wraps
+    (:func:`slurm_wait_span`, :func:`cohort_sub_phase_span`) inside the
+    current worker thread can read the active stage record without a shared
+    attribute stash.
     """
 
     token = _CURRENT_STAGE_SPAN.set(span)
@@ -99,6 +112,55 @@ def set_current_stage_span(span: "StageSpan | None") -> Iterator[None]:
         yield
     finally:
         _CURRENT_STAGE_SPAN.reset(token)
+
+
+@contextmanager
+def slurm_wait_span(sub_phase: str) -> Iterator[None]:
+    """Book the block as Slurm wait of the current stage span.
+
+    Wraps a Slurm-boundary call of the cycle-stage path (the gateway submit,
+    the terminal poll): its wall-clock becomes a Slurm-wait interval of the
+    stage and is added to the cohort sub-phase ``sub_phase``
+    (``submit_sbatch_ms`` / ``poll_until_terminal_ms``).  The interval is
+    recorded in ``finally``, so a call that raises still attributes the wall
+    it consumed; the block's return value and exception pass through
+    untouched.  With no collector or no stage span bound it does nothing.
+    """
+
+    collector = current_scheduler_pass_timing()
+    span = current_stage_span()
+    if collector is None or span is None:
+        yield
+        return
+    start_ns = time.monotonic_ns()
+    try:
+        yield
+    finally:
+        end_ns = time.monotonic_ns()
+        span.add_slurm_wait_interval(collector._ms_from_pass_entry(start_ns), collector._ms_from_pass_entry(end_ns))
+        span.add_sub_phase_ms(sub_phase, (end_ns - start_ns) / 1_000_000.0)
+
+
+@contextmanager
+def cohort_sub_phase_span(sub_phase: str) -> Iterator[None]:
+    """Add the block's wall-clock to the cohort sub-phase ``sub_phase`` of the current stage span.
+
+    For the python-side sub-phases of the cycle-stage path
+    (``build_stage_manifest_ms``, ``post_stage_hook_ms``): accumulated only,
+    never Slurm wait.  Same pass-through and no-op rules as
+    :func:`slurm_wait_span`.
+    """
+
+    span = current_stage_span()
+    if current_scheduler_pass_timing() is None or span is None:
+        yield
+        return
+    start_ns = time.monotonic_ns()
+    try:
+        yield
+    finally:
+        span.add_sub_phase_ms(sub_phase, (time.monotonic_ns() - start_ns) / 1_000_000.0)
+
 
 # ± tolerance for the invariant check on the returned dict.
 _INVARIANT_TOLERANCE_MS = 5.0
@@ -123,6 +185,8 @@ class StageSpan:
         "_record",
         "_stage_start_ms",
         "_slurm_wait_intervals",
+        "_entering_basins",
+        "_sub_phase_ms",
     )
 
     def __init__(
@@ -134,6 +198,8 @@ class StageSpan:
         self._record = record
         self._stage_start_ms = stage_start_ms
         self._slurm_wait_intervals = slurm_wait_intervals
+        self._entering_basins: tuple[tuple[Any, Any, Any], ...] = ()
+        self._sub_phase_ms: dict[str, float] = dict.fromkeys(_CYCLE_STAGE_SUB_PHASES, 0.0)
 
     @property
     def record(self) -> dict[str, Any]:
@@ -154,6 +220,23 @@ class StageSpan:
 
     def set_failed_count(self, value: int) -> None:
         self._record["failed_count"] = int(value)
+
+    def set_entering_basins(self, basins: Iterable[Mapping[str, Any]]) -> None:
+        """Snapshot the identities of the basins entering the stage.
+
+        One candidate record per identity is written when the span closes at
+        level ``candidate``: ``model_id``, ``basin`` (the entry's
+        ``basin_id``) and ``source_id`` of each cohort entry.
+        """
+
+        self._entering_basins = tuple(
+            (basin.get("model_id"), basin.get("basin_id"), basin.get("source_id")) for basin in basins
+        )
+
+    def add_sub_phase_ms(self, sub_phase: str, value_ms: float) -> None:
+        """Accumulate a cohort sub-phase over the stage (retries inside the stage add up)."""
+
+        self._sub_phase_ms[sub_phase] = self._sub_phase_ms.get(sub_phase, 0.0) + float(value_ms)
 
     def add_slurm_wait_interval(self, start_ms_from_pass_entry: float, end_ms_from_pass_entry: float) -> None:
         """Record a direct-measured Slurm-wait interval on the pass timeline.
@@ -325,8 +408,48 @@ class SchedulerPassTiming:
             record["python_time_ms"] = max(0.0, total_wall_ms - slurm_wait_ms)
             if self._level != "pass":
                 self._stages.append(record)
+            if self._level == "candidate":
+                self._append_stage_candidates(
+                    span, stage_name, cycle_id, total_wall_ms, stage_finished_ms_from_pass_entry
+                )
             if emit:
                 self._emit_stdout(self._stage_boundary_record("finished", stage_name, source_id, cycle_id))
+
+    def _append_stage_candidates(
+        self,
+        span: StageSpan,
+        stage_name: str,
+        cycle_id: str | None,
+        total_wall_ms: float,
+        stage_finished_ms_from_pass_entry: float,
+    ) -> None:
+        """One candidate record per basin that entered the stage, each with an equal share.
+
+        The cycle-stage path submits once per stage for the whole cohort, so the
+        cohort sub-phases and the stage wall are divided by the number of
+        entering basins.  No entering basin, no record.  Never stdout.
+        """
+
+        basins = span._entering_basins
+        if not basins:
+            return
+        count = len(basins)
+        shares = {name: value / count for name, value in span._sub_phase_ms.items()}
+        for model_id, basin, source_id in basins:
+            self._candidates.append(
+                {
+                    "schema_version": SCHEDULER_PASS_TIMING_SCHEMA_VERSION,
+                    "model_id": model_id,
+                    "basin": basin,
+                    "source_id": source_id,
+                    "cycle_id": cycle_id,
+                    "stage_name": stage_name,
+                    "candidate_started_ms_from_pass_entry": span.stage_started_ms_from_pass_entry,
+                    "candidate_finished_ms_from_pass_entry": stage_finished_ms_from_pass_entry,
+                    "total_wall_ms": total_wall_ms / count,
+                    **shares,
+                }
+            )
 
     @contextmanager
     def candidate_span(
@@ -369,7 +492,12 @@ class SchedulerPassTiming:
     # -- per-basin / per-cohort sub-phase attribution ----------------
 
     def attribute_per_basin_fields(
-        self, *, basin: str, source_id: str, fields: dict[str, float]
+        self,
+        *,
+        basin: str,
+        source_id: str,
+        fields: dict[str, float],
+        cycle_id: str | None = None,
     ) -> None:
         """Fan per-basin / per-cohort sub-phase ``*_ms`` fields onto every
         already-recorded candidate record matching ``(basin, source_id)``.
@@ -381,9 +509,15 @@ class SchedulerPassTiming:
         two per-cohort equal-share measurements (``stage_raw_input_ms``,
         ``orchestrator_dispatch_ms``) onto every candidate record whose
         ``(basin, source_id)`` matches this basin — one call per surviving
-        basin fans the values to all five stage records for that
-        ``(basin, source_id)`` created by ``_submit_and_wait`` under
-        ``orchestrate_cycle``.
+        basin fans the values to the record of every stage that basin entered,
+        written by :meth:`stage_span` when each stage of ``orchestrate_cycle``
+        closes.
+
+        With ``cycle_id`` given, only records of that cycle are updated (plus
+        records that carry no ``cycle_id``, which the ``candidate_span`` path
+        writes): one pass can hold the same ``(basin, source_id)`` in cohorts
+        of two cycles (``max_cycles_per_source > 1``), and one cohort's
+        fan-out must not overwrite the other's.
 
         No-op below ``candidate`` level (no candidate records exist).
         Idempotent within a pass (last writer wins; SUB-4 issues exactly
@@ -393,7 +527,9 @@ class SchedulerPassTiming:
         if self._level != "candidate":
             return
         for record in self._candidates:
-            if record.get("basin") == basin and record.get("source_id") == source_id:
+            if record.get("basin") != basin or record.get("source_id") != source_id:
+                continue
+            if cycle_id is None or record.get("cycle_id", cycle_id) == cycle_id:
                 for key, value in fields.items():
                     record[key] = float(value)
 
