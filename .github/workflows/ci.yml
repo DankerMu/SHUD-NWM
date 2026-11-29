@@ -34,6 +34,7 @@ jobs:
       schemas: ${{ steps.filter.outputs.schemas }}
       node_tests: ${{ steps.filter.outputs.node_tests }}
       workflows: ${{ steps.filter.outputs.workflows }}
+      openspec: ${{ steps.filter.outputs.openspec }}
       all_files: ${{ steps.filter.outputs.all_files }}
       pytest: ${{ steps.full_suite_gate.outputs.pytest }}
     steps:
@@ -161,6 +162,11 @@ jobs:
             # PR that leaves them untouched does not pay for the lint.
             workflows:
               - '.github/workflows/**'
+            # #3480: this workflow defines the spec-validation lane, so a
+            # workflow-only PR must run it.
+            openspec:
+              - 'openspec/**'
+              - '.github/workflows/ci.yml'
       # #3219: the full pytest suite runs unless every changed path is under
       # apps/frontend/ (docs and openspec are read by tests, so they count).
       # The JSON arrives through env, never `${{ }}` in the script. Anything but
@@ -206,6 +212,22 @@ jobs:
         if: hashFiles('openapi/nhms.v1.yaml') != ''
       - run: echo "openapi/nhms.v1.yaml not found — skipping validation"
         if: hashFiles('openapi/nhms.v1.yaml') == ''
+
+  # #3480: every capability spec must pass strict validation. Strict mode fails
+  # on warnings too, so a spec archived with the placeholder Purpose ("TBD -
+  # created by archiving change ...") turns this lane red.
+  openspec-validate:
+    name: OpenSpec Validate
+    needs: changes
+    if: needs.changes.outputs.openspec == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - run: npx --yes @fission-ai/openspec@1.13.2 validate --specs --strict --no-interactive
 
   # #2856: no install step — the suites import only `node:` built-ins. The shell
   # expands the glob so node receives file paths: a bare directory fails on
