@@ -19140,3 +19140,306 @@ def test_walk_yields_in_sorted_order_with_recursion_in_place(tmp_path: Path, str
 
 def test_non_strict_walk_of_a_missing_directory_yields_nothing(tmp_path: Path) -> None:
     assert _walk_discovered(tmp_path / "journal", root=tmp_path) == []
+
+
+# ---------------------------------------------------------------------------
+# #3478 question 1: the output-absence recompute stamp on the cohort master and
+# its count.  Field name and semantics from the spec delta
+# (``job-retry-mechanism``): written once at reservation, never rewritten, read
+# as "no model" when absent; counted per source, cycle and model over cohort
+# masters whatever their status.
+# ---------------------------------------------------------------------------
+
+_RECOMPUTE_STAMP = "missing_output_recompute_model_ids"
+_QUARANTINE_STAMP = "journal_predecessor_quarantine_rerun_model_ids"
+
+
+def _recompute_master_job(
+    cycle_time: datetime,
+    *,
+    job_suffix: str = "",
+    status: str = "succeeded",
+    stamp: Any = None,
+    quarantine_rerun_model_ids: list[str] | None = None,
+    identities: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """A cohort master; ``stamp=None`` omits the field (every row written before #3478)."""
+
+    row = _cohort_master_job(
+        cycle_time,
+        job_suffix=job_suffix,
+        status=status,
+        identities=identities,
+        quarantine_rerun_model_ids=quarantine_rerun_model_ids,
+    )
+    if stamp is not None:
+        row[_RECOMPUTE_STAMP] = stamp
+    return row
+
+
+def _missing_output_recompute_count(
+    repository: FileOrchestrationJournalRepository, cycle_time: datetime, *, model_id: str = "model_a"
+) -> int | None:
+    return repository.missing_output_recompute_count(source_id="gfs", cycle_time=cycle_time, model_id=model_id)
+
+
+@pytest.mark.parametrize(
+    ("leg", "expected"),
+    [
+        # Rows written before #3478, ordinary retries and manual retries: no stamp.
+        ("unstamped_masters", {"model_a": 0}),
+        # The quarantine provenance never stands in for the recompute one.
+        ("quarantine_stamped_master", {"model_a": 0}),
+        # Nor the strict warm-start budget re-entry provenance.
+        ("budget_reentry_stamped_master", {"model_a": 0}),
+        ("another_models_stamp", {"model_a": 0, "model_b": 1}),
+        ("two_stamped_masters", {"model_a": 2}),
+        # Master + its reconcile-copied per-model terminal row is one restart.
+        ("master_and_terminal_copy", {"model_a": 1}),
+        # A reservation later released, or a failed master, was still a restart.
+        ("released_reservation", {"model_a": 1}),
+        ("failed_master", {"model_a": 1}),
+        ("another_cycle", {"model_a": 0}),
+        # A malformed stored value reads as no model, as the quarantine stamp does.
+        ("malformed_stamp", {"model_a": 0}),
+        ("no_journal", {"model_a": 0}),
+    ],
+)
+def test_missing_output_recompute_count_counts_stamped_cohort_masters_of_the_cycle_and_model(
+    tmp_path: Path, leg: str, expected: dict[str, int]
+) -> None:
+    cycle_time = _dt("2026-06-28T00:00:00Z")
+    model_ids = tuple(expected)
+    both = [_breaker_identity_entry(), _breaker_identity_entry(model_id="model_b", array_task_id=1)]
+    jobs: list[dict[str, Any]] = []
+    if leg == "unstamped_masters":
+        jobs = [
+            _recompute_master_job(cycle_time),
+            _recompute_master_job(cycle_time, job_suffix="_retry_1", stamp=[]),
+        ]
+    elif leg == "quarantine_stamped_master":
+        jobs = [_recompute_master_job(cycle_time, quarantine_rerun_model_ids=["model_a"], stamp=[])]
+    elif leg == "budget_reentry_stamped_master":
+        jobs = [_recompute_master_job(cycle_time, stamp=[])]
+        jobs[0]["strict_warm_start_budget_reentry_model_ids"] = ["model_a"]
+    elif leg == "another_models_stamp":
+        jobs = [_recompute_master_job(cycle_time, identities=both, stamp=["model_b"])]
+    elif leg == "two_stamped_masters":
+        jobs = [
+            _recompute_master_job(cycle_time, status="failed", stamp=["model_a"]),
+            _recompute_master_job(cycle_time, job_suffix="_retry_1", stamp=["model_a"]),
+        ]
+    elif leg == "master_and_terminal_copy":
+        terminal = _reconciled_terminal_job(cycle_time)
+        terminal[_RECOMPUTE_STAMP] = ["model_a"]
+        jobs = [_recompute_master_job(cycle_time, stamp=["model_a"]), terminal]
+    elif leg == "released_reservation":
+        jobs = [_recompute_master_job(cycle_time, status="reservation_lost", stamp=["model_a"])]
+    elif leg == "failed_master":
+        jobs = [_recompute_master_job(cycle_time, status="failed", stamp=["model_a"])]
+    elif leg == "another_cycle":
+        other_cycle = _dt("2026-06-28T12:00:00Z")
+        _breaker_journal(tmp_path, other_cycle, [_recompute_master_job(other_cycle, stamp=["model_a"])])
+        assert _missing_output_recompute_count(
+            FileOrchestrationJournalRepository(tmp_path / "journal"), other_cycle
+        ) == 1
+        jobs = [_recompute_master_job(cycle_time)]
+    elif leg == "malformed_stamp":
+        jobs = [
+            _recompute_master_job(cycle_time, stamp="model_a"),
+            _recompute_master_job(cycle_time, job_suffix="_retry_1", quarantine_rerun_model_ids=[]),
+        ]
+        jobs[1][_QUARANTINE_STAMP] = "model_a"
+
+    repository = (
+        FileOrchestrationJournalRepository(tmp_path / "journal")
+        if leg == "no_journal"
+        else _breaker_journal(tmp_path, cycle_time, jobs, model_ids=model_ids)
+    )
+
+    assert {
+        model_id: _missing_output_recompute_count(repository, cycle_time, model_id=model_id) for model_id in model_ids
+    } == expected
+    if leg == "quarantine_stamped_master":
+        assert _quarantine_rerun_count(repository, cycle_time) == 1
+    if leg == "budget_reentry_stamped_master":
+        assert _budget_reentry_count(repository, cycle_time) == 1
+    if leg == "malformed_stamp":
+        assert _quarantine_rerun_count(repository, cycle_time) == 0
+
+
+def test_missing_output_recompute_count_is_none_when_the_journal_can_not_be_read(tmp_path: Path) -> None:
+    cycle_time = _dt("2026-06-28T00:00:00Z")
+    repository = _breaker_journal(tmp_path, cycle_time, [_recompute_master_job(cycle_time, stamp=["model_a"])])
+    assert _missing_output_recompute_count(repository, cycle_time) == 1
+    latest = tmp_path / "journal" / "latest/gfs" / format_cycle_time(cycle_time) / "model_a.json"
+    latest.write_text("{not json\n", encoding="utf-8")
+
+    assert _missing_output_recompute_count(FileOrchestrationJournalRepository(tmp_path / "journal"), cycle_time) is None
+    assert (
+        FileOrchestrationJournalRepository(tmp_path / "journal").missing_output_recompute_count(
+            source_id="not a source/..", cycle_time=cycle_time, model_id="model_a"
+        )
+        is None
+    )
+
+
+def _recompute_stamped_reservation(
+    tmp_path: Path, *, stamp: list[str] | None
+) -> tuple[FileOrchestrationJournalRepository, dict[str, Any]]:
+    """Reserve a versioned two-member cohort master through the real reservation write, then time it out."""
+
+    from services.orchestrator.accepted_submit_identity import (
+        ACCEPTED_SUBMIT_CONTRACT_VERSION,
+        AcceptedSubmitTransition,
+    )
+    from tests.gateway_reconcile_helpers import (
+        _append_cohort_placeholders,
+        _versioned_master_reservation_record,
+    )
+
+    repository = FileOrchestrationJournalRepository(tmp_path / "journal")
+    record = _versioned_master_reservation_record(member_count=2)
+    if stamp is not None:
+        record[_RECOMPUTE_STAMP] = list(stamp)
+    assert repository.reserve_pipeline_job(record) is not None
+    repository.transition_pipeline_job_submit_evidence(
+        record["job_id"],
+        AcceptedSubmitTransition.timeout(),
+        accepted_submit_contract_version=ACCEPTED_SUBMIT_CONTRACT_VERSION,
+        expected_submission_attempt=1,
+        expected_statuses=("reserved",),
+        require_unbound=True,
+    )
+    _append_cohort_placeholders(repository, 2, source_id="gfs")
+    return repository, record
+
+
+def _replayable(row: Mapping[str, Any]) -> dict[str, Any]:
+    """A public row as an ordinary-upsert payload: placeholder-URI fields are omitted (they keep their value)."""
+
+    return {
+        key: value
+        for key, value in row.items()
+        if "[object-uri]" not in json.dumps(value) and "[uri]" not in json.dumps(value)
+    }
+
+
+def test_recompute_stamp_survives_reservation_upsert_reconcile_and_reclaim_and_refuses_a_rewrite(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Seam 2: capture-once at reservation; the reclaim keeps the first stamp and still matches."""
+
+    from datetime import timedelta
+
+    from services.orchestrator.reconcile import reconcile_reserved_unbound_jobs
+    from tests.gateway_reconcile_helpers import _authoritative_absence_query
+
+    cycle_time = _dt("2026-07-12T00:00:00Z")
+    repository, record = _recompute_stamped_reservation(tmp_path, stamp=["model_1"])
+    job_id = record["job_id"]
+    journal_root = tmp_path / "journal"
+
+    # Constructor + replay: the reservation write carried the stamp to disk.
+    assert repository.get_pipeline_job(job_id)[_RECOMPUTE_STAMP] == ["model_1"]
+    assert FileOrchestrationJournalRepository(journal_root).get_pipeline_job(job_id)[_RECOMPUTE_STAMP] == ["model_1"]
+    assert _durable_pipeline_job_payloads(journal_root, job_id)[0][_RECOMPUTE_STAMP] == ["model_1"]
+
+    # An ordinary exact replay is accepted.
+    persisted = repository.get_pipeline_job(job_id)
+    assert repository.upsert_pipeline_job(_replayable(persisted))[_RECOMPUTE_STAMP] == ["model_1"]
+
+    # A status reconcile moves the row, not the stamp.
+    outcome = reconcile_reserved_unbound_jobs(
+        repository,
+        comment_query=_authoritative_absence_query,
+        grace=timedelta(seconds=120),
+        now=lambda: cycle_time + timedelta(seconds=121),
+    )[0]
+    assert outcome.action == "absence_retry_permitted"
+    released = repository.get_pipeline_job(job_id)
+    assert released["status"] == "reservation_lost"
+    assert released[_RECOMPUTE_STAMP] == ["model_1"]
+
+    # The reclaim request carries ANOTHER stamp (a later invocation whose decision
+    # is not the recompute): it still matches, and the first stamp stays.
+    monkeypatch.setattr(journal_module, "_utcnow", lambda: cycle_time + timedelta(seconds=123))
+    reclaimed = repository.reclaim_pipeline_job_reservation(
+        {
+            **released,
+            "expected_submission_attempt": released["submission_attempt"],
+            "expected_submission_attempt_started_at": released["submission_attempt_started_at"],
+            "status": "reserved",
+            "submission_attempt": 2,
+            "submission_attempt_started_at": cycle_time + timedelta(seconds=122),
+            "submit_outcome": None,
+            "reconciliation_source": None,
+            "reconciliation_decision": None,
+            "matched_slurm_job_id": None,
+            _RECOMPUTE_STAMP: [],
+        }
+    )
+    monkeypatch.undo()
+    assert reclaimed is not None
+    assert reclaimed["submission_attempt"] == 2
+    assert reclaimed["status"] == "reserved"
+    assert reclaimed[_RECOMPUTE_STAMP] == ["model_1"]
+    assert _durable_pipeline_job_payloads(journal_root, job_id)[-1][_RECOMPUTE_STAMP] == ["model_1"]
+    # One master, one restart: the reclaim adds no count.
+    reopened = FileOrchestrationJournalRepository(journal_root)
+    assert _missing_output_recompute_count(reopened, cycle_time, model_id="model_1") == 1
+    assert _missing_output_recompute_count(reopened, cycle_time, model_id="model_0") == 0
+
+    # A divergent later value is refused, never merged or dropped.
+    durable = repository.get_pipeline_job(job_id)
+    for divergent in (["model_0"], []):
+        with pytest.raises(FileOrchestrationJournalError) as forged:
+            repository.upsert_pipeline_job({**_replayable(durable), _RECOMPUTE_STAMP: divergent})
+        assert forged.value.reason == "file_journal_evidence_invariant_invalid"
+        assert forged.value.field == _RECOMPUTE_STAMP
+    assert repository.get_pipeline_job(job_id) == durable
+
+
+@pytest.mark.parametrize("field", [_RECOMPUTE_STAMP, _QUARANTINE_STAMP])
+def test_a_malformed_recompute_stamp_normalizes_like_the_quarantine_stamp(field: str) -> None:
+    """Seam 2: same list shape and same treatment of a malformed value as the quarantine stamp."""
+
+    from services.orchestrator.accepted_submit_identity import normalize_accepted_submit_evidence
+    from tests.gateway_reconcile_helpers import _versioned_master_reservation_record
+
+    for malformed, expected in (("model_a", []), ({"model_a": 1}, []), ([" model_a ", 7, "model_a", ""], ["model_a"])):
+        record = {**_versioned_master_reservation_record(member_count=1), "status": "reserved", field: malformed}
+        assert FileOrchestrationJournalRepository._pipeline_job_row(record)[field] == expected
+        assert normalize_accepted_submit_evidence(record)[field] == expected
+
+
+def test_a_cohort_master_written_before_the_recompute_stamp_upserts_and_counts_zero(tmp_path: Path) -> None:
+    """Seam 2 / D9: a pre-#3478 writer's master (no field at all) still upserts, reconciles and counts zero."""
+
+    from unittest import mock
+
+    original = FileOrchestrationJournalRepository._pipeline_job_row
+
+    def _pre_change_row(record: Mapping[str, Any], **kwargs: Any) -> dict[str, Any]:
+        row = original(record, **kwargs)
+        row.pop(_RECOMPUTE_STAMP, None)
+        return row
+
+    with mock.patch.object(FileOrchestrationJournalRepository, "_pipeline_job_row", staticmethod(_pre_change_row)):
+        repository, record = _recompute_stamped_reservation(tmp_path, stamp=None)
+    job_id = record["job_id"]
+    journal_root = tmp_path / "journal"
+    assert all(_RECOMPUTE_STAMP not in payload for payload in _durable_pipeline_job_payloads(journal_root, job_id))
+
+    reopened = FileOrchestrationJournalRepository(journal_root)
+    legacy = reopened.get_pipeline_job(job_id)
+    # An exact replay, with the field absent or as the empty list it normalizes to, passes the frozen check.
+    reopened.upsert_pipeline_job(_replayable(legacy))
+    reopened.upsert_pipeline_job({**_replayable(legacy), _RECOMPUTE_STAMP: []})
+    # ... a non-empty one is a rewrite and is refused.
+    with pytest.raises(FileOrchestrationJournalError) as forged:
+        reopened.upsert_pipeline_job({**_replayable(legacy), _RECOMPUTE_STAMP: ["model_0"]})
+    assert forged.value.field == _RECOMPUTE_STAMP
+    for model_id in ("model_0", "model_1"):
+        assert _missing_output_recompute_count(reopened, _dt("2026-07-12T00:00:00Z"), model_id=model_id) == 0

@@ -121,21 +121,28 @@ def _writer_blocked_rows() -> dict[str, dict[str, Any]]:
     Every ``state_evidence`` here is the producer's own output, not a literal:
     ``scheduler_state_failure`` for the permanent/cancelled legs,
     ``scheduler_candidates`` for the budget, breaker and sink-refusal legs,
-    ``scheduler_state_decision`` for the #2603 unprovable-membership leg.
+    ``scheduler_state_decision`` for the #2603 unprovable-membership leg,
+    ``scheduler_state_failure`` + ``scheduler_candidates``' cap for the #3478 leg.
     """
 
     from dataclasses import replace
+    from types import SimpleNamespace
 
     from services.orchestrator.scheduler_candidates import (
+        _blocked_candidate,
+        _candidate_with_state_evidence,
         _journal_predecessor_identity_blocked_evidence,
+        _missing_forecast_output_recompute_cap,
         _refuse_confirmed_candidates_off_forecast,
         _strict_warm_start_terminal_blocked_evidence,
     )
     from services.orchestrator.scheduler_state_decision import _cohort_membership_unprovable_evidence
     from services.orchestrator.scheduler_state_failure import (
         _cancelled_state_evidence,
+        _missing_forecast_output_recompute_evidence,
         _permanent_failure_evidence,
     )
+    from services.orchestrator.scheduler_state_types import CandidateStateDecision
 
     unprovable_evidence = _cohort_membership_unprovable_evidence(
         _candidate("model_f"),
@@ -181,6 +188,25 @@ def _writer_blocked_rows() -> dict[str, dict[str, Any]]:
     _refuse_confirmed_candidates_off_forecast(selected, refused)
     assert selected == [] and len(refused) == 1
 
+    # #3478: the recompute channel's own evidence, capped by the real cap at a
+    # count of two (the cap's threshold; the retry triple stays 0).
+    recompute_state = {
+        "pipeline_status": "failed",
+        "failed_stage": "state_save_qc",
+        "error_code": "NODE_FAILURE",
+        "durable_shud_output_exists": False,
+        "retry_count": 0,
+        "retry_limit": 0,
+    }
+    recompute_evidence = _missing_forecast_output_recompute_evidence(_candidate("model_g"), recompute_state, {})
+    assert recompute_evidence is not None
+    capped = _missing_forecast_output_recompute_cap(
+        SimpleNamespace(missing_output_recompute_count=lambda **_kwargs: 2),
+        _candidate("model_g"),
+        CandidateStateDecision("retry", "recompute_forecast_after_missing_output", recompute_evidence),
+    )
+    assert capped is not None and capped.action == "blocked"
+
     return {
         "permanent_failure": _blocked_row("model_a", "retry_limit_exhausted", permanent_evidence),
         "cancelled_manual_retry_required": _blocked_row(
@@ -207,6 +233,13 @@ def _writer_blocked_rows() -> dict[str, dict[str, Any]]:
         "blocked_cohort_membership_unprovable": _blocked_row(
             "model_f", "cohort_membership_unprovable", unprovable_evidence
         ),
+        # The publishing path: the candidate already merged with the recompute
+        # evidence, then blocked with the cap's (``build_candidates`` #3478).
+        "blocked_missing_forecast_output_recompute_exhausted": _blocked_candidate(
+            _candidate_with_state_evidence(_candidate("model_g"), recompute_evidence),
+            capped.reason or "",
+            state_evidence=capped.evidence,
+        ).to_dict(),
     }
 
 
@@ -487,6 +520,7 @@ def test_a_summary_tier_pass_keeps_model_run_evidence_verbatim(tmp_path: Path) -
         (_BREAKER_DECISION, 1),
         ("blocked_operator_reentry_restart_stage_refused", 1),
         ("blocked_cohort_membership_unprovable", 1),
+        ("blocked_missing_forecast_output_recompute_exhausted", 1),
         ("breaker_released_source_cycle", 1),
         ("no_action", 0),
     ],
@@ -531,6 +565,9 @@ def test_a_summary_tier_pass_lists_exactly_what_the_full_pass_lists(
         (action,) = full_receipt["operator_actions"]
         expected_decision = _BREAKER_DECISION if leg == "breaker_released_source_cycle" else leg
         assert action["decision"] == expected_decision
+        if leg == "blocked_missing_forecast_output_recompute_exhausted":
+            # #3478: the recompute count, and the 0 retry triple, survive the summary tier.
+            assert (action["occurrences"], action["attempt"], action["retry_limit"]) == (2, 0, 0)
 
 
 # ---------------------------------------------------------------------------

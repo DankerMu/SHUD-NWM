@@ -43,6 +43,7 @@ from services.orchestrator.accepted_submit_identity import (
     BUDGET_REENTRY_PROVENANCE_FIELD,
     IDENTITY_MISMATCH_RELEASED_DECISION,
     INIT_STATE_IDENTITY_FIELD,
+    MISSING_OUTPUT_RECOMPUTE_PROVENANCE_FIELD,
     OPERATOR_VERIFIED_ABSENCE_DECISION,
     QUARANTINE_RERUN_PROVENANCE_FIELD,
     SLURM_ACCOUNTING_SUBMITTED_AT_FIELD,
@@ -502,6 +503,8 @@ _PIPELINE_JOB_UPSERT_MUTABLE_FIELDS = (
     QUARANTINE_RERUN_PROVENANCE_FIELD,
     # Same for the budget re-entry stamp (r3-02): it is a confirmation pin.
     BUDGET_REENTRY_PROVENANCE_FIELD,
+    # Same for the output-absence recompute stamp (#3478): the recompute cap counts it.
+    MISSING_OUTPUT_RECOMPUTE_PROVENANCE_FIELD,
     # Same for the per-member floors (#2542): the reconcile charges from them.
     RETRY_ATTEMPT_FLOORS_FIELD,
     "restart_stage",
@@ -1726,6 +1729,43 @@ class FileOrchestrationJournalRepository(
                 model_id=model_id,
                 require_completed=False,
                 provenance_field=BUDGET_REENTRY_PROVENANCE_FIELD,
+            )
+        )
+
+    def missing_output_recompute_count(
+        self,
+        *,
+        source_id: str,
+        cycle_time: datetime,
+        model_id: str,
+    ) -> int | None:
+        """Count output-absence recomputes of this cycle+model the scheduler decided (#3478).
+
+        The count the recompute's own cap reads: cohort masters whose recompute
+        provenance names the model, whatever their status -- a reservation
+        later released, refused by Slurm or failed was still a restart the
+        scheduler decided.  The stamp is written once per chain invocation, at
+        the first forecast reservation carrying the decision, so an inline or
+        nested retry of that forecast does not move it.  Rows written before
+        #3478 carry no stamp and count as zero.
+
+        Returns ``None`` when the journal can not be read, which the cap treats
+        as "no count" -- the recompute stands (fail toward liveness).
+        """
+        try:
+            canonical_source_id = _normalize_file_source_id(source_id, field="source_id")
+            rows = self._cycle_rows(source_id=canonical_source_id, cycle_time=cycle_time, model_id=model_id)
+        except (FileOrchestrationJournalError, TypeError, ValueError):
+            return None
+        return sum(
+            1
+            for _job in _quarantine_rerun_masters(
+                rows,
+                source_id=canonical_source_id,
+                cycle_time=cycle_time,
+                model_id=model_id,
+                require_completed=False,
+                provenance_field=MISSING_OUTPUT_RECOMPUTE_PROVENANCE_FIELD,
             )
         )
 
@@ -4928,6 +4968,10 @@ class FileOrchestrationJournalRepository(
             # Explicit member for the same reason (r3-02): the budget re-entry stamp.
             BUDGET_REENTRY_PROVENANCE_FIELD: normalize_quarantine_rerun_model_ids(
                 record.get(BUDGET_REENTRY_PROVENANCE_FIELD)
+            ),
+            # Explicit member for the same reason (#3478): the recompute stamp.
+            MISSING_OUTPUT_RECOMPUTE_PROVENANCE_FIELD: normalize_quarantine_rerun_model_ids(
+                record.get(MISSING_OUTPUT_RECOMPUTE_PROVENANCE_FIELD)
             ),
             # Explicit member for the same reason (#2542): the per-member floors.
             RETRY_ATTEMPT_FLOORS_FIELD: normalize_retry_attempt_floors(record.get(RETRY_ATTEMPT_FLOORS_FIELD)),

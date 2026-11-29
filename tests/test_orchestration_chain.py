@@ -1141,6 +1141,9 @@ def test_chain_type_exports_preserve_legacy_identity_and_dataclass_contracts() -
                 # #2542: invocation-local floors a partial nested retry
                 # inherits from the master it retries; additive with a default.
                 ("inherited_retry_attempt_floors", None),
+                # #3478: invocation-local models whose output-absence recompute
+                # this invocation already stamped; additive with a default.
+                ("missing_output_recompute_stamped_model_ids", ("factory", "set")),
             ],
         ),
         "ModelRunAssembly": (

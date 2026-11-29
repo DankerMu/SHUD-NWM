@@ -13,7 +13,7 @@
 display API 在 `display_readonly` 模式下对控制面动作返回 409；`POST /api/v1/runs/{run_id}/retry`
 自 #3157 起在**所有**服务角色上都返回 409 `CONTROL_PLANE_MANUAL_ACTION_REQUIRED`。两者 payload 的
 `recovery_runbook` 都指向本文（slug `node22-control-plane-manual-recovery`，
-`apps/api/routes/pipeline.py`）。DB-free scheduler 在六类终态决策上写
+`apps/api/routes/pipeline.py`）。DB-free scheduler 在七类终态决策上写
 `retry_policy.manual_retry_required: true`，本文给出"怎么找到它们"和"每一类走哪个
 入口"。
 
@@ -41,7 +41,7 @@ display API 在 `display_readonly` 模式下对控制面动作返回 409；`POST
 `list-operator-actions`（#1186）是只读列举面：不连 DB、不读 journal（决策只在 evidence 里）、
 不写任何字节。它扫 evidence root 顶层按 mtime 最新的 `--passes` 份终态 pass 文件
 （`scheduler_*.json`；`*.pre_execution.json` 不是终态 pass，不计），**按 decision 字面**列出第二步那张表里
-**六类**等待 operator 的候选（不看 `manual_retry_required` 布尔，所以 bounded 摘要 pass 里的条目照样
+**七类**等待 operator 的候选（不看 `manual_retry_required` 布尔，所以 bounded 摘要 pass 里的条目照样
 列出），并额外列出 breaker 释放了执行槽的 backfill cycle 的每个模型——这类 cycle 不构造候选，
 只出现在 not-selected `source_cycles` 里。
 
@@ -84,7 +84,7 @@ echo "exit=$?"
 | exit | 含义 | 处置 |
 |---|---|---|
 | `1` | 列出了至少一条待办（`operator_actions` 非空） | 按第二步逐条处置 |
-| `0` | 扫过的窗口里**没有在册的六类待办，且窗口本身可信** | 不用动手；但它不是健康检查，见下 |
+| `0` | 扫过的窗口里**没有在册的七类待办，且窗口本身可信** | 不用动手；但它不是健康检查，见下 |
 | `3` | **无法判定**——命令本身跑成功了，只是这批 pass（或一份掉队的 pre-execution 预留）不足以下结论 | 读 receipt 定位原因（`non_evaluating_passes` / `unreadable_passes` / `candidate_lists_dropped_passes` / `orphan_reservations`），等下一趟范围完整的 pass 再跑；**不得**当成 `0` |
 | `2` | **root 级**用法错误：evidence root 缺失/不可读（多半是 root 取错），或 `--passes` 不是 ≥ 1 的整数 | 核对上面的 root 口径与 `--passes` 后重跑 |
 
@@ -264,7 +264,7 @@ receipt 字段：`evidence_root`（**实际扫描的** root，按上面那条自
      （`:728` 在 `:744` 之前），所以被收回的 cycle 对它同样不可见。
      查法：怀疑收回过就把 `runtime_config.allowed_cycle_hours_utc` 与 `cycle_window.lookback_hours`
      在窗口内各趟之间比一遍，变过就别把 `0` 读成「全都没待办」。
-- **`0` 的含义是"没有在册的六类待办"，不是"调度器健康"**。本面只认第二步表里那六个 decision 字面；别的
+- **`0` 的含义是"没有在册的七类待办"，不是"调度器健康"**。本面只认第二步表里那七个 decision 字面；别的
   error_code 再多、再红，它也不会出现在 `operator_actions` 里。实例（#2432）：2026-09-15 13:45 CST
   起 node-22 的 `raw → forcing → runs` 停止推进，2026-09-16 实测最近 20 趟共 760 条 blocked
   candidate 全部是 `error_code=FORCING_VERSION_ROW_ABSENT` 且 `manual_retry_required=False`——
@@ -304,6 +304,7 @@ receipt 字段：`evidence_root`（**实际扫描的** root，按上面那条自
 | `blocked_strict_warm_start_init_state_mismatch` | `confirm-operator-reentry`（strict warm-start 预算） |
 | `blocked_operator_reentry_restart_stage_refused` | **不要再签一次**；带外修好 forecast 之前的输入，见下面「已知限制」的 sink 拒绝那条 |
 | `blocked_cohort_membership_unprovable` | `scripts/node22_manual_retry_failed_runs.py`（manual-retry marker，打在该 cohort 的 run id 上）；成因见 [`scheduler-dbfree-typed-reasons.md`](scheduler-dbfree-typed-reasons.md)「多成员 cohort 的失败归属」（#2603） |
+| `blocked_missing_forecast_output_recompute_exhausted` | `scripts/node22_manual_retry_failed_runs.py`（manual-retry marker）；先查两次重算后输出为何仍不可用，重启点与已知限制见 [`scheduler-dbfree-typed-reasons.md`](scheduler-dbfree-typed-reasons.md)「`missing_forecast_output_recompute_exhausted`」（#3478） |
 | `held_reservation_unresolved`（#2668；按 `operator_command` 分流） | `bind-reserved-job`：`sacct` 核实本行 master 后用 `nhms-pipeline bind-reserved-job` 绑定；`triage`：`sacct` 看得到本行作业就 bind，确认已死才 `demote-reserved-job`；`escalate`：带 `sacct` 证据升级；`follow_up_issue` 为 `#2674`（legacy 未版本化 master）时该行只可能是 #2674 之前写下的（当前 writer 一律拒写），同样只能升级、绝不手改 journal。forcing master（#2675）的 `bind-reserved-job` 另加 `--slurm-user` / `--slurm-account`，其 `escalate` 行（外来 owner / comment 冲突）只能升级；`sacct`/`squeue` 里没有任何 master 带本 attempt 的 comment（作业不存在）时，出口是 `demote-reserved-job`（#2682），前置核对与双写风险见 [`held-forcing-absence-exit.md`](held-forcing-absence-exit.md)。步骤见 [`failed-basin-retry.md`](failed-basin-retry.md)「Disposition — completed or running but unbound: the guarded operator bind」与「Disposition — held forcing master: the forcing bind」 |
 | `skip_active` / `active_duplicate_pipeline`，且同 source/cycle 的 forecast master 在 `restart_reconcile.reserved_unbound.outcomes[]` 里反复是 `ambiguous_fallback_match`（自 #2668 起列为上一行的 `held_reservation_unresolved`） | **不要** manual-retry、**不要**先 demote；先走 [`failed-basin-retry.md`](failed-basin-retry.md)「Automatic unique fallback on an explicitly comment-less cluster」（#2655），自动绑定不了就 `bind-reserved-job`，见下 |
 | 同上症状，但该 master 的 outcome 是 `fallback_no_match`（`match_count=0`；#2655 起窗口里全是别家 key 的 master 也落这里，stall probe **不**压制它，会告警） | 窗口里看不到本行的作业：按 [`failed-basin-retry.md`](failed-basin-retry.md) Disposition 第 3 条做「确认已死」核对（`sacct`/`squeue` + `SubmitLine`），确认后才 `demote-reserved-job` |

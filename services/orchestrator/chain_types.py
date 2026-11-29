@@ -236,6 +236,13 @@ class CycleOrchestrationContext:
     #: records the floors its id was minted from instead of the subset's.  ``None``
     #: (the default) means "recompute from ``active_basins``".  Never persisted.
     inherited_retry_attempt_floors: list[dict[str, Any]] | None = None
+    #: Invocation-local models whose output-absence recompute this invocation has
+    #: already stamped on a forecast cohort master it reserved (#3478).  A
+    #: forecast the same invocation reserves again -- the inline stage retry, or
+    #: a partial-array nested retry, which reuse this context -- records none of
+    #: them, so one scheduler decision moves the recompute count by one.  Never
+    #: persisted, and never cleared by the nested retry's ``finally``.
+    missing_output_recompute_stamped_model_ids: set[str] = field(default_factory=set)
 
 
 @dataclass(frozen=True)

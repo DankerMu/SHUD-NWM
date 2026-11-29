@@ -217,7 +217,7 @@ _LEASE_STALE_TTL_MULTIPLIER = 2
 
 #: Every decision the db-free scheduler writes ``manual_retry_required: True`` on.
 #: Literals rather than an alias -- unlike :data:`SCOPE_COMPLETE_SOURCES` below,
-#: this set has NO single authority to alias: the six decisions are written from
+#: this set has NO single authority to alias: the seven decisions are written from
 #: several modules (``scheduler_candidates.py``, ``scheduler_state_failure.py``,
 #: ...), each from its own literal or module constant.  So the closure is enforced
 #: instead by the pin in ``tests/test_operator_action_listing.py``, which reads
@@ -230,6 +230,11 @@ _LEASE_STALE_TTL_MULTIPLIER = 2
 #: ``blocked_cohort_membership_unprovable`` (#2603 B2b) is written by
 #: ``scheduler_state_decision.py`` and is cleared by the same manual-retry marker
 #: as ``permanent_failure``.
+#: ``blocked_missing_forecast_output_recompute_exhausted`` (#3478) is written by
+#: ``scheduler_candidates.py`` when the output-absence recompute reaches its own
+#: cap; its ``retry_policy.occurrences`` is the count and its exit is the
+#: manual-retry marker (``docs/runbooks/failed-basin-retry.md``), not
+#: ``confirm-operator-reentry``.
 OPERATOR_ACTION_DECISIONS = frozenset(
     (
         "permanent_failure",
@@ -237,6 +242,7 @@ OPERATOR_ACTION_DECISIONS = frozenset(
         "blocked_strict_warm_start_init_state_mismatch",
         "blocked_operator_reentry_restart_stage_refused",
         "blocked_cohort_membership_unprovable",
+        "blocked_missing_forecast_output_recompute_exhausted",
         BREAKER_DECISION,
     )
 )
@@ -269,7 +275,9 @@ LIST_OPERATOR_ACTIONS_HELP = (
     "cancelled_manual_retry_required, blocked_strict_warm_start_init_state_mismatch, "
     "blocked_journal_predecessor_identity_quarantine, "
     "blocked_operator_reentry_restart_stage_refused, "
-    "blocked_cohort_membership_unprovable. Read-only: scans the newest "
+    "blocked_cohort_membership_unprovable, "
+    "blocked_missing_forecast_output_recompute_exhausted (occurrences is the recompute count; "
+    "cleared by the manual-retry marker, see docs/runbooks/failed-basin-retry.md). Read-only: scans the newest "
     "--passes terminal scheduler pass evidence files under --evidence-root "
     f"(default ${EVIDENCE_ROOT_ENV}). Exit 1 when actions are listed, 0 when none "
     "and at least one scanned pass evaluated candidates over the whole scope, 3 when "

@@ -4308,3 +4308,256 @@ def test_state_save_oversized_declared_artifact_never_yields_to_a_healthy_siblin
     )
     assert manager.saved == []
     assert manager.qc_runs == []
+
+
+# ---------------------------------------------------------------------------
+# #3478 question 1: the forecast cohort master records which of its models the
+# scheduler restarted through the output-absence recompute channel.  The decision
+# literal is the channel's (``scheduler_state_failure.py``), spelled here from
+# the spec rather than imported, so the stamp is pinned to what the spec names.
+# ---------------------------------------------------------------------------
+
+_RECOMPUTE_DECISION = "retry_missing_forecast_output"
+_RECOMPUTE_STAMP = "missing_output_recompute_model_ids"
+
+
+def _recompute_cohort_basins(decisions: list[str | None]) -> list[dict[str, Any]]:
+    """One forecast cohort of ``len(decisions)`` basins; ``decisions[i]`` is basin i's decision."""
+
+    from tests.test_orchestration_chain import _basins
+
+    cycle = "2026050100"
+    basins = _basins(len(decisions))
+    for index, (basin, decision) in enumerate(zip(basins, decisions, strict=True)):
+        state_evidence: dict[str, Any] = {"restart_stage": "forecast"}
+        if decision is not None:
+            state_evidence["decision"] = decision
+        basin.update(
+            {
+                "run_id": f"fcst_gfs_{cycle}_model_{index}",
+                "candidate_id": f"gfs:2026-05-01T00:00:00Z:model_{index}:forecast_gfs_deterministic",
+                "orchestration_run_id": f"cycle_gfs_{cycle}_forecast_cohort_fixture",
+                "restart_stage": "forecast",
+                "state_evidence": state_evidence,
+                "model_package_uri": f"s3://nhms/models/model_{index}.tar",
+                "model_package_checksum": f"sha256:model-{index}",
+            }
+        )
+    return basins
+
+
+def _recompute_forecast_masters(root: Path) -> list[dict[str, Any]]:
+    """The cycle's forecast cohort masters, oldest submission first."""
+
+    from services.orchestrator.file_orchestration_journal import FileOrchestrationJournalRepository
+
+    masters = [
+        row
+        for row in FileOrchestrationJournalRepository(root).query_pipeline_jobs_by_cycle("gfs_2026050100")
+        if row.get("stage") == "forecast" and row.get("model_id") is None
+    ]
+    return sorted(masters, key=lambda row: (str(row.get("created_at") or ""), str(row["job_id"])))
+
+
+def _recompute_count(root: Path, model_id: str) -> int | None:
+    from services.orchestrator.file_orchestration_journal import FileOrchestrationJournalRepository
+
+    return FileOrchestrationJournalRepository(root).missing_output_recompute_count(
+        source_id="gfs", cycle_time=_dt("2026-05-01T00:00:00Z"), model_id=model_id
+    )
+
+
+def test_cohort_reservation_stamps_exactly_the_models_restarted_by_the_output_absence_recompute(
+    tmp_path: Path,
+) -> None:
+    """Seam 1: a mixed cohort books its recompute models, in basin order; the quarantine stamp is separate."""
+
+    from services.orchestrator.file_orchestration_journal import FileOrchestrationJournalRepository
+    from tests.test_orchestration_chain import FakeCycleSlurmClient, _orchestrator
+
+    basins = _recompute_cohort_basins(
+        [_RECOMPUTE_DECISION, "retry_journal_predecessor_identity_mismatch", _RECOMPUTE_DECISION, None]
+    )
+    repository = FileOrchestrationJournalRepository(tmp_path / "journal")
+
+    result = _orchestrator(tmp_path, repository, FakeCycleSlurmClient()).orchestrate_cycle("gfs", "2026050100", basins)
+
+    assert result.status == "complete"
+    (master,) = _recompute_forecast_masters(repository.root)
+    assert master[_RECOMPUTE_STAMP] == ["model_0", "model_2"]
+    assert master["journal_predecessor_quarantine_rerun_model_ids"] == ["model_1"]
+    assert {f"model_{index}": _recompute_count(repository.root, f"model_{index}") for index in range(4)} == {
+        "model_0": 1,
+        "model_1": 0,
+        "model_2": 1,
+        "model_3": 0,
+    }
+
+
+@pytest.mark.parametrize(
+    "decisions",
+    [
+        pytest.param(["retry_failed", None], id="ordinary_retry"),
+        # The manual-retry lane's literal: a forecast master it reserves is not a recompute.
+        pytest.param(["manual_retry", None], id="manual_retry"),
+    ],
+)
+def test_cohort_reservation_without_a_recompute_decision_stamps_an_empty_list(
+    tmp_path: Path, decisions: list[str | None]
+) -> None:
+    """Seam 1: no basin carries the recompute decision -> the master records no model."""
+
+    from services.orchestrator.accepted_submit_identity import canonical_missing_output_recompute_model_ids
+    from services.orchestrator.file_orchestration_journal import FileOrchestrationJournalRepository
+    from tests.test_orchestration_chain import FakeCycleSlurmClient, _orchestrator
+
+    basins = _recompute_cohort_basins(decisions)
+    assert canonical_missing_output_recompute_model_ids(basins=basins) == ()
+    repository = FileOrchestrationJournalRepository(tmp_path / "journal")
+
+    result = _orchestrator(tmp_path, repository, FakeCycleSlurmClient()).orchestrate_cycle("gfs", "2026050100", basins)
+
+    assert result.status == "complete"
+    (master,) = _recompute_forecast_masters(repository.root)
+    assert master[_RECOMPUTE_STAMP] == []
+    assert _recompute_count(repository.root, "model_0") == 0
+    assert _recompute_count(repository.root, "model_1") == 0
+
+
+def test_recompute_decision_constant_is_the_literal_the_channel_emits() -> None:
+    """The stamp's decision constant is a parallel of the channel's literal; read the channel's own evidence."""
+
+    from services.orchestrator.accepted_submit_identity import MISSING_FORECAST_OUTPUT_RECOMPUTE_DECISION
+    from services.orchestrator.scheduler_state_failure import _missing_forecast_output_recompute_evidence
+
+    evidence = _missing_forecast_output_recompute_evidence(
+        SimpleNamespace(candidate_id="gfs:2026-05-01T00:00:00Z:model_0:forecast_gfs_deterministic", run_id="r"),
+        {
+            "hydro_status": "failed",
+            "pipeline_status": "failed",
+            "failed_stage": "state_save_qc",
+            "error_code": "NODE_FAILURE",
+            "retry_count": 1,
+            "retry_limit": 3,
+            "durable_shud_output_exists": False,
+        },
+        {},
+    )
+
+    assert evidence is not None
+    assert evidence["decision"] == _RECOMPUTE_DECISION
+    assert MISSING_FORECAST_OUTPUT_RECOMPUTE_DECISION == evidence["decision"]
+
+
+@pytest.mark.parametrize(
+    ("client_kwargs", "expected_retry_models"),
+    [
+        # (a) the whole master fails once with NODE_FAILURE; the inline stage retry succeeds.
+        pytest.param(
+            {
+                "failures_before_success_by_stage": {"forecast": 1},
+                "error_code_by_stage": {"forecast": "NODE_FAILURE"},
+                "array_results_by_stage": {"forecast": [["failed", "failed"], ["succeeded", "succeeded"]]},
+            },
+            ["model_0", "model_1"],
+            id="inline_stage_retry",
+        ),
+        # (b) the array partially fails with the recompute model in the failed subset.
+        pytest.param(
+            {"array_results_by_stage": {"forecast": [["succeeded", "failed"], ["succeeded"]]}},
+            ["model_1"],
+            id="nested_partial_retry",
+        ),
+    ],
+)
+def test_a_forecast_the_chain_retries_inside_one_invocation_is_stamped_once(
+    tmp_path: Path,
+    client_kwargs: dict[str, Any],
+    expected_retry_models: list[str],
+) -> None:
+    """Seam 4 (D2): one scheduler decision stamps one master, with the production retry service wired.
+
+    ``scheduler_core`` wires ``FileJournalRetryService`` into the db-free chain;
+    the default test orchestrator wires none and would never retry, so "one stamp"
+    would hold for the wrong reason.  Zero backoff keeps the test fast; the class
+    and its retry minting are the production ones.
+    """
+
+    from services.orchestrator.file_orchestration_journal import (
+        FileJournalRetryService,
+        FileOrchestrationJournalRepository,
+    )
+    from services.orchestrator.retry import RetryConfig
+    from tests.test_orchestration_chain import FakeCycleSlurmClient, _orchestrator
+
+    basins = _recompute_cohort_basins([None, _RECOMPUTE_DECISION])
+    repository = FileOrchestrationJournalRepository(tmp_path / "journal")
+    client = FakeCycleSlurmClient(**client_kwargs)
+    retry_service = FileJournalRetryService(repository, RetryConfig(max_retries=1, backoff_schedule=[0]))
+    orchestrator = _orchestrator(tmp_path, repository, client, retry_service=retry_service)
+
+    result = orchestrator.orchestrate_cycle("gfs", "2026050100", basins)
+
+    assert result.status == "complete"
+    masters = _recompute_forecast_masters(repository.root)
+    # The retry really reserved a second master inside this invocation ...
+    assert len(masters) == 2
+    assert [member["model_id"] for member in masters[1]["cohort_members"]] == expected_retry_models
+    # ... and only the first reservation records the recompute.
+    assert [row[_RECOMPUTE_STAMP] for row in masters] == [["model_1"], []]
+    assert _recompute_count(repository.root, "model_1") == 1
+
+
+def test_a_second_chain_invocation_with_the_recompute_decision_stamps_a_second_master(tmp_path: Path) -> None:
+    """Seam 4: the invocation-local guard does not outlive its invocation."""
+
+    from services.orchestrator.file_orchestration_journal import FileOrchestrationJournalRepository
+    from tests.test_orchestration_chain import FakeCycleSlurmClient, _orchestrator
+
+    repository = FileOrchestrationJournalRepository(tmp_path / "journal")
+    client = FakeCycleSlurmClient()
+    orchestrator = _orchestrator(tmp_path, repository, client)
+
+    first = orchestrator.orchestrate_cycle("gfs", "2026050100", _recompute_cohort_basins([_RECOMPUTE_DECISION]))
+    assert first.status == "complete"
+    assert _recompute_count(repository.root, "model_0") == 1
+
+    second = orchestrator.orchestrate_cycle("gfs", "2026050100", _recompute_cohort_basins([_RECOMPUTE_DECISION]))
+
+    assert second.status == "complete"
+    masters = _recompute_forecast_masters(repository.root)
+    assert len(masters) == 2
+    assert [row[_RECOMPUTE_STAMP] for row in masters] == [["model_0"], ["model_0"]]
+    assert _recompute_count(repository.root, "model_0") == 2
+
+
+def test_the_recompute_cap_decision_forces_no_resubmission_on_either_whitelist() -> None:
+    """4.3 (#3478): the recompute is a real replacement; the cap's blocked decision revives nothing."""
+
+    from services.orchestrator import chain_runtime_utils
+    from services.orchestrator.chain_forecast_orchestrator_cycle import (
+        _FORCE_TERMINAL_RESUBMIT_DECISIONS,
+        _terminal_stage_needs_forced_resubmit,
+    )
+
+    blocked_decision = "blocked_missing_forecast_output_recompute_exhausted"
+    terminal_job = {
+        "job_id": "job_cycle_gfs_2026050112_forecast",
+        "status": "succeeded",
+        "stage": "forecast",
+        "job_type": "run_shud_forecast_array",
+    }
+
+    def needs_forced_resubmit(decision: str) -> bool:
+        return _terminal_stage_needs_forced_resubmit(
+            SimpleNamespace(active_basins=[_quarantine_whitelist_basin(decision)], restart_stage="forecast"),
+            terminal_job,
+        )
+
+    assert _RECOMPUTE_DECISION in _FORCE_TERMINAL_RESUBMIT_DECISIONS
+    assert blocked_decision not in _FORCE_TERMINAL_RESUBMIT_DECISIONS
+    assert needs_forced_resubmit(_RECOMPUTE_DECISION) is True
+    assert needs_forced_resubmit(blocked_decision) is False
+    replacement = chain_runtime_utils._replacement_retry_scoped_cycle_execution
+    assert replacement([_quarantine_whitelist_basin(_RECOMPUTE_DECISION)]) is True
+    assert replacement([_quarantine_whitelist_basin(blocked_decision)]) is False

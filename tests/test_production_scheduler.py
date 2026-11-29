@@ -62836,3 +62836,726 @@ def test_the_judged_dispositions_are_exactly_what_the_listing_surface_reads() ->
     assert documented == {"cycle_window.cycle_lag_hours", "model_discovery.registry"}
     assert "cycle_lag_hours" in operator_action_listing.LIST_OPERATOR_ACTIONS_HELP
     assert "inactive" in operator_action_listing.LIST_OPERATOR_ACTIONS_HELP
+
+
+# ---------------------------------------------------------------------------
+# #3478 question 1: the output-absence recompute has a cap of its own, two per
+# candidate and cycle.  Reason, decision and retry-policy keys are the spec
+# delta's (``job-retry-mechanism``); the count is the journal's
+# ``missing_output_recompute_count``.  Seam-5 tests run the REAL file journal and
+# the REAL forecast reservation; the placement tests take the count from a fake.
+# ---------------------------------------------------------------------------
+
+_RECOMPUTE_DECISION = "retry_missing_forecast_output"
+_RECOMPUTE_CAP_REASON = "missing_forecast_output_recompute_exhausted"
+_RECOMPUTE_CAP_DECISION = "blocked_missing_forecast_output_recompute_exhausted"
+_RECOMPUTE_FORCING_KEY = "forcing/gfs/2026052106/basin_a_v1/model_a/forcing_package.json"
+
+
+class _RecomputeCountRepository(FakeCandidateStateRepository):
+    """A candidate-state fake that also answers the recompute count.
+
+    ``count`` is returned as-is (``None`` = the journal could not be read); an
+    exception instance is raised instead.
+    """
+
+    def __init__(self, state: dict[str, Any], *, count: Any) -> None:
+        super().__init__(state)
+        self.count = count
+        self.count_queries: list[dict[str, Any]] = []
+
+    def missing_output_recompute_count(self, *, source_id: str, cycle_time: datetime, model_id: str) -> Any:
+        self.count_queries.append({"source_id": source_id, "cycle_time": cycle_time, "model_id": model_id})
+        if isinstance(self.count, BaseException):
+            raise self.count
+        return self.count
+
+
+def _recompute_forcing_package(monkeypatch: Any, tmp_path: Path, *, present: bool = True) -> str:
+    """The candidate's forcing package uri; ``present=False`` names one the object store does not hold."""
+
+    store = LocalObjectStore(tmp_path / "object-store", object_store_prefix="s3://nhms")
+    monkeypatch.setenv("OBJECT_STORE_ROOT", str(tmp_path / "object-store"))
+    monkeypatch.setenv("OBJECT_STORE_PREFIX", "s3://nhms")
+    if not present:
+        return f"s3://nhms/{_RECOMPUTE_FORCING_KEY}"
+    return store.write_bytes_atomic(_RECOMPUTE_FORCING_KEY, b'{"schema_version":"test.forcing_package.v1"}')
+
+
+def _recompute_geometry_state(forcing_package_uri: str, **overrides: Any) -> dict[str, Any]:
+    """``state_save_qc`` failed with ``NODE_FAILURE`` and no durable SHUD forecast output (the channel's geometry)."""
+
+    return {
+        "hydro_status": "failed",
+        "pipeline_status": "failed",
+        "failed_stage": "state_save_qc",
+        "error_code": "NODE_FAILURE",
+        "error_message": "state_save_qc failed before any forecast output was durable.",
+        "retry_count": 1,
+        "retry_limit": 3,
+        "durable_shud_output_exists": False,
+        "forcing_version": {
+            "forcing_version_id": "forc_gfs_2026052106_model_a",
+            "package_uri": forcing_package_uri,
+        },
+        **overrides,
+    }
+
+
+def _recompute_scheduler(
+    monkeypatch: Any,
+    tmp_path: Path,
+    repository: Any,
+    orchestrator: Any,
+    *,
+    strict_warm_start: Mapping[str, Any] | None = None,
+) -> ProductionScheduler:
+    config = _db_free_pass_config(monkeypatch, tmp_path, now=_dt("2026-05-21T12:00:00Z"), dry_run=False)
+    scheduler = ProductionScheduler(
+        config,
+        registry=FakeRegistry([_model("model_a", "basin_a")]),
+        adapters={"gfs": FakeAdapter("gfs", [("2026-05-21T06:00:00Z", True)])},
+        active_repository=_db_free_journal_stand_in(repository),
+        orchestrator_factory=lambda _source_id: orchestrator,
+    )
+    if strict_warm_start is not None:
+        scheduler._strict_warm_start_for_candidate = lambda *_args: dict(strict_warm_start)  # type: ignore[method-assign]
+    return scheduler
+
+
+def _assert_recomputed(result: Any, orchestrator: Any) -> Mapping[str, Any]:
+    assert result.evidence["blocked_candidates"] == []
+    assert result.evidence["counts"]["submitted_count"] == 1
+    (call,) = orchestrator.calls
+    (basin,) = call["basins"]
+    state = basin["state_evidence"]
+    assert state["decision"] == _RECOMPUTE_DECISION
+    assert state["reason"] == "recompute_forecast_after_missing_output"
+    assert state["restart_stage"] == "forecast"
+    assert basin["restart_stage"] == "forecast"
+    return state
+
+
+def _assert_recompute_capped(result: Any, orchestrator: Any, *, occurrences: int) -> Mapping[str, Any]:
+    assert result.evidence["counts"]["submitted_count"] == 0
+    assert orchestrator.calls == []
+    assert result.evidence["candidates"] == []
+    (row,) = result.evidence["blocked_candidates"]
+    assert row["status"] == "blocked"
+    assert row["reason"] == _RECOMPUTE_CAP_REASON
+    evidence = row["state_evidence"]
+    assert evidence["decision"] == _RECOMPUTE_CAP_DECISION
+    assert evidence["reason"] == _RECOMPUTE_CAP_REASON
+    assert evidence["restart_stage"] == "forecast"
+    assert evidence["restart_from_stage"] == "forecast"
+    assert evidence["native_shud_resubmitted"] is False
+    assert evidence["replacement_submitted"] is False
+    # The recompute evidence merged into the candidate forced a native rerun; the
+    # capped row must not (#3478).
+    assert evidence["force_native_shud_rerun"] is False
+    policy = evidence["retry_policy"]
+    assert policy["automatic_retry_allowed"] is False
+    assert policy["manual_retry_required"] is True
+    assert policy["occurrences"] == occurrences
+    assert policy["occurrence_threshold"] == 2
+    assert policy["recovery_runbook"] == "failed-basin-retry"
+    # Not the breaker's re-entry policy: confirm-operator-reentry does not accept this decision.
+    assert "operator_reentry_command" not in policy
+    return row
+
+
+@pytest.mark.parametrize(
+    ("count", "capped"),
+    [(0, False), (1, False), (2, True), (3, True)],
+)
+def test_output_absence_recompute_is_capped_at_two_per_candidate_and_cycle(
+    monkeypatch: Any, tmp_path: Path, count: int, capped: bool
+) -> None:
+    """5.2: count 0 and 1 recompute; 2 and 3 are blocked and carry the count and the threshold."""
+
+    package = _recompute_forcing_package(monkeypatch, tmp_path)
+    repository = _RecomputeCountRepository(_recompute_geometry_state(package), count=count)
+    orchestrator = FakeProductionOrchestrator()
+
+    result = _recompute_scheduler(monkeypatch, tmp_path, repository, orchestrator).run_once()
+
+    if capped:
+        _assert_recompute_capped(result, orchestrator, occurrences=count)
+    else:
+        _assert_recomputed(result, orchestrator)
+    assert repository.count_queries == [
+        {"source_id": "gfs", "cycle_time": _dt("2026-05-21T06:00:00Z"), "model_id": "model_a"}
+    ]
+
+
+@pytest.mark.parametrize("lane", ["no_strict_warm_start", "strict_warm_start_ready"])
+@pytest.mark.parametrize(("count", "capped"), [(1, False), (2, True)])
+def test_output_absence_recompute_cap_applies_on_both_warm_start_lanes(
+    monkeypatch: Any, tmp_path: Path, lane: str, count: int, capped: bool
+) -> None:
+    """5.3: the cap runs after the strict warm-start rewrites, and on the lane that has none."""
+
+    package = _recompute_forcing_package(monkeypatch, tmp_path)
+    repository = _RecomputeCountRepository(_recompute_geometry_state(package), count=count)
+    orchestrator = FakeProductionOrchestrator()
+    strict = None
+    if lane == "strict_warm_start_ready":
+        strict = {
+            "ready": True,
+            "candidate_state": {
+                "init_state_id": "state_gfs_model_a_2026052106_gfs_2026052100_f006",
+                "init_state_uri": "s3://nhms/states/gfs/model_a/2026052106/state.cfg.ic",
+                "init_state_checksum": "sha256:warm-plan",
+                "init_state_valid_time": "2026-05-21T06:00:00Z",
+                "init_state_quality": "fresh",
+            },
+        }
+
+    result = _recompute_scheduler(monkeypatch, tmp_path, repository, orchestrator, strict_warm_start=strict).run_once()
+
+    if capped:
+        row = _assert_recompute_capped(result, orchestrator, occurrences=count)
+    else:
+        row = orchestrator.calls[0]["basins"][0]
+        _assert_recomputed(result, orchestrator)
+    if strict is not None:
+        assert row["state_evidence"]["ready"] is True
+
+
+def test_a_missing_forcing_package_is_shown_before_the_recompute_cap(monkeypatch: Any, tmp_path: Path) -> None:
+    """5.4 (D6): at the cap, an absent recorded forcing package decides first."""
+
+    package = _recompute_forcing_package(monkeypatch, tmp_path, present=False)
+    repository = _RecomputeCountRepository(_recompute_geometry_state(package), count=2)
+    orchestrator = FakeProductionOrchestrator()
+
+    result = _recompute_scheduler(monkeypatch, tmp_path, repository, orchestrator).run_once()
+
+    assert result.evidence["counts"]["submitted_count"] == 0
+    assert orchestrator.calls == []
+    (row,) = result.evidence["blocked_candidates"]
+    assert row["reason"] == "missing_forcing_package_uri"
+    assert row["state_evidence"]["artifact_guard"]["planned_retry_decision"] == _RECOMPUTE_DECISION
+
+
+def test_a_top_level_permanent_marker_is_shown_before_the_recompute_cap(monkeypatch: Any, tmp_path: Path) -> None:
+    """5.5: at the cap, the state's own ``permanent: true`` stops the channel; the guard's blocker stands."""
+
+    package = _recompute_forcing_package(monkeypatch, tmp_path)
+    repository = _RecomputeCountRepository(_recompute_geometry_state(package, permanent=True), count=2)
+    orchestrator = FakeProductionOrchestrator()
+
+    result = _recompute_scheduler(monkeypatch, tmp_path, repository, orchestrator).run_once()
+
+    assert result.evidence["counts"]["submitted_count"] == 0
+    (row,) = result.evidence["blocked_candidates"]
+    assert row["reason"] == "permanent_failure_guard"
+    assert row["state_evidence"].get("decision") != _RECOMPUTE_CAP_DECISION
+
+
+def test_an_exhausted_downstream_budget_below_the_cap_is_still_recomputed(monkeypatch: Any, tmp_path: Path) -> None:
+    """5.7 (D10): the cap reads the count, never the retry budget."""
+
+    package = _recompute_forcing_package(monkeypatch, tmp_path)
+    repository = _RecomputeCountRepository(
+        _recompute_geometry_state(package, pipeline_status="permanently_failed", retry_count=3, retry_limit=3),
+        count=1,
+    )
+    orchestrator = FakeProductionOrchestrator()
+
+    result = _recompute_scheduler(monkeypatch, tmp_path, repository, orchestrator).run_once()
+
+    state = _assert_recomputed(result, orchestrator)
+    assert result.evidence["skipped_candidates"] == []
+    assert state["failure"]["retryable"] is True
+    assert state["retry_policy"]["override_reason"] == "missing_forecast_output_recompute"
+
+
+@pytest.mark.parametrize(
+    "count",
+    ["no_accessor", None, RuntimeError("journal unavailable")],
+    ids=["no_accessor", "unreadable", "raising"],
+)
+def test_without_a_recompute_count_the_recompute_stands(monkeypatch: Any, tmp_path: Path, count: Any) -> None:
+    """5.8 (D7): no accessor, an unreadable journal or a failing accessor -> no cap (fail toward liveness)."""
+
+    package = _recompute_forcing_package(monkeypatch, tmp_path)
+    state = _recompute_geometry_state(package)
+    repository = (
+        FakeCandidateStateRepository(state) if count == "no_accessor" else _RecomputeCountRepository(state, count=count)
+    )
+    orchestrator = FakeProductionOrchestrator()
+
+    result = _recompute_scheduler(monkeypatch, tmp_path, repository, orchestrator).run_once()
+
+    _assert_recomputed(result, orchestrator)
+
+
+def test_an_ordinary_failure_retry_is_not_capped_by_stamped_recomputes(monkeypatch: Any, tmp_path: Path) -> None:
+    """5.9: the cap is keyed on the recompute literal, not on every retry."""
+
+    package = _recompute_forcing_package(monkeypatch, tmp_path)
+    repository = _RecomputeCountRepository(
+        _recompute_geometry_state(package, failed_stage="forecast", hydro_status="failed", retry_count=0),
+        count=2,
+    )
+    orchestrator = FakeProductionOrchestrator()
+
+    result = _recompute_scheduler(monkeypatch, tmp_path, repository, orchestrator).run_once()
+
+    assert result.evidence["blocked_candidates"] == []
+    assert result.evidence["counts"]["submitted_count"] == 1
+    state = orchestrator.calls[0]["basins"][0]["state_evidence"]
+    assert state["decision"] == "retry_failed"
+    assert state["decision"] != _RECOMPUTE_DECISION
+
+
+def test_a_quarantine_retry_is_not_capped_by_stamped_recomputes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """5.9: a §8.7 quarantine retry (real journal, real lifecycle) with a recompute count of two still submits."""
+
+    from tests.test_operator_reentry_confirmation import breaker_scheduler, seed_breaker_journal
+
+    class _TwoRecomputesJournal(scheduler_module.FileOrchestrationJournalRepository):
+        def missing_output_recompute_count(self, **_kwargs: Any) -> int:
+            return 2
+
+    root = seed_breaker_journal(tmp_path, monkeypatch, breaker_engaged=False, db_free=True)
+    orchestrator = FakeProductionOrchestrator()
+
+    result = breaker_scheduler(
+        tmp_path, root, orchestrator, repository=_TwoRecomputesJournal(root), db_free=True
+    ).run_once()
+
+    assert result.evidence["blocked_candidates"] == []
+    assert result.evidence["counts"]["submitted_count"] == 1
+    (candidate,) = result.evidence["candidates"]
+    assert candidate["state_evidence"]["decision"] == "retry_journal_predecessor_identity_mismatch"
+
+
+def test_the_no_progress_circuit_observes_the_capped_candidate_as_a_blocked_row(
+    monkeypatch: Any, tmp_path: Path
+) -> None:
+    """5.10: observe-only; the capped candidate is one more blocked row with its reason."""
+
+    package = _recompute_forcing_package(monkeypatch, tmp_path)
+    repository = _RecomputeCountRepository(_recompute_geometry_state(package), count=2)
+    orchestrator = FakeProductionOrchestrator()
+    result = _recompute_scheduler(monkeypatch, tmp_path, repository, orchestrator).run_once()
+    row = _assert_recompute_capped(result, orchestrator, occurrences=2)
+
+    observations = scheduler_no_progress_module.candidate_observations(result.evidence)
+
+    assert observations.source_present is True
+    assert [(item.subject_kind, item.subject_id, item.reason) for item in observations.observations] == [
+        ("candidate", row["candidate_id"], f"blocked:{_RECOMPUTE_CAP_REASON}")
+    ]
+
+
+@pytest.mark.parametrize("first_decision", ["active_slurm_job_skip", "active_job_listing"])
+def test_a_recompute_re_decided_after_a_slurm_status_sync_is_capped_too(
+    monkeypatch: Any, tmp_path: Path, first_decision: str
+) -> None:
+    """5.11: both post-sync re-decision sites reach the cap.
+
+    ``active_slurm_job_skip``: the ladder first skips on an active job (the
+    re-decision inside the ``active_slurm_job`` block).  ``active_job_listing``:
+    the first decision is an ordinary forcing retry and the pass's own
+    active-job listing triggers the sync (the later re-decision).  Neither first
+    decision is the recompute, so a cap that ran only on the first decision would
+    let both through.
+    """
+
+    package = _recompute_forcing_package(monkeypatch, tmp_path)
+    active_job = {"job_id": "job_state_save_qc", "slurm_job_id": "7777", "status": "running", "stage": "state_save_qc"}
+    first_state = (
+        {"pipeline_status": "running", "pipeline_jobs": [active_job]}
+        if first_decision == "active_slurm_job_skip"
+        else {"pipeline_status": "failed", "failed_stage": "forcing", "error_code": "NODE_FAILURE", "retry_count": 0}
+    )
+
+    class _SyncingRecomputeRepository(CandidateAndActiveRepository):
+        def __init__(self) -> None:
+            super().__init__(first_state, [active_job])
+            self.synced = False
+
+        def candidate_state(self, **kwargs: Any) -> dict[str, Any]:
+            if not self.synced:
+                return super().candidate_state(**kwargs)
+            return {
+                **_recompute_geometry_state(package),
+                "run_id": kwargs["run_id"],
+                "forcing_version_id": kwargs["forcing_version_id"],
+                "candidate_id": kwargs["candidate_id"],
+            }
+
+        def active_slurm_jobs(self, **kwargs: Any) -> list[dict[str, Any]]:
+            return [] if self.synced else super().active_slurm_jobs(**kwargs)
+
+        def missing_output_recompute_count(self, **_kwargs: Any) -> int:
+            return 2
+
+    repository = _SyncingRecomputeRepository()
+
+    class _SyncingOrchestrator(FakeProductionOrchestrator):
+        def sync_cycle_statuses(self, cycle_id: str) -> list[dict[str, Any]]:
+            repository.synced = True
+            return [{**active_job, "cycle_id": cycle_id, "status": "failed", "error_code": "NODE_FAILURE"}]
+
+    orchestrator = _SyncingOrchestrator()
+
+    result = _recompute_scheduler(monkeypatch, tmp_path, repository, orchestrator).run_once()
+
+    assert result.evidence["counts"]["slurm_status_sync_count"] == 1
+    row = _assert_recompute_capped(result, orchestrator, occurrences=2)
+    assert row["state_evidence"]["slurm_state_sync"]["status"] == "synced"
+
+
+# --- seam 5: the real file journal, the real reservation, no mocked count ----
+
+_RECOMPUTE_E2E_PACKAGE = "s3://nhms/forcing/gfs/2026052100/basin_a_v1/model_a/forcing_package.json"
+
+
+class _RecomputeGeometryJournal(scheduler_module.FileOrchestrationJournalRepository):
+    """The real file journal, read with the recompute geometry laid over its candidate state.
+
+    The fake Slurm client of the chain leaves durable forecast output behind
+    every forecast it runs; the geometry is the case where production has none.
+    So the overlay removes the output and names the failed downstream stage --
+    nothing else: the jobs, the events (and so a manual-retry marker), the
+    stamped masters and the count are what the real chain and the real journal
+    wrote.
+    """
+
+    def candidate_state(self, **kwargs: Any) -> dict[str, Any]:
+        state = dict(super().candidate_state(**kwargs) or {})
+        hydro_run = state.get("hydro_run")
+        if isinstance(hydro_run, Mapping):
+            state["hydro_run"] = {**hydro_run, "status": "failed", "output_uri": None}
+        state.update(
+            {
+                "hydro_status": "failed",
+                "output_uri": None,
+                "pipeline_status": "failed",
+                "failed_stage": "state_save_qc",
+                "error_code": "NODE_FAILURE",
+                "retry_count": 1,
+                "retry_limit": 3,
+                "forcing_version": {
+                    "forcing_version_id": "forc_gfs_2026052100_model_a",
+                    "package_uri": _RECOMPUTE_E2E_PACKAGE,
+                },
+                "run_id": kwargs["run_id"],
+                "forcing_version_id": kwargs["forcing_version_id"],
+                "candidate_id": kwargs["candidate_id"],
+            }
+        )
+        return state
+
+
+def _recompute_e2e_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    from tests.test_operator_reentry_confirmation import db_free_cold_start_env
+
+    root = db_free_cold_start_env(tmp_path, monkeypatch)
+    _seed_recorded_forcing_packages(monkeypatch, tmp_path / "object-store", _RECOMPUTE_E2E_PACKAGE)
+    return root
+
+
+def _recompute_e2e_pass(tmp_path: Path, root: Path) -> tuple[Any, FakeProductionOrchestrator]:
+    from tests.test_operator_reentry_confirmation import breaker_scheduler
+
+    orchestrator = FakeProductionOrchestrator()
+    result = breaker_scheduler(
+        tmp_path, root, orchestrator, repository=_RecomputeGeometryJournal(root), db_free=True
+    ).run_once()
+    return result, orchestrator
+
+
+def _recompute_e2e_rerun(tmp_path: Path, root: Path, orchestrator: FakeProductionOrchestrator) -> Any:
+    """The pass's handoff through the REAL chain: forecast succeeds, ``state_save_qc`` fails with NODE_FAILURE."""
+
+    from tests.test_operator_reentry_confirmation import real_rerun
+    from tests.test_orchestration_chain import FakeCycleSlurmClient
+
+    (call,) = orchestrator.calls
+    return real_rerun(
+        tmp_path,
+        root,
+        [dict(basin) for basin in call["basins"]],
+        slurm_client=FakeCycleSlurmClient(
+            fail_stage="state_save_qc",
+            error_code_by_stage={"state_save_qc": "NODE_FAILURE"},
+            array_results_by_stage={"state_save_qc": ["failed"]},
+        ),
+        db_free=True,
+    )
+
+
+def _recompute_e2e_count(root: Path) -> int | None:
+    return scheduler_module.FileOrchestrationJournalRepository(root).missing_output_recompute_count(
+        source_id="gfs", cycle_time=_dt("2026-05-21T00:00:00Z"), model_id="model_a"
+    )
+
+
+def _recompute_e2e_stamps(root: Path) -> list[list[str]]:
+    masters = [
+        row
+        for row in scheduler_module.FileOrchestrationJournalRepository(root).query_pipeline_jobs_by_cycle(
+            "gfs_2026052100"
+        )
+        if row.get("stage") == "forecast" and row.get("model_id") is None
+    ]
+    masters.sort(key=lambda row: (str(row.get("created_at") or ""), str(row["job_id"])))
+    return [list(row.get("missing_output_recompute_model_ids") or []) for row in masters]
+
+
+def _recompute_e2e_to_the_cap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Two real recomputes, each stamped by its real reservation: the journal holds count 2."""
+
+    root = _recompute_e2e_root(tmp_path, monkeypatch)
+    for expected_count in (1, 2):
+        result, orchestrator = _recompute_e2e_pass(tmp_path, root)
+        _assert_recomputed(result, orchestrator)
+        assert _recompute_e2e_rerun(tmp_path, root, orchestrator).status == "failed"
+        assert _recompute_e2e_count(root) == expected_count
+    return root
+
+
+def test_the_third_output_absence_recompute_of_a_candidate_in_a_cycle_is_blocked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """5.1 (seam 5): recompute -> stamped reservation -> count 1 -> recompute -> count 2 -> blocked."""
+
+    root = _recompute_e2e_root(tmp_path, monkeypatch)
+    assert _recompute_e2e_count(root) == 0
+
+    first, first_orchestrator = _recompute_e2e_pass(tmp_path, root)
+    _assert_recomputed(first, first_orchestrator)
+    assert _recompute_e2e_rerun(tmp_path, root, first_orchestrator).status == "failed"
+    assert _recompute_e2e_stamps(root) == [["model_a"]]
+    assert _recompute_e2e_count(root) == 1
+
+    second, second_orchestrator = _recompute_e2e_pass(tmp_path, root)
+    _assert_recomputed(second, second_orchestrator)
+    assert _recompute_e2e_rerun(tmp_path, root, second_orchestrator).status == "failed"
+    assert _recompute_e2e_stamps(root) == [["model_a"], ["model_a"]]
+    assert _recompute_e2e_count(root) == 2
+
+    third, third_orchestrator = _recompute_e2e_pass(tmp_path, root)
+
+    _assert_recompute_capped(third, third_orchestrator, occurrences=2)
+    assert third.evidence["counts"]["blocked_candidate_count"] == 1
+    # Nothing was reserved for it: the count stays where the two recomputes left it.
+    assert _recompute_e2e_stamps(root) == [["model_a"], ["model_a"]]
+    assert _recompute_e2e_count(root) == 2
+
+
+def test_a_manual_retry_marker_at_the_recompute_cap_is_not_capped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """5.6 (D8): the marker's lane runs before the channel; what it submits is not stamped."""
+
+    from services.orchestrator.file_orchestration_journal import FileJournalRetryService
+
+    root = _recompute_e2e_to_the_cap(tmp_path, monkeypatch)
+    capped, capped_orchestrator = _recompute_e2e_pass(tmp_path, root)
+    _assert_recompute_capped(capped, capped_orchestrator, occurrences=2)
+
+    receipt = FileJournalRetryService(scheduler_module.FileOrchestrationJournalRepository(root)).record_manual_repair(
+        "cycle_gfs_2026052100_forecast_model_a", trusted_internal=True
+    )
+    assert receipt.manual_retry_marker is True
+
+    manual, manual_orchestrator = _recompute_e2e_pass(tmp_path, root)
+
+    assert manual.evidence["blocked_candidates"] == []
+    assert manual.evidence["counts"]["submitted_count"] == 1
+    (call,) = manual_orchestrator.calls
+    state = call["basins"][0]["state_evidence"]
+    assert state["decision"] == "manual_retry"
+    assert state["reason"] == "manual_retry_requested"
+    # The manual rerun moves no recompute count: every forecast master it reserves
+    # (none, on this geometry: it restarts at ``state_save_qc``) records no model.
+    _recompute_e2e_rerun(tmp_path, root, manual_orchestrator)
+    assert _recompute_e2e_stamps(root) == [["model_a"], ["model_a"]]
+    assert _recompute_e2e_count(root) == 2
+
+    # The geometry came back after the manual rerun: blocked again, the operator again.
+    again, again_orchestrator = _recompute_e2e_pass(tmp_path, root)
+    _assert_recompute_capped(again, again_orchestrator, occurrences=2)
+
+
+def test_the_capped_candidate_is_listed_for_the_operator_with_its_count(monkeypatch: Any, tmp_path: Path) -> None:
+    """6.1: the pass evidence the capped pass wrote lists the candidate as an operator action, with the count."""
+
+    from services.orchestrator import operator_action_listing
+
+    package = _recompute_forcing_package(monkeypatch, tmp_path)
+    repository = _RecomputeCountRepository(_recompute_geometry_state(package), count=2)
+    orchestrator = FakeProductionOrchestrator()
+    result = _recompute_scheduler(monkeypatch, tmp_path, repository, orchestrator).run_once()
+    row = _assert_recompute_capped(result, orchestrator, occurrences=2)
+
+    payload, _code = operator_action_listing.list_operator_actions(
+        evidence_root=str(Path(result.artifact_path or "").parent), passes=1
+    )
+
+    assert [
+        (action["candidate_id"], action["decision"], action["reason"], action["occurrences"])
+        for action in payload["operator_actions"]
+    ] == [(row["candidate_id"], _RECOMPUTE_CAP_DECISION, _RECOMPUTE_CAP_REASON, 2)]
+    # The capped row keeps the recompute's own retry triple: the candidate was
+    # merged with the recompute evidence before the cap, so the listing shows the
+    # state's attempt and retry limit next to the recompute count (#3478).  The
+    # attempt is stage-scoped and the state carries no stage rows, so it is 0, not
+    # the flat retry_count; the limit is the state's retry_limit.
+    assert [(action["attempt"], action["retry_limit"]) for action in payload["operator_actions"]] == [(0, 3)]
+    assert row["state_evidence"]["retry_policy"]["override_reason"] == "missing_forecast_output_recompute"
+
+
+# --- seam 5, the recompute's own forecast ends badly (#3478 check A) ---------
+
+_RECOMPUTE_E2E_MASTER = "job_cycle_gfs_2026052100_forecast_model_a_forecast"
+
+
+def _recompute_e2e_masters(root: Path) -> list[tuple[str, str, int, list[str]]]:
+    """The cycle's forecast cohort masters: job id, status, submission attempt, recompute stamp."""
+
+    rows = [
+        row
+        for row in scheduler_module.FileOrchestrationJournalRepository(root).query_pipeline_jobs_by_cycle(
+            "gfs_2026052100"
+        )
+        if row.get("stage") == "forecast" and row.get("model_id") is None
+    ]
+    return sorted(
+        (
+            str(row["job_id"]),
+            str(row.get("status")),
+            int(row.get("submission_attempt") or 0),
+            list(row.get("missing_output_recompute_model_ids") or []),
+        )
+        for row in rows
+    )
+
+
+def _recompute_e2e_forecast_rerun(
+    tmp_path: Path, root: Path, orchestrator: FakeProductionOrchestrator, mode: str
+) -> Any:
+    """The handoff through the REAL chain, its forecast failing in Slurm or refused at submission."""
+
+    from tests.test_operator_reentry_confirmation import real_rerun
+    from tests.test_orchestration_chain import FakeCycleSlurmClient
+
+    if mode == "slurm_failure":
+        client = FakeCycleSlurmClient(
+            fail_stage="forecast",
+            error_code_by_stage={"forecast": "NODE_FAILURE"},
+            array_results_by_stage={"forecast": ["failed"]},
+        )
+    else:
+        client = FakeCycleSlurmClient()
+        client.fail_next_array_submission_stage = "forecast"
+    (call,) = orchestrator.calls
+    return real_rerun(tmp_path, root, [dict(basin) for basin in call["basins"]], slurm_client=client, db_free=True)
+
+
+def _recompute_e2e_reconcile_absence(root: Path) -> list[tuple[str, str]]:
+    """The reserved-unbound reconcile, Slurm authoritatively holding no job for the comment."""
+
+    from services.orchestrator.reconcile import reconcile_reserved_unbound_jobs
+    from tests.gateway_reconcile_helpers import _authoritative_absence_query
+
+    outcomes = reconcile_reserved_unbound_jobs(
+        scheduler_module.FileOrchestrationJournalRepository(root),
+        comment_query=_authoritative_absence_query,
+        grace=timedelta(seconds=120),
+        now=lambda: datetime.now(UTC) + timedelta(days=1),
+    )
+    return [(outcome.job_id, outcome.action) for outcome in outcomes]
+
+
+def test_a_recompute_whose_forecast_fails_in_slurm_is_counted_and_the_third_is_blocked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A1: a failed recomputed forecast leaves its stamped master; the next recompute mints a new one."""
+
+    root = _recompute_e2e_root(tmp_path, monkeypatch)
+
+    first, first_orchestrator = _recompute_e2e_pass(tmp_path, root)
+    _assert_recomputed(first, first_orchestrator)
+    assert _recompute_e2e_forecast_rerun(tmp_path, root, first_orchestrator, "slurm_failure").status == "failed"
+    assert _recompute_e2e_masters(root) == [(_RECOMPUTE_E2E_MASTER, "failed", 1, ["model_a"])]
+    assert _recompute_e2e_count(root) == 1
+
+    second, second_orchestrator = _recompute_e2e_pass(tmp_path, root)
+    _assert_recomputed(second, second_orchestrator)
+    assert _recompute_e2e_forecast_rerun(tmp_path, root, second_orchestrator, "slurm_failure").status == "failed"
+    # Not the first master again: the retry suffix is minted past every forecast row of the stage.
+    assert _recompute_e2e_masters(root) == [
+        (_RECOMPUTE_E2E_MASTER, "failed", 1, ["model_a"]),
+        (f"{_RECOMPUTE_E2E_MASTER}_retry_1", "failed", 2, ["model_a"]),
+    ]
+    assert _recompute_e2e_count(root) == 2
+
+    third, third_orchestrator = _recompute_e2e_pass(tmp_path, root)
+    _assert_recompute_capped(third, third_orchestrator, occurrences=2)
+    assert len(_recompute_e2e_masters(root)) == 2
+    assert _recompute_e2e_count(root) == 2
+
+
+@pytest.mark.parametrize("second_outcome", ["submission_refused", "slurm_failure"])
+def test_a_recompute_whose_forecast_submission_is_refused_is_counted_once_and_the_third_is_blocked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, second_outcome: str
+) -> None:
+    """A2: a refused submission leaves the stamped master reserved; reconcile releases it.
+
+    The next recompute mints a new master rather than reclaiming the released one.
+    """
+
+    root = _recompute_e2e_root(tmp_path, monkeypatch)
+
+    first, first_orchestrator = _recompute_e2e_pass(tmp_path, root)
+    _assert_recomputed(first, first_orchestrator)
+    assert (
+        _recompute_e2e_forecast_rerun(tmp_path, root, first_orchestrator, "submission_refused").status
+        == "reconciling"
+    )
+    assert _recompute_e2e_masters(root) == [(_RECOMPUTE_E2E_MASTER, "reserved", 1, ["model_a"])]
+    assert _recompute_e2e_count(root) == 1
+
+    # While the reservation is unresolved no recompute is decided at all.
+    waiting, waiting_orchestrator = _recompute_e2e_pass(tmp_path, root)
+    assert waiting_orchestrator.calls == []
+    assert waiting.evidence["blocked_candidates"] == []
+    assert [row["reason"] for row in waiting.evidence["skipped_candidates"]] == ["active_duplicate_pipeline"]
+    assert _recompute_e2e_count(root) == 1
+
+    assert _recompute_e2e_reconcile_absence(root) == [(_RECOMPUTE_E2E_MASTER, "absence_retry_permitted")]
+    assert _recompute_e2e_masters(root) == [(_RECOMPUTE_E2E_MASTER, "reservation_lost", 1, ["model_a"])]
+    assert _recompute_e2e_count(root) == 1
+
+    second, second_orchestrator = _recompute_e2e_pass(tmp_path, root)
+    _assert_recomputed(second, second_orchestrator)
+    rerun = _recompute_e2e_forecast_rerun(tmp_path, root, second_orchestrator, second_outcome)
+    if second_outcome == "submission_refused":
+        assert rerun.status == "reconciling"
+        assert _recompute_e2e_reconcile_absence(root) == [
+            (f"{_RECOMPUTE_E2E_MASTER}_retry_1", "absence_retry_permitted")
+        ]
+        second_status = "reservation_lost"
+    else:
+        assert rerun.status == "failed"
+        second_status = "failed"
+    # The released master is not reclaimed: a new job id, so a second stamped master.
+    assert _recompute_e2e_masters(root) == [
+        (_RECOMPUTE_E2E_MASTER, "reservation_lost", 1, ["model_a"]),
+        (f"{_RECOMPUTE_E2E_MASTER}_retry_1", second_status, 2, ["model_a"]),
+    ]
+    assert _recompute_e2e_count(root) == 2
+
+    third, third_orchestrator = _recompute_e2e_pass(tmp_path, root)
+    _assert_recompute_capped(third, third_orchestrator, occurrences=2)
+    assert len(_recompute_e2e_masters(root)) == 2
+    assert _recompute_e2e_count(root) == 2
