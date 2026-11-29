@@ -714,7 +714,7 @@ scripts/install_node22_scheduler_file_provider_refresh.sh --rollback
 ##### 没有恢复基线的主机：首次规程（`w3`，#3446）
 
 两个 installer 的恢复基线各是一个文件。它不在，而 lane 已经 armed，就是这一节说的情况：unit 不是经一次有记录的
-`--install` 装上的。`w3` 自 2026-11-23 起两条 lane 都是这样
+`--install` 装上的。`w3` 在 2026-11-27 核对时两条 lane 都是这样
 （[receipt](../receipts/2026-11-27-w3-refresh-install-state.md)）。此时：
 
 | lane | `--install` | `--rollback` |
@@ -742,19 +742,23 @@ systemctl --user show -p Id -p UnitFileState -p ActiveState \
 判读：某条 lane 的标记文件 `absent`，而它的 timer 是 `enabled` / `active`，这条 lane 走本节；标记文件 `present`
 的 lane 走上面的演练顺序。
 
-**refresh lane**（演练顺序的第 1–3 步照做，第 4、5 步换成下面两步，第 6–9 步照做）：
+**refresh lane**（演练顺序的第 1–3 步照做——第 2 步的 `od -c` 在这里没有文件可读，记 `absent`；第 4、5 步换成下面
+两步；第 6–9 步照做）：
 
 1. `systemctl --user disable --now nhms-scheduler-file-provider-refresh.timer`，读回 timer 是 `disabled` / `inactive`。
    不动 refresh service 的文件，不动 `nhms-compute-scheduler.*`。
 2. `scripts/install_node22_scheduler_file_provider_refresh.sh --install`。它把**当前已部署的**两个 unit 存成 `.before`，
    写出 `refresh.before`（`disabled\tinactive\nstatic\tinactive\n`），再装仓库里的 unit，状态行 `installed_stopped`。
-3. 经 unit 手动跑一趟 refresh，`latest.json` 的 `outcome` 是 `published`；然后 `--enable`，状态行 `enabled_active`。
+
+接着就是演练顺序的第 6、7 步：经 unit 手动跑一趟 refresh（`outcome` 是 `published`），然后 `--enable`（`enabled_active`）。
 
 **探针 lane**（演练顺序的第 10 步换成）：
 
-1. `systemctl --user disable --now nhms-node22-refresh-timer-health.timer`，读回 `disabled` / `inactive`。**不跑 `--rollback`。**
+1. `systemctl --user disable --now nhms-node22-refresh-timer-health.timer`，读回 timer 是 `disabled` / `inactive`，
+   探针 service 是 `inactive` 或 `failed`（整点那一趟还在跑时是 `activating`，等它结束，最长两分钟）。**不跑 `--rollback`。**
 2. `scripts/install_node22_refresh_timer_health.sh --install`：当前已部署的两个探针 unit 被存成 `.before`，写出
-   `install.baseline`，状态行 `installed_stopped`。
+   `install.baseline`，状态行 `installed_stopped`。它若拒绝并在 stderr 提示 `run --rollback first`，**不要照提示做**：
+   回到第 1 步核对两个 unit 的状态，等探针 service 结束后再装。
 3. `scripts/install_node22_refresh_timer_health.sh --enable`，再 `systemctl --user list-timers nhms-node22-refresh-timer-health.timer --no-pager`
    确认 `NEXT` 是具体时刻。
 
@@ -961,8 +965,9 @@ unit 文件复位成恢复基线里记录的样子——**第一次** `--install
 仍处于 enabled/active 时 `--install` 直接拒绝（stderr `refusing --install: ...; run --rollback first`，
 退出 1），而且拒绝发生在 `protected.before` 捕获之前，state root 与 unit 目录里的文件一个字节都不变。
 标记不在时 `--rollback` **不检查基线**：两个 unit 都没有 `.before`，它 `disable --now` 之后就删掉两个已部署的探针 unit 文件，
-读回为解除态，报告 `rolled_back`（有测试钉住这个行为）。原 node-22 主机 2026-09-25 的旧状态（#2294）就是这样处理的：
-那次回滚删掉了探针 unit，下一次 `--install` 把"没有探针 unit"记成了基线；这是那台主机当时的决定，不是当前操作依据。
+读回为解除态，报告 `rolled_back`（有测试钉住这个行为）。#2294（2026-09-25）为原 node-22 主机的旧状态规定的处理就是走这条路：
+回滚会删掉探针 unit，下一次 `--install` 就把"没有探针 unit"记为基线。那是为那台主机写的规定，没有找到它执行过的
+receipt，也不是当前操作依据。
 **探针在值守而标记不在的主机——今天的 `w3`**（2026-11-27 核对，见
 [receipt](../receipts/2026-11-27-w3-refresh-install-state.md)）**——不跑 `--rollback`**：它会删掉正在值守的探针 unit，从那一刻到
 下一次 `--install` 加 `--enable` 完成之前探针不值守。按上面「没有恢复基线的主机：首次规程」手工 `disable --now` 后 `--install`，
