@@ -621,7 +621,7 @@ scripts/install_node22_scheduler_file_provider_refresh.sh --rollback
    timer 触发的 refresh 若排在一趟长 pass 后面，会在 7200 秒被 systemd 杀掉，而不是由 wrapper 以
    exit 3 干净拒绝。
 2. 所以紧接着在**同一个会话**里走 installer 的 `--rollback` → `--install` → 经 unit 手动跑一趟
-   refresh → `--enable`（顺序与前置条件见下面的演练顺序）。**没有恢复基线的主机——今天的 `w3`——第一步不是 `--rollback`**（它会在任何 mutation 之前失败），
+   refresh → `--enable`（顺序与前置条件见下面的演练顺序）。**没有恢复基线的主机（`w3` 在 2026-11-29 记下基线之前就是这样）第一步不是 `--rollback`**（它会在任何 mutation 之前失败），
    而是手工 `disable --now` refresh timer，见下面「没有恢复基线的主机：首次规程」，
    **绝不把「已 pull、未 `--install`」留过夜**。
    整个会话必须在 refresh 可能在跑的时段之外，即 02:15Z 至约 08:45Z（timer 02:15Z 加至多 30 分钟抖动，再加 `TimeoutStartSec=21600`）之外。
@@ -676,12 +676,16 @@ scripts/install_node22_scheduler_file_provider_refresh.sh --rollback
   `disabled\tinactive\nstatic\tinactive\n`），是一次**重装快照**：当时 unit 已经存在且已解除。
   对它 `--rollback` 恢复的曾是 7 月的 unit 文件、disabled 状态，而不是"没有这条 lane"。那是解除态，
   所以安全。
-- **`w3` 现状**（2026-11-27 核对，见 [receipt](../receipts/2026-11-27-w3-refresh-install-state.md)）：`install-state/` 目录不存在，
-  refresh timer 是 enabled/active、service 是 static/inactive。这台主机上的 unit 不是经一次有记录的 `--install` 装上的，
-  没有 `refresh.before`，也没有遗留的 `scheduler.before`；上一条的基线只属于原 node-22 主机。下面的演练顺序是按原主机当时的状态写的，
-  在 `w3` 上还没有跑过，照写也跑不通：第 2 步的 `od -c` 在这里没有文件可读；第 4 步 `--rollback` 因为没有 `refresh.before`
-  会在任何 mutation 之前失败；第 5 步 `--install` 因为 timer 是 armed 的会被拒绝。两步都是 fail-closed，不改任何 unit；但 installer 的每个动作一开头就建 state root，所以被拒绝的这两步各自都会留下一个空的 `install-state/` 目录。
-  要在这台主机上建基线，按下面「没有恢复基线的主机：首次规程」：它在 `w3` 上还没有执行过，是一次生产变更，要 owner 放行。
+- **`w3` 现状**（2026-11-29，#3446，见 [receipt](../receipts/2026-11-29-issue-3446-w3-first-restore-baselines.md)）：`install-state/` 下有 `refresh.before`
+  （`disabled\tinactive\nstatic\tinactive\n`）和两个 unit 的 `.before`；refresh timer 是 enabled/active、service 是
+  static/inactive；没有 `scheduler.before`。这份基线是那一天按下面「没有恢复基线的主机：首次规程」记下的。在那之前
+  （2026-11-27 核对，见 [receipt](../receipts/2026-11-27-w3-refresh-install-state.md)）`install-state/` 目录不存在：这台主机上的 unit 不是经一次有记录的
+  `--install` 装上的。上一条的基线只属于原 node-22 主机。
+  下面的演练顺序是按原主机当时的状态写的，`w3` 现在有基线，照此执行。在没有基线的主机上它照写跑不通：第 2 步的
+  `od -c` 没有文件可读；第 4 步 `--rollback` 因为没有 `refresh.before` 会在任何 mutation 之前失败；第 5 步 `--install`
+  因为 timer 是 armed 的会被拒绝。两步都是 fail-closed，不改任何 unit；但 installer 的每个动作一开头就建 state root，
+  所以被拒绝的这两步各自都会留下一个空的 `install-state/` 目录。那样的主机先按「首次规程」建基线：那是一次生产变更，
+  要 owner 放行。
 - **演练顺序**（在计算控制主机上以生产用户执行）。这个顺序是 2026-09-25 为原 node-22 主机写的（#2294）：当时那台主机的 timer 是
   armed，恢复基线已经存在。**有恢复基线的主机照此执行；没有的主机第 4、5、10 步按后面的「没有恢复基线的主机：首次规程」替换。**issue 原文的演练从 `--install` 开始：在 D4 下它会被拒绝，照原文跑完还会让生产停在
   解除态。所以演练顺序是：
@@ -715,7 +719,8 @@ scripts/install_node22_scheduler_file_provider_refresh.sh --rollback
 
 两个 installer 的恢复基线各是一个文件。它不在，而 lane 已经 armed，就是这一节说的情况：unit 不是经一次有记录的
 `--install` 装上的。`w3` 在 2026-11-27 核对时两条 lane 都是这样
-（[receipt](../receipts/2026-11-27-w3-refresh-install-state.md)）。此时：
+（[receipt](../receipts/2026-11-27-w3-refresh-install-state.md)），2026-11-29 按本节记下了基线
+（[receipt](../receipts/2026-11-29-issue-3446-w3-first-restore-baselines.md)）；本节留给以后再出现这种状态的主机。这种状态下：
 
 | lane | `--install` | `--rollback` |
 | --- | --- | --- |
@@ -770,7 +775,7 @@ systemctl --user show -p Id -p UnitFileState -p ActiveState \
 `reset-failed`）；timer 解除期间探针报 `timer_not_enabled` 或 `probe_failed` 属预期，探针 service 的
 `OnFailure=` 会触发 unit-failure 告警（配了邮件就会发信），动手前知会收件人；**不把任何一条 lane 留在解除态过夜**。
 每一步的 stdout、stderr、rc，前后两份 `show` 输出，`od -c refresh.before` 和 `install.baseline` 是否存在，都写进
-`docs/runbooks/receipts/` 下的 receipt。这是生产变更，要 owner 放行；截至 2026-11-29 还没有在 `w3` 上执行过。
+`docs/runbooks/receipts/` 下的 receipt。这是生产变更，要 owner 放行；`w3` 上已于 2026-11-29 执行（[receipt](../receipts/2026-11-29-issue-3446-w3-first-restore-baselines.md)）。
 
 两个 installer 在这个几何下的行为有测试钉住：`tests/test_scheduler_refresh_installer_failure_paths.py` 和
 `tests/test_node22_refresh_timer_health_installer.py`（"armed、unit 文件在、没有 state root"）。
@@ -976,8 +981,8 @@ unit 文件复位成恢复基线里记录的样子——**第一次** `--install
 读回为解除态，报告 `rolled_back`（有测试钉住这个行为）。#2294（2026-09-25）为原 node-22 主机的旧状态规定的处理就是走这条路：
 回滚会删掉探针 unit，下一次 `--install` 就把"没有探针 unit"记为基线。那是为那台主机写的规定，没有找到它执行过的
 receipt，也不是当前操作依据。
-**探针在值守而标记不在的主机——今天的 `w3`**（2026-11-27 核对，见
-[receipt](../receipts/2026-11-27-w3-refresh-install-state.md)）**——不跑 `--rollback`**：它会删掉正在值守的探针 unit，从那一刻到
+**探针在值守而标记不在的主机**（`w3` 在 2026-11-27 核对时如此，见
+[receipt](../receipts/2026-11-27-w3-refresh-install-state.md)；2026-11-29 已记下基线）**不跑 `--rollback`**：它会删掉正在值守的探针 unit，从那一刻到
 下一次 `--install` 加 `--enable` 完成之前探针不值守。按上面「没有恢复基线的主机：首次规程」手工 `disable --now` 后 `--install`，
 当前文件被存成 `.before`，之后的 `--rollback` 恢复的是解除态加这些文件。
 
