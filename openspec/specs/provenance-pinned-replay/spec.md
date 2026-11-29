@@ -1,7 +1,10 @@
 # provenance-pinned-replay Specification
 
 ## Purpose
-TBD - created by archiving change mapping-variant-state-compatibility. Update Purpose after archive.
+Pin replay and calibration to model lineage by cutover interval: the cutover time comes from the recorded direct-grid
+activation audit record, intervals before it replay offline on the legacy model, intervals at or after it use the
+direct-grid variant, and straddling requests are split with no spliced series. Offline replay never invokes
+activation, so the legacy-reactivation guard applies only to activation requests.
 ## Requirements
 ### Requirement: Replay lineage is pinned by cutover interval
 

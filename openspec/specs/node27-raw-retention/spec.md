@@ -1,7 +1,10 @@
 # node27-raw-retention Specification
 
 ## Purpose
-TBD - created by archiving change fix-raw-retention-lane-root-locality. Update Purpose after archive.
+Define how the node-27 retention runner prunes aged raw, canonical precipitation, precipitation-cache and opt-in
+forcing trees: operator-selected lanes, failures that retire only the affected lane, source or target, canonical and
+forcing removals under the copyback mutex by the copyback root's owner, retention periods bounded at preflight, and
+summaries plus failure alerts that turn every unsafe skip or failed deletion red.
 
 ## Requirements
 

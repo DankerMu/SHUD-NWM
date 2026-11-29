@@ -1,7 +1,10 @@
 # producer-bbox-preflight Specification
 
 ## Purpose
-TBD - created by archiving change direct-grid-build-enablement. Update Purpose after archive.
+Guarantee that the direct-grid forcing producer, before its first repository write, resolves the current registered
+grid snapshot for the run's contract identity and verifies the deployment download bbox against it with the shared
+guard. A missing or superseded snapshot, a mismatched bbox or a cross-convention longitude fails closed with zero
+direct-grid production side effects.
 
 ## Requirements
 

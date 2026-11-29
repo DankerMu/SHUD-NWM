@@ -1,7 +1,9 @@
 # national-geo-basin-discovery Specification
 
 ## Purpose
-TBD - created by archiving change generalize-geo-basin-container-depth. Update Purpose after archive.
+Guarantee that the national domain and river GeoJSON builders derive each basin name from where the `input/` segment
+sits under the Basins root, never from a hard-coded directory name, so models nested in a container directory keep
+distinct basin identities and deeper nesting is skipped rather than collapsed onto its top-level directory.
 ## Requirements
 ### Requirement: National geo builders derive basin identity from container depth
 

@@ -1,7 +1,10 @@
 # node27-maintenance-admission-recovery Specification
 
 ## Purpose
-TBD - created by archiving change restore-node27-maintenance-admission. Update Purpose after archive.
+Record the constraints of an operator-authorized maintenance recovery on node-27: each approval permits at most one
+bounded private compression catch-up that leaves the original runtime, governance pin, formal configuration, receipts
+and lifecycle lock untouched, with no automatic retry; and a fresh admission prepare is allowed only after both
+original maintenance services genuinely succeed, never on cosmetic or stale success.
 ## Requirements
 ### Requirement: Explicitly authorized incident-only maintenance recovery
 

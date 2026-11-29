@@ -1,7 +1,10 @@
 # object-store-copyback-mutual-exclusion Specification
 
 ## Purpose
-TBD - created by archiving change harden-copyback-batch-mutex-and-dir-traversal. Update Purpose after archive.
+Guarantee that every process promoting a directory tree under the shared object-store copyback root, or removing one
+from a key space such trees are promoted into, holds one cross-process mutex for its whole critical section, with a
+lock primitive that excludes across the NFS-exporting host and its clients, bounded waits, fail-closed lock-file
+checks and recorded per-entry failures. A run-tree replacement never destroys its only backup on a failure path.
 ## Requirements
 ### Requirement: Copyback directory-tree promote-and-commit batches are mutually exclusive across processes
 

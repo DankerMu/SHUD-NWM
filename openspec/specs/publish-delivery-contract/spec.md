@@ -1,7 +1,9 @@
 # publish-delivery-contract Specification
 
 ## Purpose
-TBD - created by archiving change m8-fourth-review-remediation. Update Purpose after archive.
+Guarantee that the publish stage reports success only when it has written verifiable delivery artifacts, as tile
+metadata rows or object-store artifacts, so an unimplemented publish fails the cycle and a skipped or no-op result
+never completes it. Docs, OpenAPI and tests name the delivery tables, routes and format actually implemented.
 ## Requirements
 ### Requirement: Publish stage success requires delivery evidence
 

@@ -1,7 +1,10 @@
 # ops-display-downgrade Specification
 
 ## Purpose
-TBD - created by archiving change m25-multibasin-frontend-production. Update Purpose after archive.
+Define how operations entry points degrade in `display_readonly` mode: `/ops` and `/monitoring` leave the main
+navigation while their routes and read-only semantics stay, `/ops` remains a read-only diagnostic page that a viewer
+may open only when runtime config reports the read-only role, entry visibility follows runtime config rather than
+build-time constants, and the backend's deny-control boundary is unchanged.
 
 ## Requirements
 

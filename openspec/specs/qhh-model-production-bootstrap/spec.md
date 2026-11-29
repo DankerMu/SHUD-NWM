@@ -1,7 +1,10 @@
 # qhh-model-production-bootstrap Specification
 
 ## Purpose
-TBD - created by archiving change m23-qhh-22-production-automation. Update Purpose after archive.
+Define the idempotent bootstrap that registers the processed QHH basin and SHUD package before scheduling: package and
+model identity, one active runnable model instance the scheduler can discover, fixed forcing stations from
+`qhh.tsd.forc`, and output river segment identities. Missing files, a station-count mismatch, duplicate active models
+or unresolved output mappings block scheduling or parse readiness.
 ## Requirements
 ### Requirement: QHH processed basin package bootstrap
 The system SHALL provide an idempotent production bootstrap path that imports the existing QHH processed Basins/SHUD package into database state before scheduler submission.

@@ -1,7 +1,10 @@
 # qhh-latest-product-identity Specification
 
 ## Purpose
-TBD - created by archiving change m22-two-node-docker-readonly-display. Update Purpose after archive.
+Define strict identity filtering on the QHH latest-product API: source-only browsing keeps the latest-selection
+semantics, while a request carrying `source`, `cycle_time`, `run_id` and `model_id` returns only that exact ready
+product or a typed error, never a fallback to another run. This lets node-27 display evidence be bound to the run
+identity recorded by the compute role.
 
 ## Requirements
 

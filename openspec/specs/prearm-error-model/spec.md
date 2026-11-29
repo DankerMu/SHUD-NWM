@@ -1,7 +1,10 @@
 # prearm-error-model Specification
 
 ## Purpose
-TBD - created by archiving change prearm-nonmove-error-model. Update Purpose after archive.
+Guarantee that every filesystem failure in the pre-arm reset, whether directory creation, a destination or collision
+probe, a manifest write or a move, ends as a `pre-arm reset refused: ` exit-1 refusal with no traceback, and that a
+non-move failure after files have moved still lists every completed `from -> to` pair and states whether a partial
+manifest was written.
 ## Requirements
 ### Requirement: Every prearm filesystem failure MUST refuse with the operator prefix and never lose sweep forensics
 

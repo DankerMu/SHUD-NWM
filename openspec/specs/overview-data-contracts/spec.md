@@ -1,7 +1,10 @@
 # overview-data-contracts Specification
 
 ## Purpose
-TBD - created by archiving change m11-overview-basin-drilldown. Update Purpose after archive.
+Define the data contracts behind the national overview page: typed view models built by adapters from existing APIs,
+explicit identifiers, freshness and unavailable states, a minimal map bootstrap decoupled from enrichment with a cold
+latency budget, a national source/cycle discharge catalog entry that is identical for every `/api/v1/layers` caller,
+and timeline steps that re-derive state without new requests.
 
 ## Requirements
 

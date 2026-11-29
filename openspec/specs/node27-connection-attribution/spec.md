@@ -1,7 +1,10 @@
 # node27-connection-attribution Specification
 
 ## Purpose
-TBD - created by archiving change node27-connection-attribution. Update Purpose after archive.
+Guarantee that every production database connection opened on node-27 carries a component-level
+`fallback_application_name`, including connections delegated to shared helpers and every router inside the display API
+unit, so `pg_stat_activity` attributes each backend to its component. Static guards catch unattributed connect sites,
+DSN validation stays unchanged, and operators attribute a backend before cancelling it.
 ## Requirements
 ### Requirement: node-27 生产 DB 连接携带组件级归因标识
 

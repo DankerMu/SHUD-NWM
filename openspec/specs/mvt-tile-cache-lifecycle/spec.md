@@ -1,7 +1,10 @@
 # mvt-tile-cache-lifecycle Specification
 
 ## Purpose
-TBD - created by archiving change mvt-tile-cache-lifecycle-retention. Update Purpose after archive.
+Bound the growth of the display tile caches on node-27 without breaking live tile generation: a daily, database-free
+retention runner prunes aged tile bodies, write intermediates and lock files by exact path shape, plus aged Tianditu
+basemap tiles, and reports every skip and failure; a generation lock file is removed when its cache miss completes;
+and DB cache writes are attempted only when a privilege probe allows them.
 
 ## Requirements
 

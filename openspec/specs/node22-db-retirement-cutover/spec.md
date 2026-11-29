@@ -1,7 +1,10 @@
 # node22-db-retirement-cutover Specification
 
 ## Purpose
-TBD - created by archiving change node22-db-free-scheduler-state. Update Purpose after archive.
+Fix the evidence required around stopping the historical PostgreSQL of the retired host: DB-free scheduler proof,
+listener attribution, archive and rollback records, and post-stop verification. Keep guardrails that fail any active
+env template, scheduler runbook or verification instruction that references that database outside a marked historical,
+rollback or compatibility context, or that gives the compute role's scheduler a `DATABASE_URL`.
 
 ## Requirements
 

@@ -1,7 +1,10 @@
 # mvt-fallback-compatibility Specification
 
 ## Purpose
-TBD - created by archiving change m16-production-mvt-performance. Update Purpose after archive.
+Keep the GeoJSON compatibility path bounded and truthful beside MVT: small or degraded views may render through it
+with an explicit compatibility status and enforced bbox, feature and payload limits, the national hydrology layer uses
+MVT or shows a release-blocking unavailable state, and a legacy `.pbf` route implies real vector-tile semantics only
+when the MVT contract is actually satisfied.
 ## Requirements
 ### Requirement: MVT fallback compatibility
 GeoJSON compatibility SHALL remain bounded and truthful without replacing national MVT acceptance.

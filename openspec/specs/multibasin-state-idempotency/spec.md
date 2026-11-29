@@ -1,7 +1,10 @@
 # multibasin-state-idempotency Specification
 
 ## Purpose
-TBD - created by archiving change m20-production-multibasin-continuous-automation. Update Purpose after archive.
+Define how the scheduler decides from durable state whether a candidate is skipped, resumed, retried or stopped:
+terminal-success and active-job skips, downstream resume from verified upstream artifacts, transient versus permanent
+failure classification with retry limits, manual retry markers, and cancellation that never fabricates success or
+submits replacement work in the same pass.
 
 ## Requirements
 

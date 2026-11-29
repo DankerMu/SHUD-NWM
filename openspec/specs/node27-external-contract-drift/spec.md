@@ -1,7 +1,10 @@
 # node27-external-contract-drift Specification
 
 ## Purpose
-TBD - created by archiving change node27-external-contract-snapshot. Update Purpose after archive.
+Keep a committed snapshot of node-27's measured external contracts and a read-only probe that compares live
+observations against it, so drift in a pinned constant or host fact surfaces as a named, non-zero diff before any
+mutation window. Fixture and contract module stay aligned, volatile facts never fail the check, and probe failures are
+reported separately from drift.
 ## Requirements
 ### Requirement: Host-contract drift MUST be detectable out-of-band, read-only, before a mutation window
 
