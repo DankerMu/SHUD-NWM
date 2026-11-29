@@ -259,8 +259,18 @@ state-index 自动剪枝（`nhms-scheduler-state-index-prune.service`，每日 0
 `timeout`/`core-dump`/`resources`/`protocol` 等，本机（#2570，2026-09-23 记录）只实测到过 `success`，
 所以判据是「非 `success` 即报」。
 处置（计算控制主机）：`journalctl --user -u nhms-compute-scheduler.service -n 20` 只给 systemd 的
-起止行与退出码；调度器自己的输出不进 journal，上一趟的失败原因（traceback）看
-`tail -n 200 /scratch/frd_muziyao/nhms-prod/workspace/scheduler/logs/nhms-compute-scheduler.err`。
+起止行、`Failed with result '…'` 和退出码；调度器自己的输出不进 journal，在它的 stderr 文件里。
+那个文件的行没有时间戳，尾部不一定属于上一趟，所以先看它的最后修改时刻：
+
+```bash
+# 计算控制主机，生产用户
+ERR=/scratch/frd_muziyao/nhms-prod/workspace/scheduler/logs/nhms-compute-scheduler.err
+TZ=UTC ls -l --time-style=+%FT%TZ "$ERR"
+tail -n 200 "$ERR"                                        # 只在修改时刻不早于那一趟失败时才有意义
+```
+
+修改时刻早于 journal 里那一趟失败的时刻，说明这一趟没有往 stderr 写过东西（被信号杀掉、超时、
+systemd 侧起不来都会这样）：失败原因就只有 journal 里的 result 和退出码，文件尾部是更早的旧行。
 `resources` 一类多半是 Slurm 侧，转
 [`../failed-basin-retry.md`](../failed-basin-retry.md)。
 
@@ -292,7 +302,8 @@ state-index 自动剪枝（`nhms-scheduler-state-index-prune.service`，每日 0
 处置（计算控制主机）：`journalctl --user -u nhms-compute-scheduler.service --since -6h` 只能确认
 每趟的起止时刻；为什么每趟都提前 return（多半是 preflight 或 lock）要看调度器的 stdout 文件
 `/scratch/frd_muziyao/nhms-prod/workspace/scheduler/logs/nhms-compute-scheduler.log`：每趟末尾有一行
-汇总 JSON，`passes[0].status` 就是这一趟的终态（`tail -n 5` 即可）；报错在同目录的 `.err`。
+汇总 JSON，`passes[0].status` 就是这一趟的终态（`tail -n 5` 即可）；报错在同目录的 `.err`，
+读之前同样先按上面第 4 档的做法核对它的最后修改时刻。
 
 ##### stall-pass-limit-blocked
 

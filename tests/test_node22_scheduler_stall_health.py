@@ -51,9 +51,10 @@ Issue #3443 adds the ``n``-series at the end: static pins that bind the
 runbook's manual no-progress check and the verdict 4 / 7 disposals to the
 scheduler unit's ``StandardOutput=`` / ``StandardError=`` ``append:`` files,
 and the §6.2.3 snapshot diff to its non-empty guard.  They pin "the page agrees
-with the unit", not which stream carries the token; that was observed read-only
-on the compute control host (``docs/runbooks/receipts/
-2026-11-29-issue-3443-no-progress-token-location.md``).
+with the unit", not which stream carries the token; that the token lands in the
+stderr file is an inference (the circuit has not opened on the compute control
+host since the cutover), see ``docs/runbooks/receipts/
+2026-11-29-issue-3443-no-progress-token-location.md``.
 """
 
 from __future__ import annotations
@@ -4818,12 +4819,20 @@ def _check_no_journal_grep_for_token(text: str, unit_text: str, workdir: Path) -
 
 
 def _disposal(text: str, marker: str) -> str:
-    """The `处置` paragraph of the section that starts at `marker` (up to the next heading)."""
+    """The `处置` of the section that starts at `marker`: from `处置（` to the next heading outside a fence."""
 
     assert text.count(marker) == 1, f"{marker!r} occurs {text.count(marker)} times in the runbook"
-    section = re.split(r"^#{1,6} ", text.split(marker, 1)[1], maxsplit=1, flags=re.MULTILINE)[0]
+    lines: list[str] = []
+    in_fence = False
+    for line in text.split(marker, 1)[1].splitlines():
+        if line.startswith("```"):
+            in_fence = not in_fence
+        elif not in_fence and re.match(r"#{1,6} ", line):
+            break
+        lines.append(line)
+    section = "\n".join(lines)
     assert section.count("处置（") == 1, f"the section at {marker!r} has {section.count('处置（')} disposals"
-    return section.split("处置（", 1)[1].split("\n\n", 1)[0]
+    return section.split("处置（", 1)[1]
 
 
 def _check_verdict_4_disposal_names_stderr_file(text: str, unit_text: str, workdir: Path) -> None:
@@ -4831,6 +4840,32 @@ def _check_verdict_4_disposal_names_stderr_file(text: str, unit_text: str, workd
     assert re.search(re.escape(stderr_path) + PATH_END, _disposal(text, VERDICT_4_MARKER)), (
         f"the verdict 4 disposal no longer names the unit's StandardError file {stderr_path}"
     )
+
+
+def _check_verdict_4_reads_stderr_mtime_before_tail(text: str, unit_text: str, workdir: Path) -> None:
+    """The stderr lines carry no timestamp, so the disposal reads the file's mtime before its tail."""
+
+    _stdout, stderr_path = _scheduler_output_paths(unit_text)
+    for block in _fenced_blocks(_disposal(text, VERDICT_4_MARKER)):
+        assigned: dict[str, str] = {}
+        mtime_read = False
+        for command in _logical_commands(block):
+            words = [_expand_variables(word, assigned) for word in shlex.split(command, comments=True)]
+            if len(words) == 1 and re.fullmatch(r"[A-Za-z_]\w*=.*", words[0]):
+                name, value = words[0].split("=", 1)
+                assigned[name] = value
+                continue
+            while words and re.fullmatch(r"[A-Za-z_]\w*=.*", words[0]):
+                words = words[1:]
+            if words[:1] == ["ls"] and stderr_path in words and any(w.startswith("--time-style") for w in words):
+                mtime_read = True
+            elif words[:1] == ["tail"] and stderr_path in words:
+                assert mtime_read, (
+                    f"the verdict 4 disposal tails {stderr_path} without first reading its modification time "
+                    f"(ls -l --time-style) in the same block: {command}"
+                )
+                return
+    raise AssertionError(f"the verdict 4 disposal has no fenced tail of the unit's StandardError file {stderr_path}")
 
 
 def _check_verdict_7_disposal_names_stdout_file(text: str, unit_text: str, workdir: Path) -> None:
@@ -4922,6 +4957,7 @@ NO_PROGRESS_CHECKS: dict[str, NoProgressCheck] = {
     "circuit_grep_reads_stderr": _check_circuit_grep_reads_stderr_file,
     "no_journal_grep": _check_no_journal_grep_for_token,
     "verdict_4_names_stderr": _check_verdict_4_disposal_names_stderr_file,
+    "verdict_4_mtime_before_tail": _check_verdict_4_reads_stderr_mtime_before_tail,
     "verdict_7_names_stdout": _check_verdict_7_disposal_names_stdout_file,
     "snapshot_text": _check_snapshot_diff_text,
     **{f"snapshot_run_{case}": _snapshot_run_check(case) for case in SNAPSHOT_CASES},
@@ -4958,7 +4994,7 @@ def test_n3_no_journal_grep_for_the_token_and_no_system_journal_query(tmp_path: 
     _run_no_progress_check("no_journal_grep", tmp_path)
 
 
-@pytest.mark.parametrize("check", ["verdict_4_names_stderr", "verdict_7_names_stdout"])
+@pytest.mark.parametrize("check", ["verdict_4_names_stderr", "verdict_4_mtime_before_tail", "verdict_7_names_stdout"])
 def test_n4_the_verdict_4_and_7_disposals_name_the_units_files(check: str, tmp_path: Path) -> None:
     _run_no_progress_check(check, tmp_path)
 
@@ -4976,7 +5012,8 @@ def test_n6_the_runbook_links_the_token_location_receipt(tmp_path: Path) -> None
 
 # Each mutant: (which file, regex, replacement, the checks it must turn red).
 # D8 and D9 go beyond the brief's table: no other mutant reaches the stdout half of n4
-# or the `--user` half of n3 (D1 trips n3's pipe assertion first).
+# or the `--user` half of n3 (D1 trips n3's pipe assertion first).  D10 is the review's
+# mtime-before-tail binding of the verdict 4 disposal.
 NO_PROGRESS_MUTANTS: dict[str, tuple[str, str, str, tuple[str, ...]]] = {
     "D1_section_6_1_back_to_the_journal_grep": (
         "runbook",
@@ -4987,7 +5024,8 @@ NO_PROGRESS_MUTANTS: dict[str, tuple[str, str, str, tuple[str, ...]]] = {
     ),
     "D2_err_assigned_another_path": (
         "runbook",
-        r"^ERR=\S+$",
+        # The `ERR=` of §6.1: the one its block later greps the token with.
+        r"^ERR=\S+$(?=(?:\n(?!```).*)*?\ngrep SCHEDULER_NO_PROGRESS_CIRCUIT_OPEN )",
         "ERR=/scratch/frd_muziyao/nhms-prod/workspace/scheduler/logs/nhms-compute-scheduler.log",
         ("circuit_grep_reads_stderr",),
     ),
@@ -4995,7 +5033,7 @@ NO_PROGRESS_MUTANTS: dict[str, tuple[str, str, str, tuple[str, ...]]] = {
         "unit",
         r"nhms-compute-scheduler\.err$",
         "nhms-compute-scheduler.stderr",
-        ("circuit_grep_reads_stderr", "verdict_4_names_stderr"),
+        ("circuit_grep_reads_stderr", "verdict_4_names_stderr", "verdict_4_mtime_before_tail"),
     ),
     "D4_unit_stderr_back_to_the_journal": (
         "unit",
@@ -5011,9 +5049,11 @@ NO_PROGRESS_MUTANTS: dict[str, tuple[str, str, str, tuple[str, ...]]] = {
     ),
     "D6_verdict_4_disposal_back_to_journalctl_only": (
         "runbook",
-        r"处置（计算控制主机）：`journalctl --user -u nhms-compute-scheduler\.service -n 20`[^。]*。\n",
+        # Everything from the disposal's start up to the stable `resources` sentence that follows it.
+        r"处置（计算控制主机）：`journalctl --user -u nhms-compute-scheduler\.service -n 20`"
+        r"[\s\S]*?(?=`resources` 一类)",
         "处置（计算控制主机）：`journalctl --user -u nhms-compute-scheduler.service -n 200` 找上一趟的\n失败原因；",
-        ("verdict_4_names_stderr",),
+        ("verdict_4_names_stderr", "verdict_4_mtime_before_tail"),
     ),
     "D7_receipt_link_target_renamed": (
         "runbook",
@@ -5023,7 +5063,8 @@ NO_PROGRESS_MUTANTS: dict[str, tuple[str, str, str, tuple[str, ...]]] = {
     ),
     "D8_verdict_7_disposal_back_to_journalctl_only": (
         "runbook",
-        r"处置（计算控制主机）：`journalctl --user -u nhms-compute-scheduler\.service --since -6h`[\s\S]*?`\.err`。",
+        # The disposal to the end of its paragraph.
+        r"处置（计算控制主机）：`journalctl --user -u nhms-compute-scheduler\.service --since -6h`.*(?:\n.+)*",
         "处置（计算控制主机）：`journalctl --user -u nhms-compute-scheduler.service --since -6h`，找为什么\n"
         "每趟都提前 return（多半是 preflight 或 lock）。",
         ("verdict_7_names_stdout",),
@@ -5033,6 +5074,13 @@ NO_PROGRESS_MUTANTS: dict[str, tuple[str, str, str, tuple[str, ...]]] = {
         r"`journalctl --user -u nhms-compute-scheduler\.service -n 20`",
         "`journalctl -u nhms-compute-scheduler.service -n 20`",
         ("no_journal_grep",),
+    ),
+    "D10_verdict_4_mtime_read_removed": (
+        "runbook",
+        # The `ls` line directly before the verdict 4 block's tail (§6.1's precedes a grep).
+        r"^TZ=UTC ls .*\n(?=tail )",
+        "",
+        ("verdict_4_mtime_before_tail",),
     ),
 }
 

@@ -41,8 +41,8 @@ log = logging.getLogger(__name__)
 
 #: Top-level evidence key carrying the circuit block.
 EVIDENCE_KEY = "no_progress_circuit"
-#: Grep token for the aggregated warning (journalctl is the only channel ops
-#: actually consumes today).
+#: Grep token for the aggregated warning. It goes to stderr, which infra/systemd/node22/nhms-compute-scheduler.service
+#: appends to a file (StandardError=), not to the journal: docs/runbooks/production-ops/stuck-detection.md §6.1.
 CIRCUIT_OPEN_LOG_TOKEN = "SCHEDULER_NO_PROGRESS_CIRCUIT_OPEN"
 CIRCUIT_FAILED_LOG_TOKEN = "SCHEDULER_NO_PROGRESS_CIRCUIT_OBSERVE_FAILED"
 #: A tracker write that did not land freezes the counts, so it is surfaced in
