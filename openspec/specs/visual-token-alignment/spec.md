@@ -4,8 +4,8 @@
 Keep frontend visuals on shared design tokens: navigation, panels, controls, typography, status colours, focus rings
 and overlay stacking come from shared tokens or shared component styles rather than one-off page styles, with
 documented exceptions. The M15 screenshot evidence for this baseline is a historical baseline
-(`responsive-screenshot-evidence`), produced only by the manual `m15-visual-evidence` workflow; when run it uses
-deterministic fixtures and stubbed external map hosts and is pinned to the checked-out commit.
+(`responsive-screenshot-evidence`), produced only by the manual `m15-visual-evidence` workflow, which checks out
+the commit named by `evidence_sha`; at HEAD the spec it runs is one smoke test.
 
 ## Requirements
 
@@ -35,14 +35,3 @@ THEN radius, shadow, spacing, control height, focus ring, and overlay z-index us
 #### Scenario: Map-first overlay stacking
 WHEN shared select/dropdown popovers, dialogs/overlays, and toast layers render on map-first routes
 THEN their computed z-index values exceed page navigation, map controls, map route popups, and timeline chrome in the order popover < overlay/modal < toast
-
-### Requirement: Deterministic visual evidence
-M15 screenshot evidence SHALL be bounded, repeatable, and independent of live external map tile/style/font hosts.
-
-#### Scenario: External network guard
-WHEN M15 visual evidence runs
-THEN API calls use deterministic fixtures, known external map tile/style/font requests are fulfilled with deterministic neutral stubs, and unexpected non-local requests fail the evidence run
-
-#### Scenario: Frozen head metadata
-WHEN M15 visual evidence runs in CI for a PR
-THEN CI checks out the pull request head SHA, `M15_EVIDENCE_SHA` equals the checked-out `HEAD`, the manifest SHA is that same real commit SHA, and PR evidence is regenerated after the final commit/frozen head before closure

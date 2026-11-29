@@ -47,19 +47,19 @@ The `slurm_wait_ms` value SHALL be the **union of intervals** of every direct-me
 
 ### Requirement: Stage-layer timing is emitted at `NHMS_SCHEDULER_TIMING_LEVEL` ≥ `stage`
 
-At level `stage` or `candidate`, the scheduler SHALL emit one stage-layer record per (source_id, cycle_id, stage_name) tuple executed within the pass. The `stage_name` domain is exactly the five entries of `services/orchestrator/chain_repository_state.py:17 _FORECAST_STAGE_ORDER`: `convert`, `forcing`, `forecast`, `parse`, `state_save_qc`.
+At level `stage` or `candidate`, the scheduler SHALL emit one stage-layer record per (source_id, cycle_id, stage_name) tuple executed within the pass. The `stage_name` domain is exactly the five entries of `services/orchestrator/chain_forecast_execution.py::_CANONICAL_TIMING_STAGES`: `convert`, `forcing`, `forecast`, `parse`, `state_save_qc` (the names `chain_repository_state.py::_FORECAST_STAGE_ORDER` also lists); `publish` opens no stage span. A chain cut by a terminal stage emits a record only for the stages it runs: with `forecast_state_save_qc`, the production setting of the compute role, those are `convert`, `forcing`, `forecast` and `state_save_qc`.
 
 Each stage record SHALL include: `source_id`, `cycle_id`, `stage_name`, `stage_started_ms_from_pass_entry`, `stage_finished_ms_from_pass_entry`, `build_candidates_ms`, `dispatch_ms`, `slurm_wait_ms`, `python_time_ms`, `total_wall_ms`, `basin_count`, `submitted_count`, `failed_count`.
 
-`dispatch_ms` measures python-only work inside `services/orchestrator/scheduler_execution.py execute_candidate_cohort` up to the moment control leaves the cohort loop; `slurm_wait_ms` measures the union of the direct-measured `slurm_client.submit_job` and `_poll_until_terminal` spans inside `services/orchestrator/chain_forecast_execution.py:489-599 _submit_and_wait` (both call sites SHALL be wrapped so the already-terminal-on-submit fast path at L568-572 attributes correctly) and NO other work; `python_time_ms` = `build_candidates_ms + dispatch_ms`; `total_wall_ms` = `python_time_ms + slurm_wait_ms`.
+`dispatch_ms` measures python-only work inside `services/orchestrator/scheduler_execution.py::execute_candidate_cohort` up to the moment control leaves the cohort loop; `slurm_wait_ms` measures the union of the direct-measured `slurm_client.submit_job` and `_poll_until_terminal` spans inside `services/orchestrator/chain_forecast_execution.py::_submit_and_wait` (both call sites SHALL be wrapped so the already-terminal-on-submit fast path attributes correctly) and NO other work; `python_time_ms` = `build_candidates_ms + dispatch_ms`; `total_wall_ms` = `python_time_ms + slurm_wait_ms`.
 
 The stage-record invariant `stage.python_time_ms + stage.slurm_wait_ms == stage.total_wall_ms` (± 5 ms) SHALL hold.
 
-The pass-level invariant `union_ms(intervals=[(stage.stage_started_ms_from_pass_entry + stage.dispatch_ms, stage.stage_finished_ms_from_pass_entry) for stage in timing.stages] ∪ restart_reconcile_span) == pass.slurm_wait_ms` (± 5 ms cumulative) SHALL hold, where the union collapses overlapping intervals when `NHMS_SCHEDULER_CONCURRENT_SUBMIT_BOUND > 1`. When `NHMS_SCHEDULER_CONCURRENT_SUBMIT_BOUND == 1` (the default `DEFAULT_CONCURRENT_SUBMIT_BOUND` value in `scheduler.py:314` is `4`, but end-to-end serial execution keeps overlaps at zero anyway if the deployment sets the env to `1`) the union equals `sum(stage.slurm_wait_ms) + restart_reconcile.slurm_wait_ms` and the invariant reduces to a simple sum.
+The pass-level invariant `union_ms(intervals=[(stage.stage_started_ms_from_pass_entry + stage.dispatch_ms, stage.stage_finished_ms_from_pass_entry) for stage in timing.stages] ∪ restart_reconcile_span) == pass.slurm_wait_ms` (± 5 ms cumulative) SHALL hold, where the union collapses overlapping intervals when `NHMS_SCHEDULER_CONCURRENT_SUBMIT_BOUND > 1`. When `NHMS_SCHEDULER_CONCURRENT_SUBMIT_BOUND == 1` (the default `DEFAULT_CONCURRENT_SUBMIT_BOUND` value in `services/orchestrator/scheduler.py` is `4`, but end-to-end serial execution keeps overlaps at zero anyway if the deployment sets the env to `1`) the union equals `sum(stage.slurm_wait_ms) + restart_reconcile.slurm_wait_ms` and the invariant reduces to a simple sum.
 
 #### Scenario: Default level emits stage records
 
-- **WHEN** `NHMS_SCHEDULER_TIMING_LEVEL` is unset (default `stage`) and a pass executes all five stages across 2 sources
+- **WHEN** `NHMS_SCHEDULER_TIMING_LEVEL` is unset (default `stage`) and a pass with no terminal stage configured executes all five timed stages across 2 sources
 - **THEN** the evidence JSON `timing.stages` array contains 10 records (5 stages × 2 sources)
 - **AND** each record has non-negative `build_candidates_ms`, `dispatch_ms`, `slurm_wait_ms`, `python_time_ms`, `total_wall_ms`
 - **AND** each record satisfies `stage.python_time_ms + stage.slurm_wait_ms == stage.total_wall_ms` within ±5 ms
@@ -74,7 +74,7 @@ The pass-level invariant `union_ms(intervals=[(stage.stage_started_ms_from_pass_
 
 ### Requirement: `restart_reconcile` is a first-class pseudo-record
 
-At levels `stage` and `candidate`, the scheduler SHALL emit exactly one `timing.restart_reconcile` block per pass covering the `services/orchestrator/scheduler_runtime.py:543 self._run_restart_reconcile()` invocation.
+At levels `stage` and `candidate`, the scheduler SHALL emit exactly one `timing.restart_reconcile` block per pass covering the `self._run_restart_reconcile()` invocation made by `services/orchestrator/scheduler_runtime.py::_restart_reconcile_with_timing`.
 
 The block SHALL include: `python_time_ms` (time spent in the python side of `_run_restart_reconcile` outside the `sacct` subprocess wait), `slurm_wait_ms` (time spent inside the `sacct` `run_restart_reconcile` subprocess call, direct-measured by wrapping the subprocess call in a `slurm_wait` sub-span), `total_wall_ms` = sum.
 
@@ -94,8 +94,8 @@ At level `candidate`, the scheduler SHALL emit one candidate-layer record per (b
 Each candidate record SHALL include the following fields corresponding to concrete code regions:
 
 - Keys: `model_id`, `basin`, `source_id`, `stage_name`
-- Sub-phases inside `services/orchestrator/scheduler_execution.py execute_candidate_cohort` (L233-410): `output_uri_lookup_ms` (L248-273), `basin_manifest_build_ms` (L276-283), `slurm_env_check_ms` (L289-303), `secret_manifest_scan_ms` (L305-308), `resource_profile_check_ms` (L309-322), `stage_raw_input_ms` (L329), `orchestrator_dispatch_ms` (L358 `orchestrator.orchestrate_cycle`) — **the first five (`output_uri_lookup_ms`, `basin_manifest_build_ms`, `slurm_env_check_ms`, `secret_manifest_scan_ms`, `resource_profile_check_ms`) are per-basin, opened inside the per-basin inner loop**; **`stage_raw_input_ms` (L329) and `orchestrator_dispatch_ms` (L358) are per-cohort, measured once at cohort scope and attributed per basin as an equal share for accounting simplicity**. This partition — 5 per-basin + 2 per-cohort — is canonical across `spec.md`, `tasks.md` §2.4, and issue #862.
-- Sub-phases inside `services/orchestrator/chain_forecast_execution.py _submit_and_wait` (L489-599, invoked by `orchestrate_cycle` per stage per model): `build_stage_manifest_ms` (L498), `submit_sbatch_ms` (L505, direct-measured Slurm wait), `poll_until_terminal_ms` (L574-582 when the initial status is non-terminal; `0` and the `submit_sbatch_ms` span covers the wait when the fast path at L568-572 fires), `post_stage_hook_ms` (L590-594 `_after_stage_success` / `_after_stage_failure`).
+- Sub-phases inside `services/orchestrator/scheduler_execution.py::execute_candidate_cohort`: `output_uri_lookup_ms`, `basin_manifest_build_ms`, `slurm_env_check_ms`, `secret_manifest_scan_ms`, `resource_profile_check_ms`, `stage_raw_input_ms`, `orchestrator_dispatch_ms` (the `orchestrator.orchestrate_cycle` call) — **the first five (`output_uri_lookup_ms`, `basin_manifest_build_ms`, `slurm_env_check_ms`, `secret_manifest_scan_ms`, `resource_profile_check_ms`) are per-basin, opened inside the per-basin inner loop**; **`stage_raw_input_ms` and `orchestrator_dispatch_ms` are per-cohort, measured once at cohort scope and attributed per basin as an equal share for accounting simplicity**. This partition — 5 per-basin + 2 per-cohort — is canonical across `spec.md`, `tasks.md` §2.4, and issue #862.
+- Sub-phases inside `services/orchestrator/chain_forecast_execution.py::_submit_and_wait` (invoked by `run_chain` per stage; see the known gap under "python-time and slurm-wait attribution is direct-measured, never inferred"): `build_stage_manifest_ms`, `submit_sbatch_ms` (direct-measured Slurm wait), `poll_until_terminal_ms` (when the initial status is non-terminal; `0` and the `submit_sbatch_ms` span covers the wait when the already-terminal-on-submit fast path fires), `post_stage_hook_ms` (`_after_stage_success` / `_after_stage_failure`).
 
 Candidate-layer records SHALL NOT be written to stdout under any level to prevent operator log flood.
 
@@ -142,7 +142,9 @@ The instrumentation SHALL add less than 1 % overhead to a nominal pass wall-cloc
 
 ### Requirement: python-time and slurm-wait attribution is direct-measured, never inferred
 
-`slurm_wait_ms` at every layer SHALL be measured by wrapping each concrete Slurm-boundary call in a timing span: inside `chain_forecast_execution._submit_and_wait` both `slurm_client.submit_job(payload)` (L505 — covers the already-terminal-on-submit fast path at L568-572) and `self._poll_until_terminal(...)` (L574-582 — covers the non-terminal-then-poll path); inside `scheduler_runtime._run_restart_reconcile` the `sacct` `run_restart_reconcile` subprocess call. `slurm_wait_ms` SHALL NOT be derived by subtracting other durations from `total_wall_ms`.
+`slurm_wait_ms` at every layer SHALL be measured by wrapping each concrete Slurm-boundary call in a timing span: inside `chain_forecast_execution._submit_and_wait` both `slurm_client.submit_job(payload)` (covers the already-terminal-on-submit fast path) and `self._poll_until_terminal(...)` (covers the non-terminal-then-poll path); inside `scheduler_runtime._run_restart_reconcile` the `sacct` `run_restart_reconcile` subprocess call. `slurm_wait_ms` SHALL NOT be derived by subtracting other durations from `total_wall_ms`.
+
+Known gap (#3498): the spans above are opened in `_submit_and_wait`, which only `run_chain` calls. `orchestrate_cycle`, the path a scheduler pass takes, submits each stage through `services/orchestrator/chain_stage_execution.py::submit_and_wait_cycle_stage`, which adds no slurm-wait interval and opens no candidate span. Until that is closed, a stage record written by a scheduler pass carries `slurm_wait_ms` `0` and `timing.candidates` is empty, because the candidate record that the per-basin fields attach to is never created.
 
 #### Scenario: Slurm-wait split is trustworthy under stubbed gateway (poll branch)
 
@@ -152,7 +154,7 @@ The instrumentation SHALL add less than 1 % overhead to a nominal pass wall-cloc
 
 #### Scenario: Slurm-wait split is trustworthy under stubbed gateway (already-terminal fast path)
 
-- **WHEN** a unit test injects a gateway stub whose `submit_job` sleeps 100 ms before returning a **terminal** status (so `_poll_until_terminal` is never called and control follows L568-572)
+- **WHEN** a unit test injects a gateway stub whose `submit_job` sleeps 100 ms before returning a **terminal** status (so `_poll_until_terminal` is never called and control follows the already-terminal-on-submit fast path)
 - **THEN** the emitted `slurm_wait_ms` for that stage is within [90, 150] ms (attributed to the `submit_sbatch` sub-span)
 - **AND** none of those 100 ms are attributed to `dispatch_ms` or `python_time_ms`.
 
