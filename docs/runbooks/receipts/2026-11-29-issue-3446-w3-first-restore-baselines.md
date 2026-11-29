@@ -46,8 +46,12 @@ unit 文件执行前后都与生产 checkout（`cd6f334ed`）里的 tracked 副�
 
 ## 执行后
 
-- 09:36:24Z 起的一趟 scheduler pass `Result=success`；stall 探针 09:33:57Z 的 receipt 是 `ok`。手动 refresh 期间
-  scheduler pass 按 unit 的 `Before=` 排在后面，和每晚那一趟相同。
+- scheduler pass（unit journal）：会话前最后一趟 09:02:11Z–09:03:30Z；09:04:03Z 由 timer 触发的那一趟按 refresh unit
+  的 `Before=` 排在手动 refresh 后面，实际 09:18:46Z 开始、09:20:05Z 结束（等了 14 分 43 秒，和每晚那一趟同一个
+  机制）；之后 09:24:24Z、09:30:24Z、09:36:24Z、09:42:24Z 各一趟，全部 `Finished`。scheduler timer 没有停过。
+- stall 探针（timer `OnCalendar=*:03/15`，unit journal）：09:03:33Z、09:18:48Z、09:33:57Z、09:48:32Z 四趟都是
+  `verdict=ok`。前两趟落在 refresh timer 解除的时段里（见「与规程的偏离」）。
+- 08:55Z–10:10Z 之间 user journal 里没有任何 `unit-failure-alert` 行：没有告警产生。
 - 会话后的第一趟 refresh 探针（10:01:57Z）：`verdict=ok`，`unit_file_state=enabled`，`active_state=active`，
   `next_elapse` 2026-11-30 02:34:05Z，`manifest_age_hours=0.9593`（手动 refresh 发布的那份），`manifest_source=latest`；
   unit `Result=success`。
@@ -57,7 +61,13 @@ unit 文件执行前后都与生产 checkout（`cd6f334ed`）里的 tracked 副�
 ## 与规程的偏离
 
 - 演练顺序第 1 步的 `git pull --ff-only` 没有做：放行只覆盖记录基线，不覆盖生产 checkout 的快进。事先核对过
-  `cd6f334ed..master` 之间两个 installer、四个 unit 文件和探针脚本都没有改动，所以装上去的就是 master 上的那一份。
+  `cd6f334ed..4089cd1a3`（会话当时的 master）之间两个 installer、四个 unit 文件和探针脚本都没有改动，所以装上去的
+  就是当时 master 上的那一份。会话之后 #3484 改了探针脚本（同一天合入）：它**还没有部署到这台主机**，生产 checkout
+  快进之前这里跑的仍是旧探针。
+- 放行时写的条件里有一条「不跨 stall 探针的检查点」。做不到，也没有做到：手动 refresh 要 15 分钟，stall 探针每 15
+  分钟一趟，refresh timer 解除的 09:03:32Z–09:18:48Z 之间有两趟（09:03:33Z、09:18:48Z）。两趟都是 `ok`：scheduler
+  timer 一直是 armed 的，被推迟的只有一趟 pass，离 stall 探针的 360 分钟触发上界很远。这条条件原本针对的是
+  「停着 scheduler timer 跨过 stall 探针」，这次没有停 scheduler timer。
 - 规程要求动手前知会告警收件人；这次把会话放在两趟探针之间，没有告警产生，没有另行知会。
 - 脚本带了一个兜底：任何一步失败就手工 `enable --now` 把被解除的 timer 重新 arm，不把 lane 留在解除态。没有用到。
 
@@ -65,3 +75,6 @@ unit 文件执行前后都与生产 checkout（`cd6f334ed`）里的 tracked 副�
 
 - 没有跑任何 `--rollback`。没有动 `nhms-compute-scheduler.*`。没有改任何 env 文件。
 - 传到 `/tmp` 的脚本与日志在读回后删除。日志里没有 env 值。
+- 上表是会话日志的转述，不是逐字输出：四次 `disable` / `enable` 的 stderr 各只有一行 systemd 的 symlink
+  `Removed …` / `Created symlink …`；被拒绝的那次 `--install` 的 stderr 是表里引的那一句；其余步骤 stderr 为空。
+  前后状态读的是 `is-enabled` / `is-active`，不是 `show` 的全量输出。

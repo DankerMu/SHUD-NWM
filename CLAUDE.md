@@ -82,7 +82,7 @@ Do not hand-edit this file.
   - 必须执行的活动操作使用 checked-in wrapper 或精确活动解释器 `/scratch/frd_muziyao/NWM/.venv/bin/python`（控制台入口用 `-m`）；解释器缺失即 fail-closed，绝不触发环境创建。
   - 只有部署改了 `uv.lock` 时才允许同步环境，且三条同时成立：`nhms-compute-scheduler.timer` 已停、没有在跑的 pass、Slurm 队列里没有 NWM 作业；除此之外不得在该 checkout 里运行 `uv sync`。
   - 原 node-22 主机上的 `.venv` 是 #1831 留下的 Python 3.12.7，已不是活动环境：**不要**在那台主机上运行任何 `uv` 命令；回滚到它须有新的、明确的运维决定并单独立 issue。
-- lint 的合并门只有 `uv run ruff check .`（CI 的 `lint-ruff`）。`ruff format` **不是门**（#3479）：
+- Python lint 的合并门只有 `uv run ruff check .`（CI 的 `lint-ruff`）。`ruff format` **不是门**（#3479）：
   - 仓库没有 `[tool.ruff.format]` 配置，`ruff format --check` 的结果不当缺陷报。
   - 不整仓重排，也不顺手把碰到的文件整个重排：行号一动，docs / spec / runbook 里的 `file:line` 引用和按源码文本
     扫描的测试会成片失效。
