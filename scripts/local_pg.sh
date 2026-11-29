@@ -6,13 +6,15 @@ PG_PREFIX="${PG_PREFIX:-$ROOT_DIR/.conda-postgres-runtime}"
 PGDATA="${PGDATA:-$ROOT_DIR/.pgdata/qhh-smoke}"
 PGSOCKET_DIR="${PGSOCKET_DIR:-$ROOT_DIR/.pgsocket}"
 PGLOG_DIR="${PGLOG_DIR:-$ROOT_DIR/.pglogs}"
-PGPORT="${PGPORT:-55432}"
+PGPORT="${PGPORT:-55440}"
 PGLISTEN="${PGLISTEN:-127.0.0.1}"
 PGHOSTCIDR="${PGHOSTCIDR:-127.0.0.1/32}"
 APP_DB="${APP_DB:-nhms}"
 APP_USER="${APP_USER:-nhms}"
 APP_PASSWORD="${APP_PASSWORD:-nhms_dev}"
 QHH_LOCAL_PG_ALLOW_REMOTE="${QHH_LOCAL_PG_ALLOW_REMOTE:-0}"
+# init/start run their Python through the checkout's exact interpreter, never a bare `python`.
+PYTHON="$ROOT_DIR/.venv/bin/python"
 
 export PATH="$PG_PREFIX/bin:$PATH"
 export LD_LIBRARY_PATH="$PG_PREFIX/lib:${LD_LIBRARY_PATH:-}"
@@ -38,8 +40,58 @@ require_bins() {
   done
 }
 
+require_python() {
+  if [[ ! -x "$PYTHON" ]]; then
+    printf '[local-pg] BLOCKED: no exact .venv/bin/python interpreter (%s).\n' "$PYTHON" >&2
+    printf '[local-pg] init/start refuse to run without the virtualenv of this checkout.\n' >&2
+    exit 2
+  fi
+}
+
+# The helper's own instance: `pg_ctl status` on $PGDATA, and where it really listens:
+# postmaster.pid line 4 (port) and line 6 (the first listen_addresses entry the postmaster
+# bound, recorded verbatim, so 'localhost' stays 'localhost'). Neither creates anything.
+# A plain string comparison with $PGPORT / $PGLISTEN fails closed on any other spelling.
+own_instance_running() {
+  pg_ctl -D "$PGDATA" status >/dev/null 2>&1
+}
+
+own_instance_port() {
+  sed -n '4p' "$PGDATA/postmaster.pid" 2>/dev/null || true
+}
+
+own_instance_listen() {
+  sed -n '6p' "$PGDATA/postmaster.pid" 2>/dev/null || true
+}
+
+# Refuse before init writes anything: the own instance must run on $PGLISTEN:$PGPORT, and when
+# it does not run, no other server may already accept TCP connections on $PGLISTEN:$PGPORT.
+refuse_foreign_server() {
+  local running_port running_listen
+  if own_instance_running; then
+    running_port="$(own_instance_port)"
+    if [[ "$running_port" != "$PGPORT" ]]; then
+      printf '[local-pg] refusing: the helper instance in %s runs on port %s, not PGPORT=%s; run ./scripts/local_pg.sh stop first\n' \
+        "$PGDATA" "${running_port:-unknown}" "$PGPORT" >&2
+      exit 2
+    fi
+    running_listen="$(own_instance_listen)"
+    if [[ "$running_listen" != "$PGLISTEN" ]]; then
+      printf '[local-pg] refusing: the helper instance in %s listens on %s, not PGLISTEN=%s; run ./scripts/local_pg.sh stop first\n' \
+        "$PGDATA" "${running_listen:-no TCP address}" "$PGLISTEN" >&2
+      exit 2
+    fi
+    return
+  fi
+  if (exec 3<>"/dev/tcp/$PGLISTEN/$PGPORT") 2>/dev/null; then
+    printf '[local-pg] refusing: %s:%s already accepts connections from a server this helper did not start; choose another PGPORT\n' \
+      "$PGLISTEN" "$PGPORT" >&2
+    exit 2
+  fi
+}
+
 is_loopback_listen() {
-  python - "$PGLISTEN" <<'PY'
+  "$PYTHON" -I - "$PGLISTEN" <<'PY'
 from __future__ import annotations
 
 import ipaddress
@@ -71,7 +123,7 @@ guard_remote_listen() {
 }
 
 configure_access() {
-  python - "$PGDATA/postgresql.conf" "$PGDATA/pg_hba.conf" "$PGLISTEN" "$PGPORT" "$PGSOCKET_DIR" "$PGHOSTCIDR" <<'PY'
+  "$PYTHON" -I - "$PGDATA/postgresql.conf" "$PGDATA/pg_hba.conf" "$PGLISTEN" "$PGPORT" "$PGSOCKET_DIR" "$PGHOSTCIDR" <<'PY'
 from __future__ import annotations
 
 import sys
@@ -122,6 +174,7 @@ PY
 
 init() {
   require_bins
+  require_python
   guard_remote_listen
   mkdir -p "$ROOT_DIR/.pgdata" "$PGDATA" "$PGSOCKET_DIR" "$PGLOG_DIR"
   chmod 700 "$ROOT_DIR/.pgdata" "$PGDATA" "$PGSOCKET_DIR" "$PGLOG_DIR"
@@ -135,6 +188,10 @@ init() {
 }
 
 start() {
+  require_bins
+  require_python
+  guard_remote_listen
+  refuse_foreign_server
   init
   if pg_ctl -D "$PGDATA" status >/dev/null 2>&1; then
     log "already running"
@@ -184,6 +241,24 @@ status() {
 }
 
 url() {
+  local running_port running_listen
+  require_bins
+  if ! own_instance_running; then
+    printf '[local-pg] no helper instance is running in %s; run ./scripts/local_pg.sh start first\n' "$PGDATA" >&2
+    exit 1
+  fi
+  running_port="$(own_instance_port)"
+  if [[ "$running_port" != "$PGPORT" ]]; then
+    printf '[local-pg] the helper instance in %s runs on port %s, not PGPORT=%s; run ./scripts/local_pg.sh stop, then start\n' \
+      "$PGDATA" "${running_port:-unknown}" "$PGPORT" >&2
+    exit 1
+  fi
+  running_listen="$(own_instance_listen)"
+  if [[ "$running_listen" != "$PGLISTEN" ]]; then
+    printf '[local-pg] the helper instance in %s listens on %s, not PGLISTEN=%s; run ./scripts/local_pg.sh stop, then start\n' \
+      "$PGDATA" "${running_listen:-no TCP address}" "$PGLISTEN" >&2
+    exit 1
+  fi
   database_url
 }
 

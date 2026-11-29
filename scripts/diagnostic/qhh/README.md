@@ -64,10 +64,11 @@ PostgreSQL that lives inside the detached worktree. `scripts/local_pg.sh` starts
 runtime under `.conda-postgres-runtime/` and keeps its data, socket and logs under `.pgdata/`,
 `.pgsocket/` and `.pglogs/` of the worktree; it listens on `127.0.0.1`, port `PGPORT`.
 
-The helper's default port is 55432, which on node-27 is the production postmaster. `local_pg.sh url`
-only prints the URL for the configured port; it does not check which server answers there. So the
-block below sets another port and starts the smoke script only when `local_pg.sh start` succeeded.
-Never run this lane with `PGPORT=55432` on node-27.
+The helper's default port is 55440. Port 55432 is the production postmaster on node-27: never run
+this lane with `PGPORT=55432` there. `local_pg.sh start` refuses a port on which a server it did not
+start already accepts connections, and `local_pg.sh url` prints the URL only while the helper's own
+instance runs on `PGLISTEN:PGPORT`; otherwise it exits non-zero and prints nothing (#3438). The block
+below still names the port and starts the smoke script only when `local_pg.sh start` succeeded.
 
 ```bash
 export QHH_DIAGNOSTIC_CHECKOUT=/path/to/detached/qhh-diagnostic-worktree  # never /scratch/frd_muziyao/NWM
