@@ -63,7 +63,6 @@ export function overviewRequestScope(query: M11QueryState): M11OverviewRequestSc
     basemap: query.basemap,
     basinVersionId: query.basinVersionId,
     riverNetworkVersionId: query.riverNetworkVersionId,
-    segmentId: query.segmentId,
     q: query.q,
   }
 }

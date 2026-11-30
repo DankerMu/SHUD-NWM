@@ -45,3 +45,32 @@ describe('AppRoutes legacy basin link', () => {
     expect(search.has('basinId')).toBe(false)
   })
 })
+
+describe('AppRoutes legacy segment link', () => {
+  it('lands /segments/:segmentId on /, dropping the path parameter and keeping the query', async () => {
+    // #3503 裁决 A1：`segmentId` 已不是 URL 查询键。旧河段深链落到 `/`，路径参数不映射成查询键，
+    // 其余 query 原样保留。
+    const { pathname, search } = await landedLocationFor('/segments/seg-1?source=ifs')
+
+    expect(pathname).toBe('/')
+    expect(search.has('segmentId')).toBe(false)
+    expect(search.toString()).toBe('source=ifs')
+  })
+})
+
+describe('AppRoutes legacy meteorology link', () => {
+  it('lands /meteorology on / with metStations=1 added and the rest of the query kept', async () => {
+    const { pathname, search } = await landedLocationFor('/meteorology?source=ifs')
+
+    expect(pathname).toBe('/')
+    expect(search.get('source')).toBe('ifs')
+    expect(search.get('metStations')).toBe('1')
+  })
+
+  it('lets a same-name key in the original query win over the static metStations=1', async () => {
+    const { pathname, search } = await landedLocationFor('/meteorology?metStations=0')
+
+    expect(pathname).toBe('/')
+    expect(search.getAll('metStations')).toEqual(['0'])
+  })
+})

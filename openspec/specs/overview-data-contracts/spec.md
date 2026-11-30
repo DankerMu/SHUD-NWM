@@ -230,7 +230,7 @@ This guarantees that the default `discharge` overview renders **every basin's ri
 - **AND** the store state equals what a fresh load of the new query would produce from the same responses
 
 #### Scenario: Identity change still reloads
-- **WHEN** `loadOverview` is called with a query that differs in `source`, `cycle`, `layer`, `basinVersionId`, `riverNetworkVersionId`, `segmentId` or `q`
+- **WHEN** `loadOverview` is called with a query that differs in `source`, `cycle`, `layer`, `basinVersionId`, `riverNetworkVersionId` or `q`
 - **THEN** a new request generation starts exactly as before this requirement
 
 #### Scenario: Identical query after settle still reloads

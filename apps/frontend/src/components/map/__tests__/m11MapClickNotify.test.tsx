@@ -5,7 +5,11 @@ import type { MapLayerMouseEvent, MapRef } from 'react-map-gl/maplibre'
 import { M11MapLibreSurface } from '@/components/map/M11MapLibreSurface'
 import type { M11RegisteredOverlay } from '@/components/map/m11MapBuilders'
 import { handleM11MapClick } from '@/components/map/m11MapInteractions'
-import { M11_BASIN_FILL_LAYER_ID, MET_STATION_CLUSTER_LAYER_ID, MET_STATION_POINT_LAYER_ID } from '@/components/map/m11MapPrimitives'
+import {
+  M11_NATIONAL_RIVER_LINE_LAYER_ID,
+  MET_STATION_CLUSTER_LAYER_ID,
+  MET_STATION_POINT_LAYER_ID,
+} from '@/components/map/m11MapPrimitives'
 import { defaultM11QueryState } from '@/lib/m11/queryState'
 import { installMaplibreStubMap } from '@/test/maplibreStub'
 
@@ -67,7 +71,6 @@ describe('handleM11MapClick map-click notification', () => {
   it.each([
     ['a river segment', OVERLAY_HIT, 'discharge'],
     ['a station', MET_STATION_POINT_LAYER_ID, 'met-stations'],
-    ['a basin', M11_BASIN_FILL_LAYER_ID, 'basin-boundaries'],
   ])('notifies once on a click that hits %s, and the overlay click still fires for it', (_name, layerId, expectedLayer) => {
     const onMapClick = vi.fn()
     const onOverlayClick = vi.fn()
@@ -77,6 +80,22 @@ describe('handleM11MapClick map-click notification', () => {
     expect(onMapClick).toHaveBeenCalledTimes(1)
     expect(onOverlayClick).toHaveBeenCalledTimes(1)
     expect(onOverlayClick.mock.calls[0][0]).toMatchObject({ layerId: expectedLayer, feature: hit })
+  })
+
+  it('notifies once on a click whose only feature is not a click target, and dispatches no overlay click', () => {
+    const onMapClick = vi.fn()
+    const onOverlayClick = vi.fn()
+    handleM11MapClick(clickEvent([feature(M11_NATIONAL_RIVER_LINE_LAYER_ID)]), {
+      showStationLayer: true,
+      renderableOverlay: OVERLAY,
+      segmentCounts: null,
+      mapRef,
+      onOverlayClick,
+      onMapClick,
+    })
+
+    expect(onMapClick).toHaveBeenCalledTimes(1)
+    expect(onOverlayClick).not.toHaveBeenCalled()
   })
 
   it('notifies once on a station-cluster click, which still dispatches no overlay click', () => {
@@ -123,7 +142,6 @@ describe('M11MapLibreSurface map-click notification', () => {
         state={defaultM11QueryState}
         layers={[]}
         loading={false}
-        boundaryLoading={false}
         onMapClick={onMapClick}
         onOverlayClick={onOverlayClick}
       />,

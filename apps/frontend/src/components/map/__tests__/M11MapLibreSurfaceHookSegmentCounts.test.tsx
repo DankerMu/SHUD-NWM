@@ -43,7 +43,6 @@ const state: M11QueryState = {
   basemap: 'vector',
   basinVersionId: null,
   riverNetworkVersionId: null,
-  segmentId: null,
   q: null,
 }
 

@@ -36,7 +36,6 @@ const state: M11QueryState = {
   basemap: 'vector',
   basinVersionId: null,
   riverNetworkVersionId: null,
-  segmentId: null,
   q: null,
 }
 
@@ -292,7 +291,8 @@ describe('M11MapLibreSurface hover state (#2628)', () => {
     expect(surface().getAttribute('data-hovered-segment-id')).toBe('')
 
     move([riverFeature('seg-A')])
-    move([{ layer: { id: 'm11-basin-fill' }, properties: { basin_id: 'basins_qhh' } }])
+    // 只压着非候选图层（全国河网底线）：离开河段，悬停清空。
+    move([{ layer: { id: 'm11-national-river-line' }, properties: { basin_id: 'basins_qhh' } }])
     expect(surface().getAttribute('data-hovered-segment-id')).toBe('')
 
     move([riverFeature('seg-A')])

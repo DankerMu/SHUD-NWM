@@ -12,11 +12,9 @@ import {
   type MvtLayerMetadata,
 } from '@/lib/mvtLayerMetadata'
 import {
-  getM11BasinGeometryBudgetStatus,
   getM11SelectedSegmentGeometryBudgetStatus,
   resolveNationalScaleSource,
   type LayerState,
-  type OverviewBasin,
 } from '@/lib/m11/overviewDataContracts'
 import { toSecondsPrecisionInstant } from '@/lib/m11/instants'
 import type { M11Layer, M11QueryState } from '@/lib/m11/queryState'
@@ -34,33 +32,6 @@ export interface M11RegisteredOverlay {
   layer: M11LineLayerProps
   source: { type: 'vector'; tiles: string[]; sourceLayer: string; minzoom: number; maxzoom: number; metadata: MvtLayerMetadata }
 }
-
-export interface BasinFeatureProperties {
-  basin_id: string
-  basin_name: string
-  basin_group: string | null
-  area_km2: number | null
-  river_count: number | null
-  active_model_count: number
-  latest_forecast_time: string | null
-  selected_basin_version_id: string | null
-  unavailable_reason: string | null
-}
-
-export interface BasinFeature {
-  type: 'Feature'
-  geometry: NonNullable<OverviewBasin['boundary']>
-  properties: BasinFeatureProperties
-}
-
-export interface BasinFeatureCollection {
-  type: 'FeatureCollection'
-  features: BasinFeature[]
-}
-
-// 产品口径：全国地图不展示流域边界，也不展示依附该边界的流域名称标记。
-// bbox 仍由 overview 数据保留，用于相机定位，不参与此 GeoJSON collection。
-export const m11BasinBoundaryOverlayEnabled = false
 
 export interface SelectedSegmentFeature {
   type: 'Feature'
@@ -229,40 +200,6 @@ export function resolveNationalOverlayCycle(layer: LayerState): string | null {
   return toSecondsPrecisionInstant(layer.activeNationalCycle)
 }
 
-export function buildBasinFeatureCollection(basins: OverviewBasin[], visibleBasinIds: string[] | undefined): BasinFeatureCollection {
-  if (!m11BasinBoundaryOverlayEnabled) return { type: 'FeatureCollection', features: [] }
-  const visible = visibleBasinIds ? new Set(visibleBasinIds) : null
-  return {
-    type: 'FeatureCollection',
-    features: basins
-      .filter((basin) => basin.boundary && getM11BasinGeometryBudgetStatus(basin.boundary).ok && (!visible || visible.has(basin.basinId)))
-      .map((basin) => ({
-        type: 'Feature',
-        geometry: basin.boundary as NonNullable<OverviewBasin['boundary']>,
-        properties: {
-          basin_id: basin.basinId,
-          basin_name: basin.displayName,
-          basin_group: basin.basinGroup,
-          area_km2: basin.areaKm2,
-          river_count: basin.riverCount,
-          active_model_count: basin.activeModelCount,
-          latest_forecast_time: basin.latestForecastTime,
-          selected_basin_version_id: basin.selectedBasinVersionId,
-          unavailable_reason: basin.unavailableReason,
-        },
-      })),
-  }
-}
-
-export function countSkippedBasinGeometries(basins: OverviewBasin[], visibleBasinIds: string[] | undefined): number {
-  if (!m11BasinBoundaryOverlayEnabled) return 0
-  return basins.filter((basin) => {
-    if (!basin.boundary) return false
-    const visible = visibleBasinIds ? visibleBasinIds.includes(basin.basinId) : true
-    return visible && !getM11BasinGeometryBudgetStatus(basin.boundary).ok
-  }).length
-}
-
 export function buildM11RenderedNationalRiverCollection(
   nationalRiverGeo: FeatureCollection | null,
   meshRiverBasinIds: string[],
@@ -333,26 +270,6 @@ export function segmentFilter(segmentId?: string | null): FilterSpecification {
     ['==', ['get', 'river_segment_id'], segmentId ?? ''],
     ['==', ['get', 'segment_id'], segmentId ?? ''],
   ] as FilterSpecification
-}
-
-export function m11BasinLabelAnchor(geometry: BasinFeature['geometry']): [number, number] | null {
-  let largestRing: number[][] | null = null
-  for (const polygon of geometry?.coordinates ?? []) {
-    const ring = (polygon as unknown as number[][][])[0]
-    if (Array.isArray(ring) && (!largestRing || ring.length > largestRing.length)) largestRing = ring
-  }
-  if (!largestRing || largestRing.length === 0) return null
-  let sumLon = 0
-  let sumLat = 0
-  let count = 0
-  for (const position of largestRing) {
-    const [lon, lat] = position
-    if (!Number.isFinite(lon) || !Number.isFinite(lat)) continue
-    sumLon += lon
-    sumLat += lat
-    count += 1
-  }
-  return count > 0 ? [sumLon / count, sumLat / count] : null
 }
 
 export function zoomScaledValueWidth(valueStops: number[], lowZoomFactor: number, logDomain = false) {

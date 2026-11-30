@@ -49,9 +49,7 @@ legacy 重定向别名（非活跃独立页，仅作兼容；均 `replace` 重�
 |---|---|
 | `/overview`、`/hydro-met`、`/forecast` | `/` |
 | `/meteorology` | `/?metStations=1` |
-| `/flood-alerts` | `/` |
-| `/basins/:basinId` | `/?basinId=…` |
-| `/segments/:segmentId` | `/?segmentId=…` |
+| `/basins/:basinId`、`/segments/:segmentId` | `/`（路径参数丢弃；query 里的 `basinId` / `segmentId` 键由规范化剥离） |
 
 ## 技术栈
 

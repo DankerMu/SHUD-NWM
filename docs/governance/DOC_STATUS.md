@@ -169,14 +169,15 @@ The current display frontend (`apps/frontend`) is converged to a **single-map**
 entrypoint. This is the authoritative route status for current docs; the matrix
 is defined by `apps/frontend/src/App.tsx`.
 
-- **Active routes**: `/` (the single-map display entrypoint — overview, basin/
-  segment drill-down, and river-flow popups all live here), plus the role-gated
-  pages `/monitoring`, `/ops`, and `/system/model-assets`.
+- **Active routes**: `/` (the single-map display entrypoint — the national
+  overview and the river / station curve windows all live here), plus the
+  role-gated pages `/monitoring`, `/ops`, and `/system/model-assets`.
 - **Legacy redirect aliases** (compatibility only; not active independent pages —
   they `replace`-redirect to `/` preserving search + added semantic params):
   `/overview`, `/hydro-met`, `/forecast` → `/`; `/meteorology` →
-  `/?metStations=1`; `/flood-alerts` → `/?layer=flood-return-period`;
-  `/basins/:basinId` → `/?basinId=…`; `/segments/:segmentId` → `/?segmentId=…`.
+  `/?metStations=1`; `/basins/:basinId`, `/segments/:segmentId` → `/` (the path
+  parameter is dropped; a `basinId` / `segmentId` key in the search is removed
+  by query normalisation). `/flood-alerts` is not a route.
 - Current entrypoint docs (`README.md`, `progress.md`, `CLAUDE.md`) must not
   present the legacy aliases as active independent pages. Remaining old-route
   mentions in current docs are valid only as historical, redirect-alias, or

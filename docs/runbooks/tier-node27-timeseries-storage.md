@@ -6264,7 +6264,7 @@ execution/acceptance; #1895 retirement creates no new display project.**
   `locateRenderedRiver(input)` (fit / idle / 16-px exactly-one match, then the
   located viewport point must be the map canvas per
   `document.elementFromPoint` and the product's own click-target resolution —
-  station cluster → station → overlay river → basin fill — must select that
+  station cluster → station → overlay river — must select that
   river, else `HOOK_POINT_OCCLUDED`) → `page.mouse.click(clientX, clientY)`
   exactly once (CDP `Input.dispatchMouseEvent`, trusted input through the
   product's MapLibre click path) → `takePointerCapture()`; t0 is that trusted

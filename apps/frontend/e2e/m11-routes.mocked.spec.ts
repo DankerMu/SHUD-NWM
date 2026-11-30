@@ -24,4 +24,25 @@ test.describe('M11 mocked discharge routes', () => {
     await expect(page).toHaveURL(/metStations=1/)
     await expect(page.locator('[data-testid="m11-map-surface"]')).toHaveAttribute('data-met-station-feature-count', '0')
   })
+
+  // #3503 裁决 A1：`segmentId` 不再是 URL 查询键；旧链接不得报错。
+  test('lands a legacy /segments/:segmentId link on / without a segmentId key', async ({ page }) => {
+    await page.goto('/segments/seg-1?source=ifs')
+
+    await expect.poll(() => new URL(page.url()).pathname).toBe('/')
+    await expect.poll(() => new URL(page.url()).searchParams.get('source')).toBe('ifs')
+    expect(new URL(page.url()).searchParams.has('segmentId')).toBe(false)
+    await expect(page.locator('[data-testid="m11-fullscreen-map"]')).toBeVisible()
+    await expect(page.locator('[data-testid^="region-error-"]')).toHaveCount(0)
+  })
+
+  test('strips a legacy segmentId query key and still renders the overview', async ({ page }) => {
+    await page.goto('/?segmentId=seg-1')
+
+    await expect.poll(() => new URL(page.url()).searchParams.has('segmentId')).toBe(false)
+    expect(new URL(page.url()).pathname).toBe('/')
+    await expect(page.locator('[data-testid="m11-fullscreen-map"]')).toBeVisible()
+    await expect(page.locator('[data-testid="m11-floating-layer-switcher"]')).toBeVisible()
+    await expect(page.locator('[data-testid^="region-error-"]')).toHaveCount(0)
+  })
 })

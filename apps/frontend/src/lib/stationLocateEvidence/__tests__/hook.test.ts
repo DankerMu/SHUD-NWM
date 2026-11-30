@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { resolveM11ClickTarget } from '@/components/map/m11MapInteractions'
 import type { M11RegisteredOverlay } from '@/components/map/m11MapBuilders'
 import {
-  M11_BASIN_FILL_LAYER_ID,
+  M11_NATIONAL_RIVER_LINE_LAYER_ID,
   MET_STATION_CLUSTER_LAYER_ID,
   MET_STATION_POINT_LAYER_ID,
 } from '@/components/map/m11MapPrimitives'
@@ -28,7 +28,7 @@ const OVERLAY = {
 
 const STATION_ID = 'st-0001'
 const LNGLAT: [number, number] = [100.5, 30.5]
-const INTERACTIVE = [MET_STATION_POINT_LAYER_ID, MET_STATION_CLUSTER_LAYER_ID, M11_BASIN_FILL_LAYER_ID, HIT]
+const INTERACTIVE = [MET_STATION_POINT_LAYER_ID, MET_STATION_CLUSTER_LAYER_ID, HIT]
 
 function stationFeature(stationId = STATION_ID) {
   return {
@@ -227,8 +227,8 @@ describe('station-locate hook: every failure has a stable code and no point', ()
     expect(neverIdle.map.queryRenderedFeatures).not.toHaveBeenCalled()
   })
 
-  it('rejects an unrendered station id with STATION_HOOK_NOT_RENDERED: nothing there, another station there, or only a river / basin there', async () => {
-    for (const pointFeatures of [[], [stationFeature('st-OTHER')], [layerFeature(HIT), layerFeature(M11_BASIN_FILL_LAYER_ID)]]) {
+  it('rejects an unrendered station id with STATION_HOOK_NOT_RENDERED: nothing there, another station there, or only a river / a non-candidate layer there', async () => {
+    for (const pointFeatures of [[], [stationFeature('st-OTHER')], [layerFeature(HIT), layerFeature(M11_NATIONAL_RIVER_LINE_LAYER_ID)]]) {
       const { hook } = harness({ pointFeatures })
       await expectFailure(hook.locateRenderedStation({ stationId: STATION_ID, lngLat: LNGLAT }), 'STATION_HOOK_NOT_RENDERED')
     }

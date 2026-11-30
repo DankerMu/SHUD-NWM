@@ -50,7 +50,7 @@ function installMobileFormMatchMedia() {
 }
 
 function renderSurface() {
-  return render(<M11MapLibreSurface state={defaultM11QueryState} layers={[]} loading={false} boundaryLoading={false} />)
+  return render(<M11MapLibreSurface state={defaultM11QueryState} layers={[]} loading={false} />)
 }
 
 describe('M11MapLibreSurface navigation control by viewport form', () => {

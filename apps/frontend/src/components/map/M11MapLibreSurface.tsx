@@ -12,11 +12,8 @@ import 'maplibre-gl/dist/maplibre-gl.css'
 import { useMobileForm } from '@/hooks/useMobileForm'
 import { cn } from '@/lib/cn'
 import {
-  buildBasinFeatureCollection,
   buildM11RegisteredOverlay,
   buildSelectedSegmentFeatureCollection,
-  countSkippedBasinGeometries,
-  m11BasinBoundaryOverlayEnabled,
   m11SelectedLayerUnavailableReason,
 } from '@/components/map/m11MapBuilders'
 import {
@@ -31,8 +28,6 @@ import {
   type M11NetworkSegmentCounts,
 } from '@/components/map/m11MapInteractions'
 import {
-  M11BasinLabelMarkers,
-  M11BasinPrimitive,
   M11NationalRiverPrimitive,
   M11OverlayPrimitive,
   M11PrecipOverlayPrimitive,
@@ -54,7 +49,6 @@ import {
   useM11MapCamera,
   useM11MapSourceError,
   useM11SelectedAnchorCamera,
-  type M11MapCameraFit,
   type M11MapCameraFlyTo,
   type M11SheetAutoPan,
 } from '@/components/map/m11MapRuntime'
@@ -67,27 +61,22 @@ import {
   locateRenderedRiverFeature,
 } from '@/lib/riverClickEvidence/hook'
 import { createStationLocateEvidenceHook, installStationLocateEvidenceHook } from '@/lib/stationLocateEvidence/hook'
-import { type LayerState, type OverviewBasin } from '@/lib/m11/overviewDataContracts'
+import { type LayerState } from '@/lib/m11/overviewDataContracts'
 import type { M11QueryState } from '@/lib/m11/queryState'
 import { buildMvtTileUrlTemplate, isMvtLayerMetadata } from '@/lib/mvtLayerMetadata'
 
 export {
-  buildBasinFeatureCollection,
   buildM11RegisteredOverlay,
   buildM11RenderedNationalRiverCollection,
   buildSelectedSegmentFeatureCollection,
-  countSkippedBasinGeometries,
-  m11BasinBoundaryOverlayEnabled,
-  m11BasinLabelAnchor,
   m11SelectedLayerUnavailableReason,
   m11VectorSourceKey,
   segmentFilter,
-  type BasinFeatureCollection,
   type M11RegisteredOverlay,
   type SelectedSegmentFeatureCollection,
 } from '@/components/map/m11MapBuilders'
 export type { M11MapOverlayInteraction, M11NetworkSegmentCounts } from '@/components/map/m11MapInteractions'
-export { m11MapStyleUrls, type M11MapCameraFit, type M11MapCameraFlyTo, type M11SheetAutoPan } from '@/components/map/m11MapRuntime'
+export { m11MapStyleUrls, type M11MapCameraFlyTo, type M11SheetAutoPan } from '@/components/map/m11MapRuntime'
 export { m11NationalRiverPaint, type M11StationFeatureCollection } from '@/components/map/m11MapPrimitives'
 
 // Monotonic token source and the token of the currently installed hook.
@@ -98,8 +87,6 @@ let riverClickInstalledGeneration: number | null = null
 interface M11MapLibreSurfaceProps {
   state: M11QueryState
   layers: LayerState[]
-  basins?: OverviewBasin[]
-  visibleBasinIds?: string[]
   /** 常态河网底图（来自 basin shp，WGS84，按 Type 分级）。null 则 honest 降级不画。 */
   nationalRiverGeo?: FeatureCollection | null
   /** 已被动态 mesh 河网层覆盖的流域 id：这些流域的静态河流从 national 底图剔除，规避双线。 */
@@ -119,17 +106,14 @@ interface M11MapLibreSurfaceProps {
    * 不传 / null = 无叠加：绝不在本组件里造第二条解析路径。
    */
   precipOverlay?: M11PrecipOverlayModel | null
-  /** 数据加载中（overview 取数）：抑制叠加层/边界/河段"未就绪"类瞬态空态，避免刷新闪烁。 */
+  /** 数据加载中（overview 取数）：抑制叠加层/河段"未就绪"类瞬态空态，避免刷新闪烁。 */
   loading?: boolean
-  /** 静态底图几何加载中：额外抑制"流域边界未就绪"瞬态（静态边界回填晚于 overview 接口时）。 */
-  boundaryLoading?: boolean
   /**
    * 各河网的河段数（overview 快照的 `networkSegmentCounts`）：两个流域河网共用一段河道时，点击与
    * 悬停判给河段数少的那个（#3390）。不传 / null = 未加载，按河网 id 定（即改动前的绘制顺序）。
    */
   networkSegmentCounts?: M11NetworkSegmentCounts | null
   className?: string
-  fitTo?: M11MapCameraFit | null
   flyTo?: M11MapCameraFlyTo | null
   onOverlayHover?: (interaction: M11MapOverlayInteraction | null) => void
   onOverlayClick?: (interaction: M11MapOverlayInteraction) => void
@@ -140,8 +124,6 @@ interface M11MapLibreSurfaceProps {
 export function M11MapLibreSurface({
   state,
   layers,
-  basins = [],
-  visibleBasinIds,
   nationalRiverGeo = null,
   selectedSegmentId = null,
   selectedStationId = null,
@@ -151,10 +133,8 @@ export function M11MapLibreSurface({
   stationFeatureCollection = null,
   precipOverlay = null,
   loading = false,
-  boundaryLoading = false,
   networkSegmentCounts = null,
   className,
-  fitTo,
   flyTo,
   onOverlayHover,
   onOverlayClick,
@@ -162,19 +142,11 @@ export function M11MapLibreSurface({
 }: M11MapLibreSurfaceProps) {
   const mapRef = useRef<MapRef | null>(null)
   const surfaceRef = useRef<HTMLDivElement | null>(null)
-  const initialViewState = useM11MapCamera({ fitTo, flyTo, mapRef })
+  const initialViewState = useM11MapCamera({ flyTo, mapRef })
   const { cameraDataAttributes, onCameraSettled } = useM11SelectedAnchorCamera({ mapRef, surfaceRef, selectedAnchor, autoPan })
   const [overlayData, setOverlayData] = useState<FeatureCollection | null>(null)
   const [overlayUnavailableReason, setOverlayUnavailableReason] = useState<string | null>(null)
   const overlay = useMemo(() => buildM11RegisteredOverlay(state, layers), [layers, state])
-  const basinFeatureCollection = useMemo(
-    () => buildBasinFeatureCollection(basins, visibleBasinIds),
-    [basins, visibleBasinIds],
-  )
-  const skippedBasinGeometryCount = useMemo(
-    () => countSkippedBasinGeometries(basins, visibleBasinIds),
-    [basins, visibleBasinIds],
-  )
   const renderableOverlay = overlay && (overlay.source.type === 'vector' || overlayData) ? overlay : null
   const nationalRiverVectorSource = useMemo(() => {
     const metadata = layers.find((layer) => layer.layerId === 'river-network')?.metadata
@@ -210,11 +182,9 @@ export function M11MapLibreSurface({
   const showStationLayer = (metStations ?? state.metStations) && (stationFeatureCollection?.features.length ?? 0) > 0
   const interactiveLayerIds = buildM11InteractiveLayerIds({
     showStationLayer,
-    hasBasinFeatures: basinFeatureCollection.features.length > 0,
     renderableOverlay,
   })
   const sourceErrorResetKey = m11MapSourceErrorResetKey({
-    basinFeatureCount: basinFeatureCollection.features.length,
     overlaySourceId: overlay?.sourceId,
     basemap: state.basemap,
     layer: state.layer,
@@ -388,8 +358,6 @@ export function M11MapLibreSurface({
       data-basemap={state.basemap}
       data-basemap-style={m11MapStyleUrls[state.basemap]}
       {...(renderableOverlay ? { 'data-registered-overlays': renderableOverlay.layerId } : {})}
-      data-basin-feature-count={basinFeatureCollection.features.length}
-      data-visible-basin-ids={basinFeatureCollection.features.map((feature) => feature.properties.basin_id).join(',')}
       {...m11SelectionDataAttributes({ selectedSegmentId, selectedSegmentMapState, selectedStationId })}
       {...cameraDataAttributes}
       data-hovered-segment-id={hoveredSegmentId ?? ''}
@@ -443,12 +411,6 @@ export function M11MapLibreSurface({
             beforeId={nationalRiverVectorSource ? M11_NATIONAL_RIVER_LINE_LAYER_ID : undefined}
           />
         ) : null}
-        {basinFeatureCollection.features.length > 0 ? (
-          <>
-            <M11BasinPrimitive collection={basinFeatureCollection} />
-            <M11BasinLabelMarkers collection={basinFeatureCollection} />
-          </>
-        ) : null}
         {renderableOverlay ? (
           <M11OverlayPrimitive
             overlay={renderableOverlay}
@@ -464,11 +426,6 @@ export function M11MapLibreSurface({
 
       <M11MapStatusOverlays
         loading={loading}
-        boundaryLoading={boundaryLoading}
-        basinBoundaryOverlayEnabled={m11BasinBoundaryOverlayEnabled}
-        basinCount={basins.length}
-        basinFeatureCount={basinFeatureCollection.features.length}
-        skippedBasinGeometryCount={skippedBasinGeometryCount}
         unavailableReason={unavailableReason}
         selectedSegmentMapState={selectedSegmentMapState}
         selectedSegmentUnavailableReason={selectedSegmentUnavailableReason}

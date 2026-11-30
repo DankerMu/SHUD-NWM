@@ -5,7 +5,6 @@ import { RegionCrashProbe } from '@/components/layout/RegionCrashProbe'
 import { RegionErrorBoundary } from '@/components/layout/RegionErrorBoundary'
 import {
   M11MapLibreSurface,
-  type M11MapCameraFit,
   type M11MapOverlayInteraction,
   type M11NetworkSegmentCounts,
   type M11SheetAutoPan,
@@ -22,13 +21,12 @@ import {
 import { resolveNationalOverlayCycle } from '@/components/map/m11MapBuilders'
 import { mapFeatureStringProperty, popupAnchorFromInteraction } from '@/components/map/m11MapInteractions'
 import { resolveM11PrecipOverlay, type M11PrecipOverlayModel } from '@/components/map/m11PrecipOverlay'
-import { bboxToMapFit } from '@/components/map/m11MapRuntime'
 import { M11RiverForecastPanel, type M11RiverPopupSegment } from '@/components/map/M11RiverForecastPanel'
 import { M11StationForcingPopup, type M11StationPopupStation } from '@/components/map/M11StationForcingPopup'
 import { useMobileForm } from '@/hooks/useMobileForm'
 import { cn } from '@/lib/cn'
 import type { HydroMetSource } from '@/lib/hydroMet/queryState'
-import { mergeLayerStates, type LayerState, type OverviewBasin } from '@/lib/m11/overviewDataContracts'
+import { mergeLayerStates, type LayerState } from '@/lib/m11/overviewDataContracts'
 import {
   defaultM11QueryState,
   type M11QueryPatch,
@@ -37,7 +35,6 @@ import {
   parseM11QueryState,
   serializeM11QueryState,
 } from '@/lib/m11/queryState'
-import { withStaticBasinBboxes } from '@/lib/m11/staticBasinFallback'
 import { prefetchHydroMetLatestProducts } from '@/stores/hydroMetBootstrap'
 import {
   M11BottomControlBar,
@@ -128,8 +125,6 @@ function M11BottomControlBarRegion({
 function M11FullscreenMap({
   state,
   layers,
-  basins,
-  visibleBasinIds,
   nationalRiverGeo,
   meshRiverBasinIds,
   selectedSegmentId,
@@ -141,9 +136,7 @@ function M11FullscreenMap({
   precipAvailability,
   precipLegend,
   loading,
-  boundaryLoading,
   networkSegmentCounts,
-  fitTo,
   mapLabel,
   controlBarInput,
   yielded = false,
@@ -155,8 +148,6 @@ function M11FullscreenMap({
 }: {
   state: M11QueryState
   layers: LayerState[]
-  basins?: OverviewBasin[]
-  visibleBasinIds?: string[]
   nationalRiverGeo?: import('geojson').FeatureCollection | null
   meshRiverBasinIds?: string[]
   selectedSegmentId?: string | null
@@ -172,10 +163,8 @@ function M11FullscreenMap({
   /** 降水图例色阶（目录 `precip` 条目的 `metadata.legend`）；不传/null = 不渲染降水图例段。 */
   precipLegend?: import('@/api/types').components['schemas']['PrecipLegendEntry'][] | null
   loading?: boolean
-  boundaryLoading?: boolean
   /** 各河网的河段数（快照 `networkSegmentCounts`），原样交给地图组件判共用河道的归属。 */
   networkSegmentCounts?: M11NetworkSegmentCounts | null
-  fitTo?: M11MapCameraFit | null
   mapLabel: string
   /** 底部控制条的派生入参（模型在控制条区域内派生）。null / 不传 = 不渲染任何控制条 DOM。 */
   controlBarInput?: M11ControlBarInput | null
@@ -284,8 +273,6 @@ function M11FullscreenMap({
         <M11MapLibreSurface
           state={state}
           layers={layers}
-          basins={basins}
-          visibleBasinIds={visibleBasinIds}
           nationalRiverGeo={nationalRiverGeo}
           meshRiverBasinIds={meshRiverBasinIds}
           selectedSegmentId={selectedSegmentId}
@@ -295,9 +282,7 @@ function M11FullscreenMap({
           stationFeatureCollection={stationFeatureCollection}
           precipOverlay={precipOverlay}
           loading={loading}
-          boundaryLoading={boundaryLoading}
           networkSegmentCounts={networkSegmentCounts}
-          fitTo={fitTo}
           onOverlayHover={onOverlayHover}
           onOverlayClick={onOverlayClick}
           onMapClick={collapse}
@@ -364,7 +349,6 @@ function OverviewMode({ state, onQueryChange }: { state: M11QueryState; onQueryC
       basemap: defaultM11QueryState.basemap,
       basinVersionId: state.basinVersionId,
       riverNetworkVersionId: state.riverNetworkVersionId,
-      segmentId: state.segmentId,
       q: state.q,
     }),
     [
@@ -373,7 +357,6 @@ function OverviewMode({ state, onQueryChange }: { state: M11QueryState; onQueryC
       state.layer,
       state.q,
       state.riverNetworkVersionId,
-      state.segmentId,
       state.source,
       state.validTime,
     ],
@@ -397,7 +380,7 @@ function OverviewMode({ state, onQueryChange }: { state: M11QueryState; onQueryC
   const currentOverview = overviewMatchesQuery ? overview : null
   // validTime auto-correction can briefly make the precise data snapshot miss while the
   // source/layer/cycle metadata is still current. Keep map bootstrap data alive in that
-  // window so basin boundaries and MVT overlays do not disappear.
+  // window so the MVT overlays do not disappear.
   const metadataOverview = overviewMetadataMatchesQuery ? overview : null
   const mapOverview = currentOverview ?? metadataOverview
   const metadataLayers = overviewMetadataMatchesQuery ? (overview?.layers ?? []) : []
@@ -420,15 +403,11 @@ function OverviewMode({ state, onQueryChange }: { state: M11QueryState; onQueryC
     onQueryChange({ validTime: correctedValidTime })
   }, [onQueryChange, mapBootstrapLoading, metadataLayers, overviewMetadataMatchesQuery, state])
 
-  // 静态文件只保留轻量 basin domain；常态河网由 layer catalog 注册的 national MVT 分片加载。
+  // 常态河网由 layer catalog 注册的 national MVT 分片加载。本页只把 `.river` 传给地图，而它今天恒为 null
+  // （hook 不再取河网文件）；`.domain` / `.loading` 已无读者，hook 本身的去留见后续 issue。
   const nationalGeo = useNationalBasinGeo(true)
 
-  // DB 内 basin geom 是 mesh 碎片、被客户端预算拒绝时，静态 domain 仅回填 bbox 给相机
-  // 定位；流域边界和边界关联的地图名称标记不再渲染。
-  const basins = useMemo(
-    () => withStaticBasinBboxes(mapOverview?.basins ?? [], nationalGeo.domain),
-    [mapOverview?.basins, nationalGeo.domain],
-  )
+  const basins = useMemo(() => mapOverview?.basins ?? [], [mapOverview?.basins])
   const summary = currentOverview?.summary ?? mapOverview?.summary
   const sourceSelection = summary?.sourceSelection ?? null
   // 底部控制条：全部派生自上面这组只读快照，零新增请求、零 store 写入。
@@ -487,8 +466,6 @@ function OverviewMode({ state, onQueryChange }: { state: M11QueryState; onQueryC
   const basinVersionToBasinId = currentOverview?.basinVersionToBasinId ?? mapOverview?.basinVersionToBasinId ?? {}
   // 河网 → 河段数：共用河道的点击 / 悬停归属（#3390）。与上面同源同口径；缺快照时给 null（不造新对象）。
   const networkSegmentCounts = currentOverview?.networkSegmentCounts ?? mapOverview?.networkSegmentCounts ?? null
-  const visibleBasinIdList = useMemo(() => basins.map((basin) => basin.basinId), [basins])
-  const visibleBasinSet = useMemo(() => new Set(visibleBasinIdList), [visibleBasinIdList])
   const basinIdToActiveVersionId = useMemo(() => {
     const result: Record<string, string> = {}
     for (const [basinVersionId, basinId] of Object.entries(basinVersionToBasinId)) {
@@ -525,8 +502,6 @@ function OverviewMode({ state, onQueryChange }: { state: M11QueryState; onQueryC
     lngLat: [number, number] | null
   } | null>(null)
   const [activeCurveWindow, setActiveCurveWindow] = useState<ActiveCurveWindow>('river')
-  // 点流域 → 相机飞到其 bbox（留在全国总览、不钻取/不锁定）。
-  const [basinFit, setBasinFit] = useState<M11MapCameraFit | null>(null)
   // 切图层时清掉残留弹窗（弹窗只属于当前水文图层）。
   useEffect(() => {
     setRiverPopup(null)
@@ -621,18 +596,9 @@ function OverviewMode({ state, onQueryChange }: { state: M11QueryState; onQueryC
           // 单 run 瓦片无此属性时回退 version→basin 映射，保证两条路都能取到曲线。
           basinId: mapFeatureStringProperty(interaction.feature, 'basin_id') ?? basinVersionToBasinId[basinVersionId] ?? null,
         })
-        return
       }
-      // 点流域边界 → 相机飞到该流域（留在全国总览，不钻取/不锁定；缩放后直接点河段、
-      // 随时点别的流域切换，无需「返回总览」）。
-      const feature = interaction.feature ?? interaction.event.features?.find((item) => item.layer?.id === 'm11-basin-fill')
-      const basinId = feature?.properties?.basin_id
-      if (typeof basinId !== 'string' || !visibleBasinSet.has(basinId)) return
-      const basin = basins.find((item) => item.basinId === basinId)
-      if (!basin) return
-      setBasinFit(bboxToMapFit(basin.bbox))
     },
-    [basins, basinVersionToBasinId, state, stationLayerBasinContexts, visibleBasinSet],
+    [basinVersionToBasinId, state, stationLayerBasinContexts],
   )
   const handleMapOverlayHover = useCallback(
     (interaction: M11MapOverlayInteraction | null) => {
@@ -706,8 +672,6 @@ function OverviewMode({ state, onQueryChange }: { state: M11QueryState; onQueryC
     <M11FullscreenMap
       state={state}
       layers={layers}
-      basins={basins}
-      visibleBasinIds={visibleBasinIdList}
       nationalRiverGeo={nationalGeo.river}
       meshRiverBasinIds={meshRiverBasinIds}
       selectedSegmentId={selectedSegmentId}
@@ -719,9 +683,7 @@ function OverviewMode({ state, onQueryChange }: { state: M11QueryState; onQueryC
       precipAvailability={precipCatalog.status}
       precipLegend={precipLegend}
       loading={surfaceSettling}
-      boundaryLoading={nationalGeo.loading}
       networkSegmentCounts={networkSegmentCounts}
-      fitTo={basinFit}
       mapLabel="全国总览地图"
       controlBarInput={controlBarInput}
       yielded={chromeYielded}

@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { resolveM11ClickTarget } from '@/components/map/m11MapInteractions'
 import type { M11RegisteredOverlay } from '@/components/map/m11MapBuilders'
 import {
-  M11_BASIN_FILL_LAYER_ID,
+  M11_NATIONAL_RIVER_LINE_LAYER_ID,
   MET_STATION_CLUSTER_LAYER_ID,
   MET_STATION_POINT_LAYER_ID,
 } from '@/components/map/m11MapPrimitives'
@@ -123,7 +123,7 @@ function makeMap(options: {
   overrides?: Record<string, unknown>
 } = {}) {
   const canvas = options.canvas ?? makeCanvas()
-  const existing = new Set(options.existingLayers ?? [HIT, M11_BASIN_FILL_LAYER_ID, MET_STATION_POINT_LAYER_ID, MET_STATION_CLUSTER_LAYER_ID])
+  const existing = new Set(options.existingLayers ?? [HIT, MET_STATION_POINT_LAYER_ID, MET_STATION_CLUSTER_LAYER_ID])
   const map = {
     loaded: () => true,
     isStyleLoaded: () => true,
@@ -154,7 +154,7 @@ function productClick(
   options: { showStationLayer?: boolean; interactive?: string[]; segmentCounts?: Record<string, number> | null } = {},
 ): RiverClickProductClickContext {
   return {
-    getInteractiveLayerIds: () => options.interactive ?? [M11_BASIN_FILL_LAYER_ID, HIT],
+    getInteractiveLayerIds: () => options.interactive ?? [HIT],
     resolveClickTarget: (features: RiverClickRenderedFeature[]) =>
       resolveM11ClickTarget({
         features,
@@ -371,7 +371,8 @@ describe('river-click locate: the located point must reach the river through the
     const canvas = makeCanvas({ left: 100, top: 50 })
     const { map } = makeMap({ canvas })
     const elementFromPoint = vi.fn(() => canvas)
-    const { hook } = makeHook(map, { elementFromPoint })
+    const interactive = [MET_STATION_POINT_LAYER_ID, MET_STATION_CLUSTER_LAYER_ID, HIT]
+    const { hook } = makeHook(map, { elementFromPoint, productClick: productClick({ showStationLayer: true, interactive }) })
     const located = await hook.locateRenderedRiver(selectionInput())
     expect(located).toEqual({
       basinId: 'basins_qhh',
@@ -382,7 +383,7 @@ describe('river-click locate: the located point must reach the river through the
       clientY: 90,
     })
     expect(elementFromPoint).toHaveBeenCalledWith(140, 90)
-    expect(map.queryRenderedFeatures).toHaveBeenCalledWith([40, 40], { layers: [M11_BASIN_FILL_LAYER_ID, HIT] })
+    expect(map.queryRenderedFeatures).toHaveBeenCalledWith([40, 40], { layers: interactive })
   })
 
   it('queries the product click path at the POINT (array geometry), not the whole viewport: another segment first in the viewport does not occlude the pin', async () => {
@@ -421,10 +422,10 @@ describe('river-click locate: the located point must reach the river through the
   it('filters an absent interactive layer id through map.getLayer so the point query raises no map error', async () => {
     const { map } = makeMap({ existingLayers: [HIT] })
     const result = await locate(map, {
-      productClick: productClick({ interactive: [MET_STATION_POINT_LAYER_ID, MET_STATION_CLUSTER_LAYER_ID, M11_BASIN_FILL_LAYER_ID, HIT] }),
+      productClick: productClick({ interactive: [MET_STATION_POINT_LAYER_ID, MET_STATION_CLUSTER_LAYER_ID, HIT] }),
     })
     expect(result.ok).toBe(true)
-    expect(map.getLayer).toHaveBeenCalledWith(M11_BASIN_FILL_LAYER_ID)
+    expect(map.getLayer).toHaveBeenCalledWith(MET_STATION_POINT_LAYER_ID)
     expect(map.queryRenderedFeatures).toHaveBeenCalledWith([40, 40], { layers: [HIT] })
   })
 
@@ -437,14 +438,14 @@ describe('river-click locate: the located point must reach the river through the
     expect(nothing).toMatchObject({ ok: false, code: 'HOOK_POINT_OCCLUDED' })
   })
 
-  it('rejects HOOK_POINT_OCCLUDED when the product walk would pick a station cluster, a station, basin fill, or a different river', async () => {
+  it('rejects HOOK_POINT_OCCLUDED when the product walk would pick a station cluster, a station, a non-candidate feature, or a different river', async () => {
     const river = makeFeature()
     const otherRiver = makeFeature({ properties: { ...makeFeature().properties, river_segment_id: 'seg-OTHER', segment_id: 'seg-OTHER' } })
-    const stationsShown = productClick({ showStationLayer: true, interactive: [MET_STATION_POINT_LAYER_ID, MET_STATION_CLUSTER_LAYER_ID, M11_BASIN_FILL_LAYER_ID, HIT] })
+    const stationsShown = productClick({ showStationLayer: true, interactive: [MET_STATION_POINT_LAYER_ID, MET_STATION_CLUSTER_LAYER_ID, HIT] })
     const cases: Array<{ label: string; point: unknown[]; product: RiverClickProductClickContext }> = [
       { label: 'cluster', point: [river, layerFeature(MET_STATION_CLUSTER_LAYER_ID)], product: stationsShown },
       { label: 'station', point: [river, layerFeature(MET_STATION_POINT_LAYER_ID)], product: stationsShown },
-      { label: 'basin fill only', point: [layerFeature(M11_BASIN_FILL_LAYER_ID)], product: productClick() },
+      { label: 'non-candidate feature only', point: [layerFeature(M11_NATIONAL_RIVER_LINE_LAYER_ID)], product: productClick() },
       { label: 'another river first', point: [otherRiver, river], product: productClick() },
       { label: 'nothing interactive', point: [], product: productClick() },
     ]

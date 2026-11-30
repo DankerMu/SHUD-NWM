@@ -6,14 +6,13 @@ import { M11MapStatusOverlays } from '@/components/map/m11MapRuntime'
 
 /**
  * 浮动提示与状态条的移动定位（openspec mobile-responsive-display task 3.4）在结构上的保证：
- * 四条状态条是同一个容器的子项、各带两行截断类，桌面形态的定位类原样保留。
+ * 三条状态条是同一个容器的子项、各带两行截断类，桌面形态的定位类原样保留。
  * 真实几何（不相交、不超过两行）由 `e2e/m11-notices.mobile.mocked.spec.ts` 在浏览器里量。
  */
 
 const STATUS_CONTAINER = 'm11-map-status-overlays'
-/** 四条状态条在容器内的 DOM 顺序（即移动形态自上而下的顺序）与各自的桌面 top 类。 */
+/** 三条状态条在容器内的 DOM 顺序（即移动形态自上而下的顺序）与各自的桌面 top 类。 */
 const STATUS_ITEMS = [
-  { testId: 'm11-basin-layer-unavailable', desktopTop: 'top-20', text: '当前没有可见流域边界。' },
   { testId: 'm11-map-unavailable', desktopTop: 'top-20', text: '地图暂不可用' },
   { testId: 'm11-selected-segment-map-unavailable', desktopTop: 'top-44', text: '选中河段不可用' },
   { testId: 'm11-map-source-error', desktopTop: 'top-32', text: '地图源错误' },
@@ -38,15 +37,10 @@ function clampWrapper(element: HTMLElement) {
   return wrapper
 }
 
-function renderAllFourStatusOverlays() {
+function renderAllThreeStatusOverlays() {
   return render(
     <M11MapStatusOverlays
       loading={false}
-      boundaryLoading={false}
-      basinBoundaryOverlayEnabled
-      basinCount={1}
-      basinFeatureCount={0}
-      skippedBasinGeometryCount={0}
       unavailableReason="地图暂不可用"
       selectedSegmentMapState="unavailable"
       selectedSegmentUnavailableReason="选中河段不可用"
@@ -56,8 +50,8 @@ function renderAllFourStatusOverlays() {
 }
 
 describe('M11MapStatusOverlays mobile slotting', () => {
-  it('renders all four status overlays as children of one container, in a fixed order', () => {
-    renderAllFourStatusOverlays()
+  it('renders all three status overlays as children of one container, in a fixed order', () => {
+    renderAllThreeStatusOverlays()
 
     const container = screen.getByTestId(STATUS_CONTAINER)
     expect(Array.from(container.children).map((child) => child.getAttribute('data-testid'))).toEqual(
@@ -72,7 +66,7 @@ describe('M11MapStatusOverlays mobile slotting', () => {
   })
 
   it('keeps the container layout-neutral in desktop form and click-through, bounded and clipping in mobile form', () => {
-    renderAllFourStatusOverlays()
+    renderAllThreeStatusOverlays()
 
     const classes = tokens(screen.getByTestId(STATUS_CONTAINER))
     // 桌面形态：display: contents——容器不产生盒子，各条仍按自己的 absolute 定位。
@@ -86,7 +80,7 @@ describe('M11MapStatusOverlays mobile slotting', () => {
   })
 
   it('gives every status overlay the two-line clamp and leaves its desktop classes verbatim', () => {
-    renderAllFourStatusOverlays()
+    renderAllThreeStatusOverlays()
 
     for (const item of STATUS_ITEMS) {
       const element = screen.getByTestId(item.testId)
@@ -104,11 +98,6 @@ describe('M11MapStatusOverlays mobile slotting', () => {
     render(
       <M11MapStatusOverlays
         loading={false}
-        boundaryLoading={false}
-        basinBoundaryOverlayEnabled
-        basinCount={1}
-        basinFeatureCount={1}
-        skippedBasinGeometryCount={0}
         unavailableReason={null}
         selectedSegmentMapState="idle"
         selectedSegmentUnavailableReason={null}

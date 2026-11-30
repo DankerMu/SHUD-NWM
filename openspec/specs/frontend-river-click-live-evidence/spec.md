@@ -37,8 +37,8 @@ whole CSS pixels. It SHALL
 require `document.elementFromPoint` at that point to be the map canvas, and it
 SHALL require the product's own click-target resolution for that point to select
 the matched river feature. The resolver is shared with the product click handler
-and walks station cluster, station point, overlay hit-layer feature and then basin
-fill. It is fed the features rendered at that rounded point (in canvas
+and walks station cluster, station point and then the overlay hit-layer feature.
+It is fed the features rendered at that rounded point (in canvas
 coordinates, queried with an array point geometry, never a whole-viewport query)
 in the interactive layers that currently exist on the map. Otherwise the hook SHALL reject with
 `HOOK_POINT_OCCLUDED`. It SHALL resolve only the four normalized feature
@@ -79,7 +79,7 @@ cleanup SHALL remove any armed listener.
 
 #### Scenario: A located point another feature would win is refused
 
-- **WHEN** a DOM element covers the anchor point, or the product's click-target resolution at that point selects a station, a cluster, basin fill or a different river
+- **WHEN** a DOM element covers the anchor point, or the product's click-target resolution at that point selects a station, a cluster or a different river
 - **THEN** `locateRenderedRiver` rejects with `HOOK_POINT_OCCLUDED` and no click is attempted
 
 #### Scenario: Only a trusted pointer event becomes t0

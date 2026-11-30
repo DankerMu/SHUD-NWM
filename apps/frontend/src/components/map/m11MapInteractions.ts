@@ -3,7 +3,6 @@ import type { MapLayerMouseEvent, MapRef } from 'react-map-gl/maplibre'
 import type { M11Layer } from '@/lib/m11/queryState'
 import type { M11RegisteredOverlay } from '@/components/map/m11MapBuilders'
 import {
-  M11_BASIN_FILL_LAYER_ID,
   MET_STATION_CLUSTER_LAYER_ID,
   MET_STATION_POINT_LAYER_ID,
   MET_STATION_SOURCE_ID,
@@ -11,7 +10,7 @@ import {
 } from '@/components/map/m11MapPrimitives'
 
 export interface M11MapOverlayInteraction {
-  layerId: M11Layer | 'met-stations' | 'basin-boundaries'
+  layerId: M11Layer | 'met-stations'
   event: MapLayerMouseEvent
   feature?: NonNullable<MapLayerMouseEvent['features']>[number]
 }
@@ -32,23 +31,20 @@ interface M11InteractionContext {
   onOverlayClick?: (interaction: M11MapOverlayInteraction) => void
   /**
    * 地图上的每一次点击都通知一次，无论是否命中要素（移动形态收起已展开的浮层面板用）。
-   * 与 `onOverlayClick` 相互独立：后者仍只在命中站点 / 叠加层 / 流域时触发。
+   * 与 `onOverlayClick` 相互独立：后者仍只在命中站点 / 叠加层时触发。
    */
   onMapClick?: () => void
 }
 
 export function buildM11InteractiveLayerIds({
   showStationLayer,
-  hasBasinFeatures,
   renderableOverlay,
 }: {
   showStationLayer: boolean
-  hasBasinFeatures: boolean
   renderableOverlay: M11RegisteredOverlay | null
 }): string[] {
   return [
     ...(showStationLayer ? [MET_STATION_POINT_LAYER_ID, MET_STATION_CLUSTER_LAYER_ID] : []),
-    ...(hasBasinFeatures ? [M11_BASIN_FILL_LAYER_ID] : []),
     ...(renderableOverlay ? [m11RegisteredOverlayHitLayerId(renderableOverlay)] : []),
   ]
 }
@@ -76,13 +72,6 @@ export function handleM11MapMouseMove(event: MapLayerMouseEvent, context: M11Int
     return
   }
 
-  const basinFeature = findEventFeature(event, M11_BASIN_FILL_LAYER_ID)
-  if (basinFeature) {
-    onOverlayHover?.({ layerId: 'basin-boundaries', event, feature: basinFeature })
-    event.target.getCanvas().style.cursor = 'pointer'
-    return
-  }
-
   onOverlayHover?.(null)
   event.target.getCanvas().style.cursor = ''
 }
@@ -97,7 +86,7 @@ export function handleM11MapMouseLeave(
 
 /**
  * 悬停高亮的河段 id（#2628，fixture D2）：只认 discharge overlay 上的 discharge 命中要素，
- * 取 `river_segment_id ?? segment_id`（非空字符串）；站点、流域面、空白、无 interaction 一律 null。
+ * 取 `river_segment_id ?? segment_id`（非空字符串）；站点、空白、无 interaction 一律 null。
  */
 export function resolveM11HoveredSegmentId(
   interaction: M11MapOverlayInteraction | null,
@@ -195,14 +184,13 @@ export type M11ClickTarget<F extends M11ClickTargetFeature> =
   | { kind: 'station-cluster'; feature: F }
   | { kind: 'station'; feature: F }
   | { kind: 'overlay'; layerId: M11Layer; hitLayerId: string; feature: F }
-  | { kind: 'basin'; feature: F }
 
 /**
  * Pure product click-target resolution, shared by `handleM11MapClick` and the
  * gated river-click evidence hook so the two can never drift apart. Priority
  * walk: station cluster -> station point (both only when stations are shown)
  * -> the renderable overlay's hit-layer feature chosen by
- * `chooseM11OverlayHitFeature` with `segmentCounts` -> basin fill.
+ * `chooseM11OverlayHitFeature` with `segmentCounts`.
  * `features` are the rendered features at the point in the current interactive
  * layers (what react-map-gl hands the click event). `findStationFeature` lets
  * the product keep its direct station-layer query fallback; by default a
@@ -235,8 +223,6 @@ export function resolveM11ClickTarget<F extends M11ClickTargetFeature>({
     const overlayFeature = chooseM11OverlayHitFeature(features, hitLayerId, segmentCounts)
     if (overlayFeature) return { kind: 'overlay', layerId: renderableOverlay.layerId, hitLayerId, feature: overlayFeature }
   }
-  const basinFeature = firstIn(M11_BASIN_FILL_LAYER_ID)
-  if (basinFeature) return { kind: 'basin', feature: basinFeature }
   return null
 }
 
@@ -260,9 +246,6 @@ export function handleM11MapClick(event: MapLayerMouseEvent, context: M11Interac
       return
     case 'overlay':
       onOverlayClick?.({ layerId: target.layerId, event, feature: target.feature })
-      return
-    case 'basin':
-      onOverlayClick?.({ layerId: 'basin-boundaries', event, feature: target.feature })
   }
 }
 

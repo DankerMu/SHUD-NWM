@@ -1,5 +1,5 @@
 import { lazy, Suspense, type ReactNode } from 'react'
-import { BrowserRouter, Navigate, Route, Routes, useLocation, useParams } from 'react-router-dom'
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom'
 
 import { AppShell } from '@/components/layout/AppShell'
 import { RBACGate } from '@/components/layout/RBACGate'
@@ -21,18 +21,15 @@ const ModelAssetsPage = lazy(() =>
  * - 保留原始 search query（深链状态不丢）；
  * - 附加语义参数时同名键以原始 search 的值为准（用户既有状态优先）。
  *
- * `param` 把路径参数映射为语义查询键（今天只剩 `segmentId`；`/basins/:basinId` 已随流域详情
- * 通道下线，#2109 裁决 B，不再映射路径参数）；`extraParams` 是静态语义参数（layer / overlay 等）。
+ * 路径参数一律丢弃（`/basins/:basinId` #2109 裁决 B；`/segments/:segmentId` #3503）；
+ * `extraParams` 是静态语义参数（layer / overlay 等）。
  */
 export function LegacyRedirect({
-  param,
   extraParams,
 }: {
-  param?: { name: string; queryKey: string }
   extraParams?: Record<string, string>
 }) {
   const location = useLocation()
-  const params = useParams()
   const search = new URLSearchParams(location.search)
 
   const setIfAbsent = (key: string, value: string) => {
@@ -41,10 +38,6 @@ export function LegacyRedirect({
 
   if (extraParams) {
     for (const [key, value] of Object.entries(extraParams)) setIfAbsent(key, value)
-  }
-  if (param) {
-    const value = params[param.name]
-    if (value) setIfAbsent(param.queryKey, value)
   }
 
   const query = search.toString()
@@ -65,10 +58,8 @@ export function AppRoutes() {
       />
       {/* 旧流域详情书签：落到全国总览，丢弃路径参数、保留其余 query（#2109 裁决 B）。 */}
       <Route path="/basins/:basinId" element={<LegacyRedirect />} />
-      <Route
-        path="/segments/:segmentId"
-        element={<LegacyRedirect param={{ name: 'segmentId', queryKey: 'segmentId' }} />}
-      />
+      {/* 旧河段深链：落到 `/`，丢弃路径参数、保留其余 query（#3503）。 */}
+      <Route path="/segments/:segmentId" element={<LegacyRedirect />} />
       <Route
         path="/monitoring"
         element={

@@ -14,7 +14,7 @@ import type { M11Layer } from '@/lib/m11/queryState'
 describe('M11 query state helpers', () => {
   it('round-trips supported values', () => {
     const state = parseM11QueryState(
-      'source=ifs&cycle=2026-05-18T00:00:00Z&validTime=2026-05-18T06:00:00Z&layer=discharge&basemap=satellite&basinVersionId=bv-001&riverNetworkVersionId=rn-v1&segmentId=seg-009&q=%E5%B9%B2%E6%B5%81',
+      'source=ifs&cycle=2026-05-18T00:00:00Z&validTime=2026-05-18T06:00:00Z&layer=discharge&basemap=satellite&basinVersionId=bv-001&riverNetworkVersionId=rn-v1&q=%E5%B9%B2%E6%B5%81',
     )
 
     expect(state).toEqual({
@@ -27,11 +27,24 @@ describe('M11 query state helpers', () => {
       basemap: 'satellite',
       basinVersionId: 'bv-001',
       riverNetworkVersionId: 'rn-v1',
-      segmentId: 'seg-009',
       q: '干流',
     })
 
     expect(parseM11QueryState(serializeM11QueryState(state))).toEqual(state)
+  })
+
+  it('drops a legacy segmentId key instead of carrying it in the query state', () => {
+    // #3503 裁决 A1：`segmentId` 不再是 URL 查询键。旧 `/?segmentId=…` 链接按未知键归一掉，
+    // 页面据 `needsM11QueryReplacement` replace 掉它。
+    const state = parseM11QueryState('source=ifs&segmentId=seg-009')
+
+    expect(state).toEqual({ ...defaultM11QueryState, source: 'ifs' })
+    expect(Object.keys(state)).not.toContain('segmentId')
+    expect(serializeM11QueryState(state)).toBe('source=ifs')
+    const legacyState = { ...defaultM11QueryState, segmentId: 'seg-009' }
+    expect(serializeM11QueryState(legacyState)).toBe('')
+    expect(needsM11QueryReplacement('segmentId=seg-009')).toBe(true)
+    expect(needsM11QueryReplacement('?source=ifs&segmentId=seg-009')).toBe(true)
   })
 
   it('canonicalizes source values case-insensitively for legacy deep links', () => {
@@ -60,7 +73,6 @@ describe('M11 query state helpers', () => {
       basemap: 'vector' as const,
       cycle: 'bad',
       riverNetworkVersionId: 'bad/id',
-      segmentId: 'bad/id',
     }
 
     expect(serializeM11QueryState(state)).toBe('')
@@ -78,7 +90,7 @@ describe('M11 query state helpers', () => {
     expect(parseM11QueryState('source=best').source).toBe('best')
   })
 
-  it('exports the same short identifier allowlist for path and query segment IDs', () => {
+  it('exports the same short identifier allowlist for query identifiers', () => {
     expect(normalizeM11Identifier('seg-009')).toBe('seg-009')
     expect(normalizeM11Identifier('bad/id')).toBeNull()
     expect(normalizeM11Identifier('x'.repeat(97))).toBeNull()
@@ -216,12 +228,12 @@ describe('M11 query state helpers', () => {
     expect(national.provenanceLabel).not.toContain('Best Available')
   })
 
-  it('can explicitly clear segment identity when a handoff changes basin version', () => {
+  it('can explicitly clear river network identity when a handoff changes basin version', () => {
     const state = parseM11QueryState(
-      'source=ifs&cycle=2026-05-18T00:00:00Z&validTime=2026-05-18T06:00:00Z&basinVersionId=bv-a&riverNetworkVersionId=rn-a&segmentId=seg-a&q=mainstem',
+      'source=ifs&cycle=2026-05-18T00:00:00Z&validTime=2026-05-18T06:00:00Z&basinVersionId=bv-a&riverNetworkVersionId=rn-a&q=mainstem',
     )
 
-    expect(m11QueryHref('/ops', state, { basinVersionId: 'bv-b', riverNetworkVersionId: null, segmentId: null })).toBe(
+    expect(m11QueryHref('/ops', state, { basinVersionId: 'bv-b', riverNetworkVersionId: null })).toBe(
       '/ops?source=ifs&cycle=2026-05-18T00%3A00%3A00.000Z&validTime=2026-05-18T06%3A00%3A00.000Z&basinVersionId=bv-b&q=mainstem',
     )
   })

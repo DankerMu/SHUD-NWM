@@ -3,39 +3,23 @@ import type { MapRef, MapStyle } from 'react-map-gl/maplibre'
 
 import { buildApiTileUrlTemplate } from '@/api/base'
 
-import type { M11Bbox } from '@/lib/m11/overviewDataContracts'
 import type { M11Basemap } from '@/lib/m11/queryState'
 
-export interface M11MapCameraFit {
-  bounds: [[number, number], [number, number]]
-  padding?: number
-}
+type M11MapBounds = [[number, number], [number, number]]
 
 export interface M11MapCameraFlyTo {
   center: [number, number]
   zoom?: number
 }
 
-/** 流域 bbox → 相机 fit（留 36px 内边距）；bbox 缺失时不 fit。 */
-export function bboxToMapFit(bbox: M11Bbox | null | undefined): M11MapCameraFit | null {
-  if (!bbox) return null
-  return {
-    bounds: [
-      [bbox.minLon, bbox.minLat],
-      [bbox.maxLon, bbox.maxLat],
-    ],
-    padding: 36,
-  }
-}
-
 type M11InitialViewState = {
-  bounds: M11MapCameraFit['bounds']
+  bounds: M11MapBounds
   fitBoundsOptions: { padding: number }
 }
 
 // 全国初始视野按中国范围 fit，而非固定 zoom：固定 zoom 下可见范围随视口 CSS 像素变化
 // （大屏外接显示器能看到非洲到太平洋，笔记本只到中国周边）；fit 让任何视口初始都正好框住中国。
-export const CHINA_BOUNDS: M11MapCameraFit['bounds'] = [
+export const CHINA_BOUNDS: M11MapBounds = [
   [73, 17],
   [135, 54],
 ]
@@ -71,31 +55,13 @@ export const m11MapStyles: Record<M11Basemap, MapStyle> = {
 const m11BasemapSourceIds = new Set(Object.values(m11MapStyles).flatMap((style) => Object.keys(style.sources)))
 
 export function useM11MapCamera({
-  fitTo,
   flyTo,
   mapRef,
 }: {
-  fitTo?: M11MapCameraFit | null
   flyTo?: M11MapCameraFlyTo | null
   mapRef: MutableRefObject<MapRef | null>
 }): M11InitialViewState {
-  const lastFitKeyRef = useRef<string | null>(null)
   const lastFlyKeyRef = useRef<string | null>(null)
-  // 地图子树 remount 时相机会重置回 initialViewState。首挂载时若已知 fitTo（静态 bbox 已缓存
-  // 同步可得），直接用该 bounds 初始化，避免「先闪回全国再飞入」的强制回初始视角（#1）；
-  // mount 后到达的 fitTo 仍由下方 effect 兜底。
-  const [initialViewState] = useState<M11InitialViewState>(() =>
-    fitTo ? { bounds: fitTo.bounds, fitBoundsOptions: { padding: fitTo.padding ?? 32 } } : CHINA_VIEW_STATE,
-  )
-
-  useEffect(() => {
-    const map = mapRef.current
-    if (!fitTo || !map) return
-    const fitKey = mapFitKey(fitTo)
-    if (fitKey === lastFitKeyRef.current) return
-    lastFitKeyRef.current = fitKey
-    map.fitBounds(fitTo.bounds, { padding: fitTo.padding ?? 32, duration: 450 })
-  }, [fitTo, mapRef])
 
   useEffect(() => {
     const map = mapRef.current
@@ -106,7 +72,7 @@ export function useM11MapCamera({
     map.flyTo({ center: flyTo.center, zoom: flyTo.zoom, duration: 450 })
   }, [flyTo, mapRef])
 
-  return initialViewState
+  return CHINA_VIEW_STATE
 }
 
 /** 抽屉遮住地图区的哪一侧：非矮视口横屏为底部抽屉，矮视口横屏为右侧抽屉。 */
@@ -144,7 +110,7 @@ interface M11AnchorCameraMap {
   getCanvas?: () => { getBoundingClientRect?: () => { left: number; top: number } } | null | undefined
 }
 
-/** 与流域 `fitBounds` / 聚合 `flyTo` 同一个动画时长。 */
+/** 与聚合 `flyTo` 同一个动画时长。 */
 const M11_SHEET_PAN_DURATION_MS = 450
 
 function nativeAnchorCameraMap(mapRef: MutableRefObject<MapRef | null>): M11AnchorCameraMap | null {
@@ -259,19 +225,17 @@ export function useM11SelectedAnchorCamera({
 }
 
 export function m11MapSourceErrorResetKey({
-  basinFeatureCount,
   overlaySourceId,
   basemap,
   layer,
   validTime,
 }: {
-  basinFeatureCount: number
   overlaySourceId?: string | null
   basemap: M11Basemap
   layer: string
   validTime: string | null
 }) {
-  return [basinFeatureCount, overlaySourceId ?? '', basemap, layer, validTime ?? ''].join('|')
+  return [overlaySourceId ?? '', basemap, layer, validTime ?? ''].join('|')
 }
 
 /**
@@ -313,30 +277,20 @@ export function useM11MapSourceError(resetKey: string, basemap: M11Basemap) {
 
 export function M11MapStatusOverlays({
   loading,
-  boundaryLoading,
-  basinBoundaryOverlayEnabled,
-  basinCount,
-  basinFeatureCount,
-  skippedBasinGeometryCount,
   unavailableReason,
   selectedSegmentMapState,
   selectedSegmentUnavailableReason,
   mapSourceError,
 }: {
   loading: boolean
-  boundaryLoading: boolean
-  basinBoundaryOverlayEnabled: boolean
-  basinCount: number
-  basinFeatureCount: number
-  skippedBasinGeometryCount: number
   unavailableReason: string | null
   selectedSegmentMapState: 'idle' | 'selected-layer' | 'unavailable'
   selectedSegmentUnavailableReason: string | null
   mapSourceError: string | null
 }) {
   return (
-    // 桌面形态 `contents`：容器不产生盒子，四条状态条仍各按自己的 absolute 定位。
-    // 移动形态（mobile-responsive-display design.md D8）：四条状态条是这个纵向 flex 容器的在流子项，
+    // 桌面形态 `contents`：容器不产生盒子，三条状态条仍各按自己的 absolute 定位。
+    // 移动形态（mobile-responsive-display design.md D8）：三条状态条是这个纵向 flex 容器的在流子项，
     // 自上而下排在地图区顶部条带里——
     //   top 58px + 上内边距 8px：浮动提示（M11FloatingNotice，top 8px、两行时高 50px）占的第一槽之下，
     //     恒定预留、不随提示是否出现而变；
@@ -354,14 +308,6 @@ export function M11MapStatusOverlays({
       className="contents mobile:pointer-events-none mobile:absolute mobile:bottom-[15rem] mobile:left-0 mobile:right-[3.25rem] mobile:top-[3.625rem] mobile:z-[90] mobile:flex mobile:flex-col mobile:items-start mobile:gap-2 mobile:overflow-hidden mobile:p-2 mobile:mobile-landscape:bottom-[6.5rem]"
       data-testid="m11-map-status-overlays"
     >
-      {basinBoundaryOverlayEnabled && !loading && !boundaryLoading && basinCount > 0 && basinFeatureCount === 0 ? (
-        <M11MapStatusNotice testId="m11-basin-layer-unavailable" topClassName="top-20">
-          {skippedBasinGeometryCount > 0
-            ? '当前可见流域边界超过客户端渲染预算，地图不会注册过大的边界源。'
-            : '当前没有可见流域边界。'}
-        </M11MapStatusNotice>
-      ) : null}
-
       {!loading && unavailableReason ? (
         <M11MapStatusNotice testId="m11-map-unavailable" topClassName="top-20">
           {unavailableReason}
@@ -426,11 +372,6 @@ function tiandituStyle(base: string, annotation: string, maxzoom: number): MapSt
       { id: `${annotation}-anno`, type: 'raster', source: `${annotation}-anno` },
     ],
   }
-}
-
-function mapFitKey(fitTo: M11MapCameraFit) {
-  const [[minLon, minLat], [maxLon, maxLat]] = fitTo.bounds
-  return `${minLon},${minLat},${maxLon},${maxLat},${fitTo.padding ?? 32}`
 }
 
 function mapFlyKey(flyTo: M11MapCameraFlyTo) {

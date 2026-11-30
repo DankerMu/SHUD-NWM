@@ -165,14 +165,13 @@ test.describe('M11 浮动提示与状态条移动位置', () => {
     await expect(status).toHaveText(BASEMAP_UNAVAILABLE_TEXT)
     await expect(status).toHaveAttribute('role', 'status')
     expect(mocks.failedBasemapTiles(), '状态条应由真实的底图瓦片 503 点亮').toBeGreaterThan(0)
-    // 单独出现：总览已落定，五条浮动提示都不在，流域边界不可用也不在。
+    // 单独出现：总览已落定，五条浮动提示都不在。
     await expectNoFloatingNotice(page)
-    await expect(page.getByTestId(STATUS_TEST_IDS.basinLayerUnavailable)).toHaveCount(0)
     await expect(status).toBeVisible()
 
     const { box, chrome } = await expectInBand(page, status, '地图源错误状态条', label(page, testInfo))
 
-    // 四条状态条共用的容器不拦指针；状态条下方、容器范围内的点仍命中地图画布。
+    // 三条状态条共用的容器不拦指针；状态条下方、容器范围内的点仍命中地图画布。
     const container = page.getByTestId(STATUS_CONTAINER)
     await expect(container).toHaveCount(1)
     await expect(container.getByTestId(STATUS_TEST_IDS.mapSourceError)).toHaveCount(1)

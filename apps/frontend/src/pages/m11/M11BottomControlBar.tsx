@@ -142,7 +142,7 @@ export function deriveM11ControlBarModel(input: M11ControlBarInput): M11BottomCo
     ? null
     : toSecondsPrecisionInstant(input.state.cycle) ??
       (source === catalogDefaultSource ? catalogDefaultCycle ?? sourceDefaultCycle : sourceDefaultCycle)
-  // 图层目录尚未落地（`layers` 为空，bootstrap 之前的窗口）时复用 `LayerGroupControls` 的同一份
+  // 图层目录尚未落地（`layers` 为空，bootstrap 之前的窗口）时用 `M11Controls` 导出的同一份
   // 文案常量（不再各写一份字面量）；有 `LayerState` 时一律透传它自己的 `disabledReason`。
   const disabledReason = activeLayer ? activeLayer.disabledReason : m11LayerCatalogPendingDisabledReason
 

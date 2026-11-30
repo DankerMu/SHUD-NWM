@@ -1,48 +1,16 @@
-import { act, render, renderHook, screen } from '@testing-library/react'
+import { act, renderHook } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 
 import {
   CHINA_BOUNDS,
   M11_BASEMAP_UNAVAILABLE_NOTICE,
   M11_MAP_MIN_ZOOM,
-  M11MapStatusOverlays,
   m11MapStyles,
   useM11MapCamera,
   useM11MapSourceError,
 } from '@/components/map/m11MapRuntime'
 
 type SourceErrorProps = { resetKey: string; basemap: Parameters<typeof useM11MapSourceError>[1] }
-
-function renderStatusOverlays(basinBoundaryOverlayEnabled: boolean) {
-  return render(
-    <M11MapStatusOverlays
-      loading={false}
-      boundaryLoading={false}
-      basinBoundaryOverlayEnabled={basinBoundaryOverlayEnabled}
-      basinCount={1}
-      basinFeatureCount={0}
-      skippedBasinGeometryCount={0}
-      unavailableReason={null}
-      selectedSegmentMapState="idle"
-      selectedSegmentUnavailableReason={null}
-      mapSourceError={null}
-    />,
-  )
-}
-
-describe('M11MapStatusOverlays', () => {
-  it('does not report a missing basin boundary when the boundary overlay is intentionally disabled', () => {
-    renderStatusOverlays(false)
-
-    expect(screen.queryByTestId('m11-basin-layer-unavailable')).not.toBeInTheDocument()
-  })
-
-  it('keeps the boundary unavailable notice for an enabled overlay with no visible features', () => {
-    renderStatusOverlays(true)
-
-    expect(screen.getByTestId('m11-basin-layer-unavailable')).toHaveTextContent('当前没有可见流域边界。')
-  })
-})
 
 describe('m11MapStyles (Tianditu via same-origin proxy)', () => {
   it.each(Object.entries(m11MapStyles))('%s basemap has a background fallback and proxied, key-free tile URLs', (_basemap, style) => {
@@ -152,14 +120,6 @@ describe('useM11MapCamera initial view', () => {
 
     expect(result.current).toEqual({ bounds: CHINA_BOUNDS, fitBoundsOptions: { padding: 32 } })
     expect(result.current).not.toHaveProperty('zoom')
-  })
-
-  it('still starts on a known basin fit when one is available at mount', () => {
-    const mapRef = { current: null }
-    const fitTo = { bounds: [[100, 30], [101, 31]] as [[number, number], [number, number]], padding: 36 }
-    const { result } = renderHook(() => useM11MapCamera({ fitTo, mapRef }))
-
-    expect(result.current).toEqual({ bounds: fitTo.bounds, fitBoundsOptions: { padding: 36 } })
   })
 
   it('never lets the map zoom below the first Tianditu level', () => {
