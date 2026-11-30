@@ -18,7 +18,7 @@ WHEN an authorized model_admin activates an inactive model after passing preflig
 THEN that model becomes active for its basin/version scope and the previous active model in the same scope becomes `superseded` in the same transaction.
 
 #### Scenario: Deactivate model
-WHEN an authorized model_admin deactivates a model after passing preflight
+WHEN an authorized sys_admin deactivates a model through the lifecycle operation with `override_missing_active` and a reason, so that preflight passes
 THEN the model no longer appears in default active listings while historical queries remain available.
 
 #### Scenario: Concurrent activation

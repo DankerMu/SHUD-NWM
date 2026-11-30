@@ -1,23 +1,23 @@
 # map-layer-timeline-controls Specification
 
 ## Purpose
-Define the national overview's map controls: grouped hydrology, meteorology and base layer toggles that mark
+Define the national overview's map controls: grouped hydrology and meteorology layer toggles that mark
 unavailable layers honestly, GFS/IFS source selection, basemap switching, a legend matching the active layer, and a
 bottom control bar whose cycle selector, timeline and playback operate only over valid times served by the layer API.
 With no cycle available the controls render disabled and request no tiles.
 
 ## Requirements
 
-### Requirement: Layer controls cover hydrology, meteorology, and base groups
+### Requirement: Layer controls cover hydrology and meteorology groups
 
 The system SHALL provide grouped layer controls matching the design while honestly representing unavailable layers.
 
 #### Scenario: Layer groups render
 - **WHEN** the overview page loads
-- **THEN** controls MUST group layers into hydrology, meteorology, and base layers
-- **AND** hydrology controls MUST include river discharge and stage when supported
+- **THEN** controls MUST group layers into hydrology and meteorology
+- **AND** hydrology controls MUST include river discharge
 - **AND** meteorology controls MUST include the past-24h precipitation overlay toggle (default on) and the 气象代站 toggle
-- **AND** base controls MUST include basin boundaries and river network when data is available
+- **AND** there is no base-layer group: basin boundaries are not drawn (`national-overview-page`) and the river network has no toggle of its own
 
 #### Scenario: Unimplemented meteorology layers are disabled
 - **WHEN** the layer catalog that matches the current query serves no `precip` entry

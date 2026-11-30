@@ -789,6 +789,23 @@ cycle 2 次**。调度器第 3 次得出同样的决定时，候选判 blocked�
 - **冻结面**：该 cycle 的完成判定读作 `gap`，继续占着本 source 的 backfill 名额，与 `permanent_failure_guard` 的 cycle
   相同；没有断路器那样的释放。
 
+### 上限不覆盖的两种情形（#3493）
+
+Owner 2026-11-30 裁定：接受现状，不改代码。排查时知道它们存在即可。
+
+1. **同步后留着旧的重算证据**。候选首次判定为重算，随后的 Slurm 状态同步让重新判定返回空；候选身上仍留着
+   `decision: retry_missing_forecast_output`，而上限读的是重新判定的结果，会放行。表现是计数已到 2 的候选又提交了一次
+   forecast：该 cycle 带本模型戳的 forecast master 行多出第 3 条，之后被拦下时 `occurrences` 读到 3。只在打桩的同步后状态下
+   复现过，没有找到能产生这个序列的真实 journal。
+2. **混合 cohort 里不落戳**。同一 cycle 里重启点都在 `forecast` 的候选归成一个 cohort。cohort 里另一个成员的决定不在
+   forced-resubmit 白名单、而这个 cohort 的 run id 已有成功的 forecast 记录时，链沿用那条终态 forecast（#1199），
+   不预留、不落戳，重算成员的计数不增，上限不触发。表现是 `retry_missing_forecast_output` 连续多趟出现，forecast
+   master 行数却不增加。这种情形下没有 forecast 被重跑。按 #3493 的分析，它持续到
+   另一个成员离开 cohort 为止（例如它的普通 retry 预算用尽）；此后重算成员单独成 cohort，重新预留并落戳，再从 forecast
+   重跑至多 2 次后被拦下。这条收敛路径是读代码得出的，没有测试钉住。
+
+两种情形的出口与下面“处置”相同：先找输出为什么不被记为可用，再用 manual-retry marker。
+
 ### 证据形状
 
 blocked 行的 `state_evidence`：
