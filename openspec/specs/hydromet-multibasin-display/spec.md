@@ -3,8 +3,7 @@
 ## Purpose
 Define how the single-map display at `/` serves many basins: every basin the basin discovery endpoint returns is part
 of the national overview, with no basin selector and no hard-coded list, river segments and stations discovered through
-map layers and popups instead of list modules, a status bar showing each product as ready, degraded or unavailable, and
-every data request derived from the latest-product identity of the basin the feature belongs to.
+map layers and popups instead of list modules, and every data request derived from the latest-product identity of the basin the feature belongs to.
 
 ## Requirements
 
@@ -48,18 +47,6 @@ Pre-M26 `/hydro-met` legacy redirect-era station list/search/variable-filter evi
 #### Scenario: 变量缺失明确标注
 - **WHEN** 某站点缺少某 forcing 变量
 - **THEN** 该变量曲线显示明确 unavailable，不绘制假曲线
-
-### Requirement: 产品状态条诚实展示
-
-当前 `/` 单图展示入口（兼容 `/hydro-met` legacy redirect alias）顶部 SHALL 展示产品状态条，覆盖 q_down 与 forcing 产品各自的 ready / degraded / unavailable 状态，来源为 latest-product 响应。
-
-#### Scenario: 产品状态可见
-- **WHEN** latest-product 返回 q_down ready、forcing ready
-- **THEN** 状态条显示流量已发布、forcing 已发布
-
-#### Scenario: degraded 状态可见
-- **WHEN** latest-product 的 availability 表明某产品为部分可用（degraded，如站点覆盖不完整）
-- **THEN** 状态条对该产品显示 degraded，而非笼统 ready 或 unavailable
 
 ### Requirement: strict identity 贯穿多流域（前端一致性）
 

@@ -2,8 +2,8 @@
 
 ## Purpose
 
-The single map page at `/` as the national overview: the national extent with basin boundaries and hydrologic layers,
-what a basin click does, the floating notices that report missing data, the basemap-unavailable status, and the V2.0
+The single map page at `/` as the national overview: the national extent with hydrologic layers and no basin
+boundaries, the floating notices that report missing data, the basemap-unavailable status, and the V2.0
 header brand. Routing, layout and the mobile form are stated by `single-map-shell-routing`,
 `map-first-layout-conformance` and the `mobile-*` capabilities.
 
@@ -11,25 +11,17 @@ header brand. Routing, layout and the mobile form are stated by `single-map-shel
 
 ### Requirement: Overview map displays national basin context
 
-The system SHALL display the national extent with basin boundaries, basin labels, and hydrologic risk layers where data is available.
+The system SHALL display the national extent with hydrologic risk layers where data is available. The national map SHALL NOT draw basin boundaries or the basin name labels that hang on them (owner ruling 2026-11-30), and with no basin drawn there is no basin to click.
 
 #### Scenario: National map initializes at China extent
 - **WHEN** the overview map loads
 - **THEN** it MUST initialize to a national China extent matching approximately 73E-135E and 18N-53N
-- **AND** it MUST render basin boundaries with translucent fill when boundary data is available
-- **AND** it MUST render basin labels or an accessible substitute when label geometry is available
+- **AND** it MUST NOT draw basin boundaries or basin name labels, whether or not boundary data is available
 
 #### Scenario: National hydrologic risk layer renders
 - **WHEN** river network or discharge data is available for the active layer/source/time
 - **THEN** the overview map MUST render the national river or risk layer using the active hydrologic color scale
-- **AND** changing the related layer toggle MUST update or hide the corresponding map layer
 - **AND** unavailable river/risk data MUST show a scoped unavailable state rather than fake geometry or values
-
-#### Scenario: Basin click fits the camera and stays on the overview
-- **WHEN** an operator clicks a visible basin on the overview map
-- **THEN** the map camera MUST fit that basin's bounding box
-- **AND** the page MUST stay on the national overview: no basin drill-down mode, no route change, and no `basinId` written to the URL
-- **AND** every other basin MUST remain rendered and clickable
 
 ### Requirement: Header brand identity for V2.0
 The site header SHALL display the title `全国水文模拟系统（V2.0）` (full-width parentheses) in bold at a larger size than the V1 header, and SHALL display the sponsor logo strip at a larger size; the header height MAY increase to accommodate both.
