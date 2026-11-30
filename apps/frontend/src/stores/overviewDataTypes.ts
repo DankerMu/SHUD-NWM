@@ -21,7 +21,6 @@ export interface M11SnapshotRequestScope {
   basemap: M11QueryState['basemap']
   basinVersionId: string | null
   riverNetworkVersionId: string | null
-  segmentId: string | null
   q: string | null
 }
 

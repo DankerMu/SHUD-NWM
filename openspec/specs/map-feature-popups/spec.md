@@ -330,8 +330,8 @@ reach when every network under the pointer has a count; otherwise the network id
 3. A feature without a `river_network_version_id` comes after every feature with one.
 4. Features equal under 1 to 3 (features of one network) keep the order in which the map returned them.
 
-The station cluster, station point and basin fill steps of the resolution and their priority over or
-under the overlay step SHALL be unchanged. Where every hit-layer feature under the pointer belongs to
+The station cluster and station point steps of the resolution and their priority over the overlay
+step SHALL be unchanged. Where every hit-layer feature under the pointer belongs to
 one network, the chosen feature SHALL be the first the map returned. The same resolution with the same
 counts SHALL serve the product click handler and the river-click evidence hook; the station-locate
 evidence hook SHALL call it with the same counts as well.

@@ -42,7 +42,6 @@ const state: M11QueryState = {
   basemap: 'vector',
   basinVersionId: null,
   riverNetworkVersionId: null,
-  segmentId: null,
   q: null,
 }
 const layers: LayerState[] = []
@@ -134,7 +133,7 @@ interface HarnessOptions {
 function harness({ props = {}, sheet = 'river', sheetSize = SHEET_SIZE }: HarnessOptions = {}): ReactElement {
   return (
     <section data-testid="m11-fullscreen-map">
-      <M11MapLibreSurface state={state} layers={layers} loading={false} boundaryLoading={false} {...props} />
+      <M11MapLibreSurface state={state} layers={layers} loading={false} {...props} />
       {sheet ? <FakeSheet kind={sheet} size={sheetSize} /> : null}
     </section>
   )

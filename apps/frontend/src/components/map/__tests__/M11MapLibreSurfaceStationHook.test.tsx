@@ -32,7 +32,6 @@ const state: M11QueryState = {
   basemap: 'vector',
   basinVersionId: null,
   riverNetworkVersionId: null,
-  segmentId: null,
   q: null,
 }
 
@@ -137,7 +136,6 @@ function surface(props: SurfaceProps = {}) {
       state={state}
       layers={[layer]}
       loading={false}
-      boundaryLoading={false}
       stationFeatureCollection={STATIONS}
       {...props}
     />

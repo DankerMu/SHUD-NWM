@@ -22,7 +22,6 @@ export const NOTICE_TEST_IDS = {
 } as const
 
 export const STATUS_TEST_IDS = {
-  basinLayerUnavailable: 'm11-basin-layer-unavailable',
   mapUnavailable: 'm11-map-unavailable',
   selectedSegmentUnavailable: 'm11-selected-segment-map-unavailable',
   mapSourceError: 'm11-map-source-error',

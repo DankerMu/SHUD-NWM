@@ -151,7 +151,6 @@ describe('OverviewPage: a click on a reach shared by two networks opens the nest
       basemap: scope.basemap,
       basinVersionId: scope.basinVersionId,
       riverNetworkVersionId: scope.riverNetworkVersionId,
-      segmentId: scope.segmentId,
       q: scope.q,
     }
     const otherValidTime = scope.validTime === '2026-05-18T03:00:00.000Z' ? '2026-05-18T06:00:00.000Z' : '2026-05-18T03:00:00.000Z'

@@ -10,7 +10,7 @@ honestly instead of presenting a seemingly complete layer.
 
 ### Requirement: 气象代站作为可切换的 clustered-GeoJSON 图层
 
-`M11MapLibreSurface` SHALL 提供气象代站 primitive，使用 MapLibre clustered-GeoJSON source（`cluster` 按 `m11StationClusterPolicy` 条件开启：站点数 ≤24 时关闭聚合，三层照常注册，`clusters`/`cluster-count` 的 `point_count` 过滤此时不命中；含 `clusters` / `cluster-count` / `met-stations-point` 三层），并由 `LayerGroupControls` 暴露为可切换图层。`interactiveLayerIds` MUST 纳入 `met-stations-point` 与 `clusters`。
+`M11MapLibreSurface` SHALL 提供气象代站 primitive，使用 MapLibre clustered-GeoJSON source（`cluster` 按 `m11StationClusterPolicy` 条件开启：站点数 ≤24 时关闭聚合，三层照常注册，`clusters`/`cluster-count` 的 `point_count` 过滤此时不命中；含 `clusters` / `cluster-count` / `met-stations-point` 三层），并由浮动图层面板（`M11FloatingLayerSwitcher`）的「气象代站」行暴露为可切换图层。`interactiveLayerIds` MUST 纳入 `met-stations-point` 与 `clusters`。
 The station primitive SHALL be controlled by an independent station-overlay toggle (`metStations`) rather than by an exclusive `M11Layer` value, and station layers SHALL render above active hydrology layers while those hydrology layers remain visible and clickable. `interactiveLayerIds` MUST include `met-stations-point` and `clusters` whenever the station overlay is enabled and has renderable features.
 
 #### Scenario: 切换代站图层注册 source/layer

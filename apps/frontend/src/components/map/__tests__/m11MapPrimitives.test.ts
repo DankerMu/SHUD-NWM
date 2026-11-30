@@ -9,8 +9,6 @@ import type { LineLayerSpecification } from 'maplibre-gl'
 import { describe, expect, it, vi } from 'vitest'
 
 import {
-  M11_BASIN_FILL_LAYER_ID,
-  M11_BASIN_OUTLINE_LAYER_ID,
   M11_NATIONAL_RIVER_LINE_LAYER_ID,
   M11_PRECIP_RASTER_LAYER_ID,
   M11_STATION_LAYER_ORDER,
@@ -305,7 +303,7 @@ const OVERLAY_LAYERS = [
   'm11-discharge-line-selected-line',
 ]
 const BASEMAP_LAYERS = ['background', 'water', 'road']
-const HYDRO_CONTEXT = [M11_PRECIP_RASTER_LAYER_ID, M11_NATIONAL_RIVER_LINE_LAYER_ID, M11_BASIN_FILL_LAYER_ID, M11_BASIN_OUTLINE_LAYER_ID]
+const HYDRO_CONTEXT = [M11_PRECIP_RASTER_LAYER_ID, M11_NATIONAL_RIVER_LINE_LAYER_ID]
 
 function addAll(map: ReturnType<typeof statefulMap>, ids: string[]) {
   for (const id of ids) map.addLayer({ id })
@@ -348,7 +346,7 @@ describe('ensureM11StationLayersOnTop', () => {
     ensureM11StationLayersOnTop(map)
 
     expect(map.order.slice(-STATION_LAYERS.length)).toEqual(STATION_LAYERS)
-    // overlay 与 basin/national/precip/底图的相对顺序不变。
+    // overlay 与 national/precip/底图的相对顺序不变。
     expect(withoutStations(map.order)).toEqual(nonStationBefore)
     expect(map.moveLayer.mock.calls).toEqual(STATION_LAYERS.map((id) => [id]))
     // 不引用任何未注册的层：每次 moveLayer 都不带 beforeId。
@@ -401,13 +399,13 @@ describe('ensureM11StationLayersOnTop', () => {
     expect(map.moveLayer).not.toHaveBeenCalled()
     addAll(map, OVERLAY_LAYERS)
     ensureM11StationLayersOnTop(map)
-    addAll(map, [M11_BASIN_FILL_LAYER_ID, M11_BASIN_OUTLINE_LAYER_ID])
+    addAll(map, [M11_PRECIP_RASTER_LAYER_ID, M11_NATIONAL_RIVER_LINE_LAYER_ID])
     ensureM11StationLayersOnTop(map)
-    expect(map.order).toEqual(['satellite', ...OVERLAY_LAYERS, M11_BASIN_FILL_LAYER_ID, M11_BASIN_OUTLINE_LAYER_ID, ...STATION_LAYERS])
+    expect(map.order).toEqual(['satellite', ...OVERLAY_LAYERS, M11_PRECIP_RASTER_LAYER_ID, M11_NATIONAL_RIVER_LINE_LAYER_ID, ...STATION_LAYERS])
   })
 
   it.each([
-    ['basin boundaries', [M11_BASIN_FILL_LAYER_ID, M11_BASIN_OUTLINE_LAYER_ID]],
+    ['the precipitation raster', [M11_PRECIP_RASTER_LAYER_ID]],
     ['national river network', [M11_NATIONAL_RIVER_LINE_LAYER_ID]],
   ])('moves stations back on top when %s arrive after them', (_label, late) => {
     const map = statefulMap([...BASEMAP_LAYERS, ...OVERLAY_LAYERS, ...STATION_LAYERS])

@@ -612,8 +612,8 @@ export const useOverviewDataStore = create<OverviewDataState>((set, get) => ({
         // 阶段 1 settle：写入 bootstrap 快照（OverviewPage surfaceSettling 解除）+ 同时初始化最小
         // overview 快照。
         // basins 字段用 bootstrap 已取的真实 basins normalize（models/runs 留空 → 详细面板
-        // 的依赖字段在 enrichment settle 时被 phase-2 写入覆盖）。这样首屏即可显示 basin 边界 / 静态
-        // 河网回填，不闪「暂无可用流域数据」误导提示；enrichment 阶段最终用同一份 basins 加 models/
+        // 的依赖字段在 enrichment settle 时被 phase-2 写入覆盖）。这样首屏就有流域清单，
+        // 不闪「暂无可用流域数据」误导提示；enrichment 阶段最终用同一份 basins 加 models/
         // versions 重 normalize 后覆盖本 placeholder。
         const placeholderBasins = normalizeOverviewBasins({
           basins,

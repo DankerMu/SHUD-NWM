@@ -10,7 +10,7 @@ import {
 } from '@/components/map/m11MapInteractions'
 import type { M11RegisteredOverlay } from '@/components/map/m11MapBuilders'
 import {
-  M11_BASIN_FILL_LAYER_ID,
+  M11_NATIONAL_RIVER_LINE_LAYER_ID,
   MET_STATION_CLUSTER_LAYER_ID,
   MET_STATION_POINT_LAYER_ID,
   MET_STATION_SOURCE_ID,
@@ -19,9 +19,12 @@ import {
 /**
  * Direct behaviour pin for the product click priority walk
  * (station cluster -> station point [only when stations are shown] -> first
- * overlay hit-layer feature -> basin fill). Written against the pre-extraction
- * handler so the shared click-target resolver provably preserves it.
+ * overlay hit-layer feature). Written against the pre-extraction handler so the
+ * shared click-target resolver provably preserves it.
  */
+
+/** A real map layer that is never a click target: its features must be ignored by the walk. */
+const NON_CANDIDATE = M11_NATIONAL_RIVER_LINE_LAYER_ID
 
 const OVERLAY = {
   layerId: 'discharge',
@@ -114,7 +117,7 @@ describe('handleM11MapClick product priority walk', () => {
     const first = feature(OVERLAY_HIT, { properties: { river_segment_id: 'first' } })
     const second = feature(OVERLAY_HIT, { properties: { river_segment_id: 'second' } })
     handleM11MapClick(
-      clickEvent([feature(MET_STATION_CLUSTER_LAYER_ID), feature(MET_STATION_POINT_LAYER_ID), feature(M11_BASIN_FILL_LAYER_ID), first, second]),
+      clickEvent([feature(MET_STATION_CLUSTER_LAYER_ID), feature(MET_STATION_POINT_LAYER_ID), feature(NON_CANDIDATE), first, second]),
       { showStationLayer: false, renderableOverlay: OVERLAY, segmentCounts: null, mapRef, onOverlayClick },
     )
     expect(queryRenderedFeatures).not.toHaveBeenCalled()
@@ -126,7 +129,7 @@ describe('handleM11MapClick product priority walk', () => {
     const sameNetwork = (id: string) => feature(OVERLAY_HIT, { properties: { river_segment_id: id, river_network_version_id: 'rn-one' } })
     const [a, b] = [sameNetwork('a'), sameNetwork('b')]
     const withCounts = vi.fn()
-    handleM11MapClick(clickEvent([feature(M11_BASIN_FILL_LAYER_ID), a, b]), {
+    handleM11MapClick(clickEvent([feature(NON_CANDIDATE), a, b]), {
       showStationLayer: false,
       renderableOverlay: OVERLAY,
       segmentCounts: { 'rn-one': 10 },
@@ -137,12 +140,12 @@ describe('handleM11MapClick product priority walk', () => {
   })
 
   it('on a reach shared by two networks selects the network with fewer segments, whatever else is under the pointer (#3390)', () => {
-    // Basin fill and hidden-station features carry no network id; they are not candidates and must not
+    // National river line and hidden-station features carry no network id; they are not candidates and must not
     // switch the counts off. `rn-b` has fewer segments and the smaller id, so the id alone picks `rn-c`.
     const { mapRef } = mapRefWith()
     const nested = feature(OVERLAY_HIT, { properties: { river_segment_id: 'seg-b', river_network_version_id: 'rn-b' } })
     const larger = feature(OVERLAY_HIT, { properties: { river_segment_id: 'seg-c', river_network_version_id: 'rn-c' } })
-    const others = [feature(MET_STATION_POINT_LAYER_ID), feature(M11_BASIN_FILL_LAYER_ID)]
+    const others = [feature(MET_STATION_POINT_LAYER_ID), feature(NON_CANDIDATE)]
     for (const rivers of [[nested, larger], [larger, nested]]) {
       const onOverlayClick = vi.fn()
       handleM11MapClick(clickEvent([...others, ...rivers]), {
@@ -158,25 +161,22 @@ describe('handleM11MapClick product priority walk', () => {
     }
   })
 
-  it('selects basin fill only when no overlay hit feature is present (or no overlay is renderable)', () => {
-    const { mapRef } = mapRefWith()
-    const basin = feature(M11_BASIN_FILL_LAYER_ID)
-    const withOverlay = vi.fn()
-    handleM11MapClick(clickEvent([basin]), { showStationLayer: false, renderableOverlay: OVERLAY, segmentCounts: null, mapRef, onOverlayClick: withOverlay })
-    expect(withOverlay).toHaveBeenCalledTimes(1)
-    expect(withOverlay.mock.calls[0][0]).toMatchObject({ layerId: 'basin-boundaries', feature: basin })
-
-    const noOverlay = vi.fn()
-    handleM11MapClick(clickEvent([feature(OVERLAY_HIT), basin]), { showStationLayer: false, renderableOverlay: null, segmentCounts: null, mapRef, onOverlayClick: noOverlay })
-    expect(noOverlay).toHaveBeenCalledTimes(1)
-    expect(noOverlay.mock.calls[0][0]).toMatchObject({ layerId: 'basin-boundaries', feature: basin })
-  })
-
   it('dispatches nothing when no interactive feature is at the point', () => {
     const { mapRef } = mapRefWith()
     const onOverlayClick = vi.fn()
     handleM11MapClick(clickEvent([]), { showStationLayer: true, renderableOverlay: OVERLAY, segmentCounts: null, mapRef, onOverlayClick })
     expect(onOverlayClick).not.toHaveBeenCalled()
+  })
+
+  it('dispatches nothing for a non-candidate feature, or for an overlay hit feature when no overlay is renderable', () => {
+    const { mapRef } = mapRefWith()
+    const onlyOther = vi.fn()
+    handleM11MapClick(clickEvent([feature(NON_CANDIDATE)]), { showStationLayer: false, renderableOverlay: OVERLAY, segmentCounts: null, mapRef, onOverlayClick: onlyOther })
+    expect(onlyOther).not.toHaveBeenCalled()
+
+    const noOverlay = vi.fn()
+    handleM11MapClick(clickEvent([feature(OVERLAY_HIT), feature(NON_CANDIDATE)]), { showStationLayer: false, renderableOverlay: null, segmentCounts: null, mapRef, onOverlayClick: noOverlay })
+    expect(noOverlay).not.toHaveBeenCalled()
   })
 })
 
@@ -185,14 +185,14 @@ describe('resolveM11ClickTarget (the pure walk shared with the river-click hook)
     const cluster = feature(MET_STATION_CLUSTER_LAYER_ID)
     const station = feature(MET_STATION_POINT_LAYER_ID)
     const river = feature(OVERLAY_HIT)
-    const basin = feature(M11_BASIN_FILL_LAYER_ID)
+    const other = feature(NON_CANDIDATE)
     const resolve = (features: unknown[], showStationLayer = true) =>
       resolveM11ClickTarget({ features: features as Array<ReturnType<typeof feature>>, showStationLayer, renderableOverlay: OVERLAY, segmentCounts: null })
-    expect(resolve([basin, river, station, cluster])).toEqual({ kind: 'station-cluster', feature: cluster })
-    expect(resolve([basin, river, station])).toEqual({ kind: 'station', feature: station })
-    expect(resolve([basin, river, station], false)).toEqual({ kind: 'overlay', layerId: 'discharge', hitLayerId: OVERLAY_HIT, feature: river })
-    expect(resolve([basin, river])).toEqual({ kind: 'overlay', layerId: 'discharge', hitLayerId: OVERLAY_HIT, feature: river })
-    expect(resolve([basin])).toEqual({ kind: 'basin', feature: basin })
+    expect(resolve([other, river, station, cluster])).toEqual({ kind: 'station-cluster', feature: cluster })
+    expect(resolve([other, river, station])).toEqual({ kind: 'station', feature: station })
+    expect(resolve([other, river, station], false)).toEqual({ kind: 'overlay', layerId: 'discharge', hitLayerId: OVERLAY_HIT, feature: river })
+    expect(resolve([other, river])).toEqual({ kind: 'overlay', layerId: 'discharge', hitLayerId: OVERLAY_HIT, feature: river })
+    expect(resolve([other])).toBeNull()
     expect(resolve([])).toBeNull()
     expect(resolveM11ClickTarget({ features: undefined, showStationLayer: true, renderableOverlay: OVERLAY, segmentCounts: null })).toBeNull()
   })
@@ -202,7 +202,7 @@ describe('resolveM11ClickTarget (the pure walk shared with the river-click hook)
     const station = feature(MET_STATION_POINT_LAYER_ID)
     const nested = feature(OVERLAY_HIT, { properties: { river_network_version_id: 'rn-b' } })
     const larger = feature(OVERLAY_HIT, { properties: { river_network_version_id: 'rn-c' } })
-    const basin = feature(M11_BASIN_FILL_LAYER_ID)
+    const other = feature(NON_CANDIDATE)
     const resolve = (features: unknown[], showStationLayer = true) =>
       resolveM11ClickTarget({
         features: features as Array<ReturnType<typeof feature>>,
@@ -210,10 +210,10 @@ describe('resolveM11ClickTarget (the pure walk shared with the river-click hook)
         renderableOverlay: OVERLAY,
         segmentCounts: { 'rn-b': 1, 'rn-c': 2 },
       })
-    expect(resolve([basin, larger, nested, station, cluster])).toEqual({ kind: 'station-cluster', feature: cluster })
-    expect(resolve([basin, larger, nested, station])).toEqual({ kind: 'station', feature: station })
-    expect(resolve([basin, larger, nested, station], false)).toEqual({ kind: 'overlay', layerId: 'discharge', hitLayerId: OVERLAY_HIT, feature: nested })
-    expect(resolve([basin, nested, larger])).toEqual({ kind: 'overlay', layerId: 'discharge', hitLayerId: OVERLAY_HIT, feature: nested })
+    expect(resolve([other, larger, nested, station, cluster])).toEqual({ kind: 'station-cluster', feature: cluster })
+    expect(resolve([other, larger, nested, station])).toEqual({ kind: 'station', feature: station })
+    expect(resolve([other, larger, nested, station], false)).toEqual({ kind: 'overlay', layerId: 'discharge', hitLayerId: OVERLAY_HIT, feature: nested })
+    expect(resolve([other, nested, larger])).toEqual({ kind: 'overlay', layerId: 'discharge', hitLayerId: OVERLAY_HIT, feature: nested })
     expect(resolve([larger, nested], true)).toEqual({ kind: 'overlay', layerId: 'discharge', hitLayerId: OVERLAY_HIT, feature: nested })
   })
 })
@@ -230,12 +230,11 @@ describe('resolveM11HoveredSegmentId', () => {
     expect(resolveM11HoveredSegmentId(interaction('discharge', { river_segment_id: '', segment_id: 'seg-C' }), OVERLAY)).toBe('seg-C')
   })
 
-  it('returns null for no interaction, missing ids, stations, basins and non-discharge overlays', () => {
+  it('returns null for no interaction, missing ids, stations and non-discharge overlays', () => {
     expect(resolveM11HoveredSegmentId(null, OVERLAY)).toBeNull()
     expect(resolveM11HoveredSegmentId(interaction('discharge', { river_segment_id: 42 }), OVERLAY)).toBeNull()
     expect(resolveM11HoveredSegmentId(interaction('discharge', {}), OVERLAY)).toBeNull()
     expect(resolveM11HoveredSegmentId(interaction('met-stations', { segment_id: 'seg-A' }), OVERLAY)).toBeNull()
-    expect(resolveM11HoveredSegmentId(interaction('basin-boundaries', { segment_id: 'seg-A' }), OVERLAY)).toBeNull()
     expect(resolveM11HoveredSegmentId(interaction('discharge', { segment_id: 'seg-A' }), null)).toBeNull()
     const nonDischarge = { ...OVERLAY, layerId: 'water-level' } as unknown as M11RegisteredOverlay
     expect(resolveM11HoveredSegmentId(interaction('discharge', { segment_id: 'seg-A' }), nonDischarge)).toBeNull()

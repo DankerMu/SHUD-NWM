@@ -1,13 +1,11 @@
 import { useMemo } from 'react'
 import type { FeatureCollection } from 'geojson'
 import type { FilterSpecification } from 'maplibre-gl'
-import { Layer, Marker, Source } from 'react-map-gl/maplibre'
+import { Layer, Source } from 'react-map-gl/maplibre'
 
 import {
-  m11BasinLabelAnchor,
   segmentFilter,
   zoomScaledValueWidth,
-  type BasinFeatureCollection,
   type M11LineLayerProps,
   type M11RegisteredOverlay,
 } from '@/components/map/m11MapBuilders'
@@ -36,9 +34,6 @@ export const M11_STATION_LAYER_ORDER = [
 
 export const M11_NATIONAL_RIVER_SOURCE_ID = 'm11-national-river-source'
 export const M11_NATIONAL_RIVER_LINE_LAYER_ID = 'm11-national-river-line'
-export const M11_BASIN_BOUNDARIES_SOURCE_ID = 'm11-basin-boundaries-source'
-export const M11_BASIN_FILL_LAYER_ID = 'm11-basin-fill'
-export const M11_BASIN_OUTLINE_LAYER_ID = 'm11-basin-outline'
 export const M11_PRECIP_SOURCE_ID = 'm11-precip-image'
 export const M11_PRECIP_RASTER_LAYER_ID = 'm11-precip-raster'
 export const M11_ROUND_LINE_LAYOUT = { 'line-cap': 'round', 'line-join': 'round' } as const
@@ -332,54 +327,6 @@ export function M11PrecipOverlayPrimitive({
   )
 }
 
-export function M11BasinPrimitive({ collection }: { collection: BasinFeatureCollection }) {
-  return (
-    <Source id={M11_BASIN_BOUNDARIES_SOURCE_ID} type="geojson" data={collection} promoteId="basin_id">
-      <Layer
-        id={M11_BASIN_FILL_LAYER_ID}
-        type="fill"
-        source={M11_BASIN_BOUNDARIES_SOURCE_ID}
-        paint={{
-          'fill-color': '#1E88E5',
-          'fill-opacity': ['interpolate', ['linear'], ['zoom'], 3, 0.1, 7, 0.14, 11, 0.08],
-        }}
-      />
-      <Layer
-        id={M11_BASIN_OUTLINE_LAYER_ID}
-        type="line"
-        source={M11_BASIN_BOUNDARIES_SOURCE_ID}
-        paint={{
-          'line-color': '#0F3460',
-          'line-width': ['interpolate', ['linear'], ['zoom'], 3, 0.9, 7, 1.4, 11, 2.2],
-          'line-opacity': ['interpolate', ['linear'], ['zoom'], 3, 0.56, 7, 0.72, 11, 0.86],
-        }}
-      />
-    </Source>
-  )
-}
-
-export function M11BasinLabelMarkers({ collection }: { collection: BasinFeatureCollection }) {
-  return (
-    <>
-      {collection.features.map((feature) => {
-        const anchor = m11BasinLabelAnchor(feature.geometry)
-        if (!anchor) return null
-        return (
-          <Marker key={feature.properties.basin_id} longitude={anchor[0]} latitude={anchor[1]} anchor="center" style={{ pointerEvents: 'none' }}>
-            <span
-              className="pointer-events-none select-none rounded-full border border-white/60 bg-white/80 px-2.5 py-0.5 text-xs font-semibold text-primary-700 shadow-sm backdrop-blur-sm"
-              data-testid="m11-basin-label"
-              data-basin-id={feature.properties.basin_id}
-            >
-              {feature.properties.basin_name}
-            </span>
-          </Marker>
-        )
-      })}
-    </>
-  )
-}
-
 export function M11StationClusterPrimitive({
   collection,
   selectedStationId,
@@ -476,8 +423,9 @@ export interface M11StationLayerOrderMap {
 /**
  * 代站层保持在 style 栈顶（#2650，fixture D3）：由 surface 的 `<Map onStyleData>` 在每次 style 变化后调用。
  *
- * overlay Source 重挂载（sourceKey 随时间轴变化、从 null 恢复）、换底图、流域面 / 全国河网晚到时，
- * react-map-gl 都会把这些层 `addLayer` 追加到栈顶，压住代站。这里不用 beforeId 锚点（Source 子层要到
+ * overlay Source 重挂载（sourceKey 随时间轴变化、从 null 恢复）、换底图、降水栅格（无河网锚点时）/ 全国河网晚到时，
+ * react-map-gl 都会把这些层 `addLayer` 追加到栈顶，压住代站（有河网 source 时降水栅格经 `beforeId` 插在河网线之下，
+ * 不在此列）。这里不用 beforeId 锚点（Source 子层要到
  * `setTimeout(0)` 之后才补上，锚点层的实际位置不可控），而是把已注册的代站层按规范顺序逐个 `moveLayer`
  * 到栈顶。栈顶已是规范顺序时零次 moveLayer，纠偏引发的下一次 styledata 因此收敛，不会循环。
  * 只用 getLayersOrder / getLayer / moveLayer；代站层存在即意味着 style 已加载（addLayer 同样要求）。

@@ -4,14 +4,12 @@ import {
   ChevronsRight,
   CirclePause,
   CirclePlay,
-  Layers,
   Map as MapIcon,
   Satellite,
   Trees,
 } from 'lucide-react'
 
 import { m11MapStyleUrls } from '@/components/map/M11MapLibreSurface'
-import { cn } from '@/lib/cn'
 import { toSecondsPrecisionInstant } from '@/lib/m11/instants'
 import {
   getM11LayerLegend,
@@ -36,22 +34,12 @@ const basemapOptions: Array<{ value: M11Basemap; label: string; icon: typeof Map
   { value: 'vector', label: '矢量', icon: MapIcon, styleUrl: m11MapStyleUrls.vector },
 ]
 
-const hydrologyLayers: Array<{ value: M11Layer; label: string; description: string }> = [
-  { value: 'discharge', label: '河段径流', description: 'q_down / m³/s' },
-]
-
 const sourceOptions: Array<{ value: M11Source; label: string; description: string }> = [
   { value: 'gfs', label: 'GFS', description: 'forecast_gfs_deterministic' },
   { value: 'ifs', label: 'IFS', description: 'forecast_ifs_deterministic' },
   { value: 'compare', label: 'GFS + IFS 对比', description: '需要两套可比序列' },
   { value: 'best', label: 'Best Available', description: 'URL 仅写入 source=best' },
 ]
-
-const basePlaceholders = [
-  ['basin-boundaries', '流域边界'],
-  ['river-network', '河网'],
-  ['dem', 'DEM'],
-] as const
 
 const dischargeFallbackLegend = getM11LayerLegend('discharge')
 const fallbackLegends: Record<M11Layer, LayerState['legend']> = {
@@ -60,116 +48,9 @@ const fallbackLegends: Record<M11Layer, LayerState['legend']> = {
 
 /**
  * 图层目录尚未落地（`/api/v1/layers` 还没回、`layers` 里没有该图层）时的诚实禁用文案。
- * 单一来源：`LayerGroupControls` 与底部控制条（#2014）共用，不允许两处各写一份字面量。
+ * 单一来源：底部控制条（#2014）经 `m11LayerCatalogPendingDisabledReason` 读它，不允许另写一份字面量。
  */
 const layerCatalogPendingDisabledReason = '等待 /api/v1/layers 图层注册状态'
-
-export function LayerGroupControls({ state, layers = [], onQueryChange }: SharedControlProps) {
-  const layerById = useMemo(() => new Map(layers.map((layer) => [String(layer.layerId), layer])), [layers])
-
-  return (
-    <section className="space-y-4" aria-label="M11 图层控制">
-      <LayerGroupTitle title="水文图层" />
-      <div className="space-y-1">
-        {hydrologyLayers.map((item) => {
-          const layer = layerById.get(item.value)
-          const selected = state.layer === item.value
-          const unavailableReason = layer?.disabledReason ?? (!layer ? layerCatalogPendingDisabledReason : null)
-          const available = Boolean(layer?.available)
-          const hasLayerMetadata = Boolean(layer)
-          return (
-            <button
-              key={item.value}
-              type="button"
-              className={cn(
-                'flex w-full cursor-pointer items-center justify-between rounded border px-3 py-2 text-left transition-colors',
-                selected ? 'border-primary-600 bg-primary-50 text-primary-700' : 'border-neutral-300 bg-white text-neutral-700 hover:bg-neutral-50',
-              )}
-              aria-pressed={selected}
-              onClick={() => onQueryChange?.({ layer: item.value })}
-            >
-              <span>
-                <span className="block text-sm font-medium">{item.label}</span>
-                <span className="block text-xs text-neutral-700">{available ? item.description : unavailableReason}</span>
-              </span>
-              <span
-                className={cn('h-2.5 w-2.5 rounded-full', available ? 'bg-success' : hasLayerMetadata ? 'bg-warning' : 'bg-neutral-300')}
-                aria-hidden="true"
-              />
-            </button>
-          )
-        })}
-      </div>
-
-      <LayerGroupTitle title="气象图层" />
-      <div className="space-y-1">
-        <button
-          type="button"
-          className={cn(
-            'flex w-full cursor-pointer items-center justify-between rounded border px-3 py-2 text-left transition-colors',
-            state.metStations
-              ? 'border-primary-600 bg-primary-50 text-primary-700'
-              : 'border-neutral-300 bg-white text-neutral-700 hover:bg-neutral-50',
-          )}
-          aria-pressed={state.metStations}
-          onClick={() => onQueryChange?.({ metStations: !state.metStations })}
-        >
-          <span>
-            <span className="block text-sm font-medium">气象代站</span>
-            <span className="block text-xs text-neutral-700">点位代站聚合图层 / clustered GeoJSON</span>
-          </span>
-          <span className={cn('h-2.5 w-2.5 rounded-full', state.metStations ? 'bg-success' : 'bg-neutral-300')} aria-hidden="true" />
-        </button>
-      </div>
-
-      <LayerGroupTitle title="基础图层" />
-      <div className="space-y-1">
-        {basePlaceholders.map(([id, label]) => {
-          const layer = layerById.get(id)
-          return (
-            <UnavailableLayerRow
-              key={id}
-              label={label}
-              reason={id === 'dem' ? 'DEM 合同未在 M11 接入' : (layer?.disabledReason ?? '等待真实边界/河网图层数据')}
-            />
-          )
-        })}
-      </div>
-    </section>
-  )
-}
-
-export function LayerLegendPanel({ layers = [] }: SharedControlProps) {
-  const activeLayer = layers.find((layer) => layer.layerId === 'discharge')
-  const entries = activeLayer?.legend.length ? activeLayer.legend : dischargeFallbackLegend
-  const title = '径流量图例'
-
-  return (
-    <section className="space-y-2" aria-label="M11 图例">
-      <div className="flex items-center gap-2 text-sm font-semibold text-neutral-900">
-        <Layers className="h-4 w-4 text-primary-600" aria-hidden="true" />
-        {title}
-      </div>
-      {entries.length > 0 ? (
-        <div className="space-y-1" data-testid="m11-layer-legend">
-          {entries.map((entry) => (
-            <div key={`${entry.label}-${entry.color}`} className="flex items-center justify-between gap-3 text-xs text-neutral-700">
-              <span className="flex min-w-0 items-center gap-2">
-                <span className="h-3 w-7 rounded-sm" style={{ backgroundColor: entry.color }} aria-hidden="true" />
-                <span className="truncate">{entry.label}</span>
-              </span>
-              <span className="font-mono text-neutral-500">{formatLegendRange(entry.min, entry.max)}</span>
-            </div>
-          ))}
-        </div>
-      ) : (
-        <div className="rounded-md border border-neutral-300 bg-neutral-50 p-3 text-xs text-neutral-700">
-          当前图层暂无图例合同。
-        </div>
-      )}
-    </section>
-  )
-}
 
 /**
  * `M11Timeline` 的默认外壳类名（网格单元样式）。缺省时逐字保持 M26 以来的字符串：
@@ -422,40 +303,6 @@ export function M11Timeline({
       </div>
     </section>
   )
-}
-
-function LayerGroupTitle({ title }: { title: string }) {
-  return (
-    <div className="flex items-center gap-2 text-sm font-semibold text-neutral-900">
-      <Layers className="h-4 w-4 text-primary-600" aria-hidden="true" />
-      {title}
-    </div>
-  )
-}
-
-function UnavailableLayerRow({ label, reason, available = false }: { label: string; reason: string; available?: boolean }) {
-  return (
-    <div
-      className={cn(
-        'flex items-center justify-between rounded border px-3 py-2 text-sm',
-        available ? 'border-success/40 bg-white text-neutral-700' : 'border-neutral-300 bg-neutral-50 text-neutral-500',
-      )}
-    >
-      <span>
-        <span className="block font-medium">{label}</span>
-        <span className="block text-xs">{available ? '已由图层 API 注册' : reason}</span>
-      </span>
-      <span className={cn('h-2.5 w-2.5 rounded-full', available ? 'bg-success' : 'bg-neutral-300')} aria-hidden="true" />
-    </div>
-  )
-}
-
-function formatLegendRange(min: number | null | undefined, max: number | null | undefined) {
-  if (min === undefined && max === undefined) return ''
-  if (min === null && max === null) return ''
-  if (min === undefined || min === null) return `<${max}`
-  if (max === undefined || max === null) return `>=${min}`
-  return `${min}-${max}`
 }
 
 export function resolveM11ValidTimeCorrection(

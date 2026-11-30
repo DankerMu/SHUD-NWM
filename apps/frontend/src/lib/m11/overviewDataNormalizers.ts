@@ -1,4 +1,3 @@
-import type { components } from '@/api/types'
 import {
   isStale,
   latestIso,
@@ -166,9 +165,6 @@ export function normalizeOverviewBasins(input: {
       basinGroup: normalizeString(basin.basin_group),
       parentBasinId: null,
       level: basin.basin_group ? 2 : 1,
-      boundary: selectedVersion?.boundary ?? null,
-      bbox: selectedVersion?.bbox ?? null,
-      areaKm2: selectedVersion?.boundary ? polygonAreaKm2(selectedVersion.boundary) : null,
       riverCount: sumNullable(basinModels.map((model) => numberOrNull(model.segment_count))),
       activeModelCount: basinModels.filter((model) => model.active_flag).length,
       latestForecastTime: latestIso(basinRuns.map((run) => run.cycle_time ?? run.updated_at ?? run.created_at)),
@@ -263,7 +259,6 @@ function normalizeBasinVersions(versions: ApiBasinVersion[]): BasinVersionOption
   return versions.map((version) => {
     const geometryStatus = getM11BasinGeometryBudgetStatus(version.geom)
     const bbox = geometryStatus.ok ? geometryStatus.bbox : null
-    const boundary = geometryStatus.ok ? geometryStatus.sanitizedGeometry : null
     return {
       basinVersionId: version.basin_version_id,
       versionLabel: version.version_label,
@@ -271,44 +266,7 @@ function normalizeBasinVersions(versions: ApiBasinVersion[]): BasinVersionOption
       validFrom: normalizeIsoString(version.valid_from),
       validTo: normalizeIsoString(version.valid_to),
       sourceUri: normalizeString(version.source_uri),
-      boundary,
-      bbox,
       unavailableReason: geometryStatus.reason ?? (bbox ? null : 'Basin geometry is unavailable.'),
     }
   })
-}
-
-function polygonAreaKm2(geom: components['schemas']['GeoJsonMultiPolygon']): number | null {
-  if (!geom.coordinates.length) return null
-  const earthRadiusKm = 6371.0088
-  let area = 0
-
-  geom.coordinates.forEach((polygon) => {
-    polygon.forEach((ring, ringIndex) => {
-      if (ring.length < 4) return
-      const ringArea = Math.abs(sphericalRingArea(ring, earthRadiusKm))
-      area += ringIndex === 0 ? ringArea : -ringArea
-    })
-  })
-
-  return area > 0 ? Math.round(area) : null
-}
-
-function sphericalRingArea(ring: number[][], earthRadiusKm: number): number {
-  let sum = 0
-  for (let index = 0; index < ring.length; index += 1) {
-    const current = ring[index]
-    const next = ring[(index + 1) % ring.length]
-    if (!current || !next || current.length < 2 || next.length < 2) continue
-    const lon1 = degreesToRadians(current[0])
-    const lon2 = degreesToRadians(next[0])
-    const lat1 = degreesToRadians(current[1])
-    const lat2 = degreesToRadians(next[1])
-    sum += (lon2 - lon1) * (2 + Math.sin(lat1) + Math.sin(lat2))
-  }
-  return (sum * earthRadiusKm * earthRadiusKm) / 2
-}
-
-function degreesToRadians(value: number) {
-  return (value * Math.PI) / 180
 }

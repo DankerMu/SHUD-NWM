@@ -16,7 +16,6 @@ export interface M11QueryState {
   basemap: M11Basemap
   basinVersionId: string | null
   riverNetworkVersionId: string | null
-  segmentId: string | null
   q: string | null
 }
 
@@ -42,7 +41,6 @@ export const defaultM11QueryState: M11QueryState = {
   basemap: 'vector',
   basinVersionId: null,
   riverNetworkVersionId: null,
-  segmentId: null,
   q: null,
 }
 
@@ -150,7 +148,6 @@ export function parseM11QueryState(input: string | URLSearchParams): M11QuerySta
     basemap: isOneOf(basemap, basemaps) ? basemap : defaultM11QueryState.basemap,
     basinVersionId: normalizeM11Identifier(params.get('basinVersionId')),
     riverNetworkVersionId: normalizeM11Identifier(params.get('riverNetworkVersionId')),
-    segmentId: normalizeM11Identifier(params.get('segmentId')),
     q: normalizeSearch(params.get('q')),
   }
 }
@@ -184,7 +181,6 @@ export function serializeM11QueryState(state: M11QueryPatch) {
   if (normalized.basemap !== defaultM11QueryState.basemap) params.set('basemap', normalized.basemap)
   if (normalized.basinVersionId) params.set('basinVersionId', normalized.basinVersionId)
   if (normalized.riverNetworkVersionId) params.set('riverNetworkVersionId', normalized.riverNetworkVersionId)
-  if (normalized.segmentId) params.set('segmentId', normalized.segmentId)
   if (normalized.q) params.set('q', normalized.q)
 
   return params.toString()

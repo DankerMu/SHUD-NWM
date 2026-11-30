@@ -31,7 +31,6 @@ export const query: M11QueryState = {
   validTime: '2026-05-18T06:00:00.000Z',
   basinVersionId: 'bv-001',
   riverNetworkVersionId: 'rn-001',
-  segmentId: 'river-001',
 }
 
 export function success<T>(data: T) {

@@ -103,7 +103,6 @@ function renderSurface(props: { precipOverlay?: M11PrecipOverlayModel | null; la
       layers={props.layers ?? []}
       precipOverlay={props.precipOverlay}
       loading={false}
-      boundaryLoading={false}
     />,
   )
 }

@@ -8,7 +8,7 @@ import {
   type M11NetworkSegmentCounts,
 } from '@/components/map/m11MapInteractions'
 import type { M11RegisteredOverlay } from '@/components/map/m11MapBuilders'
-import { M11_BASIN_FILL_LAYER_ID, MET_STATION_POINT_LAYER_ID } from '@/components/map/m11MapPrimitives'
+import { M11_NATIONAL_RIVER_LINE_LAYER_ID, MET_STATION_POINT_LAYER_ID } from '@/components/map/m11MapPrimitives'
 
 /**
  * shared-reach-click-ownership (#3390): on a reach carried by two basin networks the click (and the
@@ -133,15 +133,15 @@ describe('hover shows what the click opens on a shared reach', () => {
   it('hands onOverlayHover the nested network feature (the map object itself), in either order, and a click there opens it', () => {
     const nested = segment(NESTED, 'seg-byh')
     const larger = segment(LARGER, 'seg-cj')
-    const basin = other(M11_BASIN_FILL_LAYER_ID)
+    const nonCandidate = other(M11_NATIONAL_RIVER_LINE_LAYER_ID)
     for (const rivers of bothOrders(nested, larger)) {
       const onOverlayHover = vi.fn()
-      const event = mouseEvent([basin, ...rivers])
+      const event = mouseEvent([nonCandidate, ...rivers])
       handleM11MapMouseMove(event, { showStationLayer: false, renderableOverlay: OVERLAY, segmentCounts: OWNER_COUNTS, mapRef, onOverlayHover })
       expect(onOverlayHover).toHaveBeenCalledTimes(1)
       expect(onOverlayHover.mock.calls[0][0]).toMatchObject({ layerId: 'discharge', event })
       expect(onOverlayHover.mock.calls[0][0].feature).toBe(nested)
-      expect(clickOpens([basin, ...rivers], OWNER_COUNTS).feature).toBe(nested)
+      expect(clickOpens([nonCandidate, ...rivers], OWNER_COUNTS).feature).toBe(nested)
     }
   })
 
@@ -161,7 +161,7 @@ describe('chooseM11OverlayHitFeature', () => {
   const larger = segment('rn-c', 'seg-c')
 
   it('returns null when no feature is on the hit layer', () => {
-    expect(chooseM11OverlayHitFeature([other(M11_BASIN_FILL_LAYER_ID)], HIT, { 'rn-b': 1 })).toBeNull()
+    expect(chooseM11OverlayHitFeature([other(M11_NATIONAL_RIVER_LINE_LAYER_ID)], HIT, { 'rn-b': 1 })).toBeNull()
     expect(chooseM11OverlayHitFeature([], HIT, null)).toBeNull()
     expect(chooseM11OverlayHitFeature(undefined, HIT, null)).toBeNull()
   })
@@ -246,8 +246,8 @@ describe('chooseM11OverlayHitFeature', () => {
   })
 
   it('does not mutate the input and returns the map object itself', () => {
-    const basin = other(M11_BASIN_FILL_LAYER_ID)
-    const input = Object.freeze([basin, larger, nested]) as readonly TestFeature[]
+    const nonCandidate = other(M11_NATIONAL_RIVER_LINE_LAYER_ID)
+    const input = Object.freeze([nonCandidate, larger, nested]) as readonly TestFeature[]
     const snapshot = [...input]
     const chosen = chooseM11OverlayHitFeature(input, HIT, { 'rn-b': 7971, 'rn-c': 25971 })
     expect(chosen).toBe(nested)

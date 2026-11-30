@@ -320,6 +320,29 @@ describe('OverviewPage validTime auto-correction gate', () => {
   })
 })
 
+/** 每次 location 变化记一笔（action + search）：钉「是 replace」与「落定后不再导航」。 */
+function recordNavigations(router: ReturnType<typeof createMemoryRouter>) {
+  const navigations: Array<{ action: string; search: string }> = []
+  let lastKey = router.state.location.key
+  router.subscribe((state) => {
+    if (state.location.key === lastKey) return
+    lastKey = state.location.key
+    navigations.push({ action: state.historyAction, search: state.location.search })
+  })
+  return navigations
+}
+
+/** URL 落定后再等几个宏任务：期间不得再有任何导航（剥离不会自激循环）。 */
+async function expectNoFurtherNavigation(navigations: Array<{ action: string; search: string }>) {
+  const settled = navigations.length
+  for (let round = 0; round < 5; round += 1) {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    })
+  }
+  expect(navigations).toHaveLength(settled)
+}
+
 describe('OverviewPage legacy basin deep link', () => {
   it('strips ?basinId= and renders the national overview (#2109 decision B)', async () => {
     // 流域详情通道已下线：`basinId` 不再属于 M11QueryState，旧深链里的它是未知键，由 query 归一
@@ -328,11 +351,15 @@ describe('OverviewPage legacy basin deep link', () => {
     const router = createMemoryRouter([{ path: '/', element: <OverviewPage /> }], {
       initialEntries: ['/?basinId=basins_qhh&layer=discharge'],
     })
+    const navigations = recordNavigations(router)
     render(<RouterProvider router={router} />)
 
     await waitFor(() => expect(router.state.location.search).not.toContain('basinId'))
     expect(router.state.location.pathname).toBe('/')
     expect(new URLSearchParams(router.state.location.search).has('basinId')).toBe(false)
+    // 剥离旧键的那一次导航是 replace（不在历史栈里留下带旧键的条目）。
+    expect(navigations[0]).toEqual({ action: 'REPLACE', search: '' })
+    expect(navigations.some((navigation) => navigation.search.includes('basinId'))).toBe(false)
     const map = await screen.findByTestId('m11-fullscreen-map')
     expect(map).toHaveAttribute('aria-label', '全国总览地图')
     // split-string sentinel：让 E4 的 grep oracle（retire-basin-detail-lane tasks.md）在源码树里保持零匹配。
@@ -341,6 +368,7 @@ describe('OverviewPage legacy basin deep link', () => {
     await waitFor(() => expect(useOverviewDataStore.getState().mapBootstrapLoading).toBe(false))
     // #2347 Must preserve：happy path 上没有任何区域/路由边界 fallback。
     expect(screen.queryAllByTestId(/^region-error-|^route-error-fallback$/)).toHaveLength(0)
+    await expectNoFurtherNavigation(navigations)
   })
 })
 
@@ -376,5 +404,30 @@ describe('OverviewPage source segment', () => {
     expect([...new Set(ifsValidTimeCycles)]).toEqual([IFS_OWN_CYCLE])
     // 机理那半：URL 上的 GFS 周期被切源的 patch 清掉了（`{...state, ...patch}` 无跨字段重置）。
     expect(param('cycle')).toBeNull()
+  })
+})
+
+describe('OverviewPage legacy segment query key', () => {
+  it('strips ?segmentId= and renders the national overview (#3503 ruling A1)', async () => {
+    // `segmentId` 不再是 URL 查询键：旧链接里的它是未知键，由 query 归一 `replace` 剥离，页面照常渲染全国总览。
+    mockApiWithSourceScopedCycles()
+    const router = createMemoryRouter([{ path: '/', element: <OverviewPage /> }], {
+      initialEntries: ['/?segmentId=seg-009&layer=discharge'],
+    })
+    const navigations = recordNavigations(router)
+    render(<RouterProvider router={router} />)
+
+    await waitFor(() => expect(router.state.location.search).not.toContain('segmentId'))
+    expect(router.state.location.pathname).toBe('/')
+    expect(new URLSearchParams(router.state.location.search).has('segmentId')).toBe(false)
+    // 剥离旧键的那一次导航是 replace（不在历史栈里留下带旧键的条目）；之后的 validTime 校正走
+    // `onQueryChange`（push），不是本用例的对象，这里只钉它们都不带回旧键、且有界。
+    expect(navigations[0]).toEqual({ action: 'REPLACE', search: '' })
+    expect(navigations.some((navigation) => navigation.search.includes('segmentId'))).toBe(false)
+    const map = await screen.findByTestId('m11-fullscreen-map')
+    expect(map).toHaveAttribute('aria-label', '全国总览地图')
+    await waitFor(() => expect(useOverviewDataStore.getState().mapBootstrapLoading).toBe(false))
+    expect(screen.queryAllByTestId(/^region-error-|^route-error-fallback$/)).toHaveLength(0)
+    await expectNoFurtherNavigation(navigations)
   })
 })

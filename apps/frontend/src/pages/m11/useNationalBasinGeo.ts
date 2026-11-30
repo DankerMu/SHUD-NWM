@@ -10,7 +10,7 @@ export interface NationalBasinGeo {
   river: FeatureCollection | null
 }
 
-/** hook 返回：静态几何数据 + 加载态（供上层抑制"边界未就绪"瞬态空态，避免刷新闪烁）+ 失败原因。 */
+/** hook 返回：静态几何数据 + 加载态 + 失败原因。 */
 export interface NationalBasinGeoState extends NationalBasinGeo {
   loading: boolean
   error: string | null

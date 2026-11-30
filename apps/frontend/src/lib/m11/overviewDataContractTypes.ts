@@ -62,8 +62,6 @@ export interface BasinVersionOption {
   validFrom: string | null
   validTo: string | null
   sourceUri: string | null
-  boundary: components['schemas']['GeoJsonMultiPolygon'] | null
-  bbox: M11Bbox | null
   unavailableReason: string | null
 }
 
@@ -97,9 +95,6 @@ export interface OverviewBasin {
   basinGroup: string | null
   parentBasinId: string | null
   level: number
-  boundary: components['schemas']['GeoJsonMultiPolygon'] | null
-  bbox: M11Bbox | null
-  areaKm2: number | null
   riverCount: number | null
   activeModelCount: number
   latestForecastTime: string | null
