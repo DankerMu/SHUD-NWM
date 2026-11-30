@@ -37,8 +37,6 @@ const basemapOptions: Array<{ value: M11Basemap; label: string; icon: typeof Map
 const sourceOptions: Array<{ value: M11Source; label: string; description: string }> = [
   { value: 'gfs', label: 'GFS', description: 'forecast_gfs_deterministic' },
   { value: 'ifs', label: 'IFS', description: 'forecast_ifs_deterministic' },
-  { value: 'compare', label: 'GFS + IFS 对比', description: '需要两套可比序列' },
-  { value: 'best', label: 'Best Available', description: 'URL 仅写入 source=best' },
 ]
 
 const dischargeFallbackLegend = getM11LayerLegend('discharge')

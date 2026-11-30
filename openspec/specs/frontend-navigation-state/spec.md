@@ -3,8 +3,7 @@
 ## Purpose
 Define the frontend's navigation entries and the URL query contract that restores shareable overview state: source,
 cycle, valid time, hydrology layer, basemap and the station-overlay flag, with invalid values corrected to defaults
-and the retired `basinId` key dropped. Require operator context to carry over from the overview to monitoring, and
-tests that cover routes, query parsing and serialization.
+and the retired `basinId` key dropped, and tests that cover routes, query parsing and serialization.
 
 ## Requirements
 
@@ -52,18 +51,6 @@ The active hydrology product layer SHALL be encoded separately from the meteorol
 - **THEN** the parser MUST treat that URL as station overlay enabled
 - **AND** it MUST use `discharge` as the default active hydrology layer unless another valid hydrology layer is explicitly present
 - **AND** serialization MUST emit the normalized state without `layer=met-stations`
-
-### Requirement: Cross-page handoff preserves relevant context
-
-The system SHALL preserve relevant operator context when moving between overview, monitoring, and future detail pages.
-
-#### Scenario: Overview links to display coverage
-- **WHEN** an operator clicks the display coverage summary from the overview page
-- **THEN** the monitoring route MUST receive available source, cycle, run, or valid-time context through URL query where supported
-
-#### Scenario: Overview links to monitoring
-- **WHEN** an operator clicks the forecast run summary from the overview page
-- **THEN** the monitoring route MUST receive available source/cycle context through URL query where supported
 
 ### Requirement: Frontend validation covers the route and state contract
 

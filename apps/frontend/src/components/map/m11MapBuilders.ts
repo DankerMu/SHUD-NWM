@@ -11,11 +11,7 @@ import {
   metadataMatchesRun,
   type MvtLayerMetadata,
 } from '@/lib/mvtLayerMetadata'
-import {
-  getM11SelectedSegmentGeometryBudgetStatus,
-  resolveNationalScaleSource,
-  type LayerState,
-} from '@/lib/m11/overviewDataContracts'
+import { getM11SelectedSegmentGeometryBudgetStatus, type LayerState } from '@/lib/m11/overviewDataContracts'
 import { toSecondsPrecisionInstant } from '@/lib/m11/instants'
 import type { M11Layer, M11QueryState } from '@/lib/m11/queryState'
 
@@ -81,11 +77,10 @@ export function buildM11RegisteredOverlay(state: M11QueryState, layers: LayerSta
     }
   }
 
-  // 全国 source/cycle 模板：`best` 归一为 `gfs`（全国尺度），`compare` 没有对应瓦片路由 → 不注册。
-  const nationalSource = national ? resolveNationalScaleSource(state.source) : null
+  // 全国 source/cycle 模板：源就是 `state.source`（`gfs` / `ifs`，两者都有瓦片路由）。
+  const nationalSource = national ? state.source : null
   const nationalCycle = national ? resolveNationalOverlayCycle(selectedLayer) : null
   if (national) {
-    if (templateNeeds(metadata, 'source') && nationalSource !== 'gfs' && nationalSource !== 'ifs') return null
     // 章为空即 fail-closed（目录 `default_cycle` 为空、或活动源的周期解不出来）：无论 URL 上
     // 有没有 cycle 都不注册叠加层，也就不会有任何含字面 `{cycle}`、自造周期或跨源周期的瓦片请求。
     if (templateNeeds(metadata, 'cycle') && !nationalCycle) return null
@@ -98,7 +93,7 @@ export function buildM11RegisteredOverlay(state: M11QueryState, layers: LayerSta
     ? {
         valid_time: validTime,
         variable,
-        ...(nationalSource ? { source: nationalSource } : {}),
+        source: state.source,
         ...(nationalCycle ? { cycle: nationalCycle } : {}),
       }
     : { run_id: runId as string, valid_time: validTime, variable }

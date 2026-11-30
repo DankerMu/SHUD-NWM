@@ -10,7 +10,7 @@ export type ApiLayer = components['schemas']['Layer']
 export type ApiPipelineStatus = components['schemas']['PipelineStatus']
 export type ApiQueueDepth = components['schemas']['QueueDepth']
 
-export type M11ResolvedSource = 'GFS' | 'IFS' | 'GFS+IFS' | 'Unknown'
+export type M11ResolvedSource = 'GFS' | 'IFS' | 'Unknown'
 
 export interface M11Bbox {
   minLon: number
@@ -84,8 +84,6 @@ export interface SourceScenarioSelectionState {
   scenarioIds: string[]
   cycleTime: string | null
   validTime: string | null
-  comparisonAvailable: boolean
-  provenanceLabel: string
   unavailableReason: string | null
 }
 

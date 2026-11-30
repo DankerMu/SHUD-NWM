@@ -47,7 +47,6 @@ import { useNationalBasinGeo } from '@/pages/m11/useNationalBasinGeo'
 import { useMetStationLayer } from '@/pages/m11/useStationLayer'
 import { useAuthStore } from '@/stores/auth'
 import {
-  nationalConcreteSource,
   overviewSnapshotMatchesQuery,
   overviewSnapshotMetadataMatchesQuery,
   useOverviewDataStore,
@@ -330,8 +329,8 @@ function M11FullscreenMap({
 const NONE_VISIBLE_SENTINEL = '__none__'
 type ActiveCurveWindow = 'river' | 'station'
 
-function stationSeriesSourceAvailability(resolvedSource: string | null | undefined): HydroMetSource | 'GFS+IFS' | null {
-  if (resolvedSource === 'GFS' || resolvedSource === 'IFS' || resolvedSource === 'GFS+IFS') return resolvedSource
+function stationSeriesSourceAvailability(resolvedSource: string | null | undefined): HydroMetSource | null {
+  if (resolvedSource === 'GFS' || resolvedSource === 'IFS') return resolvedSource
   return null
 }
 
@@ -423,7 +422,7 @@ function OverviewMode({ state, onQueryChange }: { state: M11QueryState; onQueryC
     }),
     [cyclesBySource, layers, sourceSelection, state],
   )
-  // 降水叠加：三元组与流量层**逐字同源**——具体源走 store 的 `nationalConcreteSource`，
+  // 降水叠加：三元组与流量层**逐字同源**——源就是 `state.source`（store 取数用的同一个值），
   // 周期走 `resolveNationalOverlayCycle`（读 store 盖的 `activeNationalCycle` 章），时次走同一个
   // discharge `LayerState.currentValidTime`（`pickCurrentValidTime` 已把 URL 的 T 与活动列表调和过，
   // 与 `buildM11RegisteredOverlay` 取到的时次逐字相同）。这里不新造任何第二份解析规则。
@@ -451,7 +450,7 @@ function OverviewMode({ state, onQueryChange }: { state: M11QueryState; onQueryC
         // 由同一个空数组推出），否则 `disabled` 会同时承载「用户关了」「目录无条目」「目录在途」
         // 三件事，`data-precip-hidden-reason` 这个 oracle 失去区分力（IS-5）。
         precip: state.precip && precipCatalog.status !== 'absent',
-        concreteSource: nationalConcreteSource(state.source),
+        concreteSource: state.source,
         cycle: dischargeLayer ? resolveNationalOverlayCycle(dischargeLayer) : null,
         validTime: dischargeLayer?.currentValidTime ?? null,
         precipIndexByCycle,
@@ -726,8 +725,8 @@ function OverviewMode({ state, onQueryChange }: { state: M11QueryState; onQueryC
       ) : precipOverlay.notice ? (
         // 链位钉死在**链尾**（fixture 决策 9，round-1 更正）：`emptyBasinReason` 是本组件里
         // `bootstrapError` / enrichment `error` 的**唯一**渲染面（`overview-data-contracts` spec
-        // 要求 bootstrap 失败必须如实呈现；bootstrap 失败时不论流域数都会点亮它），而降水提示可以是持久的（`?source=compare` 的提示 A、
-        // 镜像滞后的提示 C）——排在它前面会把硬失败永久盖掉。降水是装饰层信息，让位于任何硬失败。
+        // 要求 bootstrap 失败必须如实呈现；bootstrap 失败时不论流域数都会点亮它），而降水提示可以是持久的
+        // （例如镜像滞后的提示 C）——排在它前面会把硬失败永久盖掉。降水是装饰层信息，让位于任何硬失败。
         // 所有 M11FloatingNotice 同坐标绝对定位，并列挂两条会像素重叠，故必须留在这条互斥链上。
         <M11FloatingNotice testId="m11-precip-notice">{precipOverlay.notice}</M11FloatingNotice>
       ) : null}
@@ -736,70 +735,3 @@ function OverviewMode({ state, onQueryChange }: { state: M11QueryState; onQueryC
 }
 
 export { NONE_VISIBLE_SENTINEL }
-
-// 跨页上下文交接 helper（保留为纯函数：把当前 source/cycle/validTime 解析为具体源后拼到目标页）。
-export function contextHandoff(
-  pathname: string,
-  state: M11QueryState,
-  sourceSelection: import('@/lib/m11/overviewDataContracts').SourceScenarioSelectionState | null,
-) {
-  const sourceContext = resolvedDestinationSourceContext(state, sourceSelection)
-  const search = serializeM11QueryState({
-    ...state,
-    source: sourceContext.source,
-    cycle: sourceContext.cycle,
-    validTime: sourceContext.validTime,
-  })
-  return {
-    href: `${pathname}${search ? `?${search}` : ''}`,
-    description: sourceContext.description,
-  }
-}
-
-function resolvedDestinationSourceContext(
-  state: M11QueryState,
-  sourceSelection: import('@/lib/m11/overviewDataContracts').SourceScenarioSelectionState | null,
-): { source: 'gfs' | 'ifs' | 'best'; cycle: string | null; validTime: string | null; description: string } {
-  if (state.source === 'compare') {
-    return {
-      source: 'best' as const,
-      cycle: null,
-      validTime: null,
-      description: 'GFS+IFS 对比暂不支持跨页保真，已省略具体源上下文',
-    }
-  }
-
-  if (state.source === 'gfs' || state.source === 'ifs') {
-    return {
-      source: state.source,
-      cycle: state.cycle,
-      validTime: state.validTime,
-      description: `带入 ${state.source.toUpperCase()} source/cycle/validTime 上下文`,
-    }
-  }
-
-  const concrete = concreteSourceFromSelection(sourceSelection)
-  if (!concrete) {
-    return {
-      source: 'best' as const,
-      cycle: null,
-      validTime: null,
-      description: '等待 Best Available 解析到具体源后带入上下文',
-    }
-  }
-
-  return {
-    source: concrete,
-    cycle: sourceSelection?.cycleTime ?? state.cycle,
-    validTime: sourceSelection?.validTime ?? state.validTime,
-    description: `带入 ${concrete.toUpperCase()} source/cycle/validTime 上下文`,
-  }
-}
-
-function concreteSourceFromSelection(
-  sourceSelection: import('@/lib/m11/overviewDataContracts').SourceScenarioSelectionState | null,
-): 'gfs' | 'ifs' | null {
-  if (sourceSelection?.resolvedSource === 'GFS') return 'gfs'
-  if (sourceSelection?.resolvedSource === 'IFS') return 'ifs'
-  return null
-}

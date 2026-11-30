@@ -1,4 +1,4 @@
-export type M11Source = 'gfs' | 'ifs' | 'best' | 'compare'
+export type M11Source = 'gfs' | 'ifs'
 export type M11Layer = 'discharge'
 export type M11Basemap = 'terrain' | 'satellite' | 'vector'
 
@@ -23,15 +23,15 @@ export type M11QueryPatch = Partial<{
   [Key in keyof M11QueryState]: M11QueryState[Key] | null | undefined
 }>
 
-const sources = ['gfs', 'ifs', 'best', 'compare'] as const
+const sources = ['gfs', 'ifs'] as const
 const layers = ['discharge'] as const
 const basemaps = ['terrain', 'satellite', 'vector'] as const
 const legacyMetStationsLayer = 'met-stations'
 
 export const defaultM11QueryState: M11QueryState = {
   // 全国尺度默认源为 GFS（spec map-layer-timeline-controls「Source selector renders required choices」）。
-  // `best` 仍是合法可解析值（Best Available），但不再是默认值；`best → gfs` 的归一
-  // 属于 selection 层（`createSourceScenarioSelection` 的 national scale），不在本 parser 内。
+  // 可解析的源只有 gfs / ifs：任何其他值（含已退役的 `best` / `compare`，#3504）回落本默认值，
+  // 且因默认源不进 canonical URL，页面据 `needsM11QueryReplacement` 把旧链接 replace 掉。
   source: 'gfs',
   cycle: null,
   validTime: null,

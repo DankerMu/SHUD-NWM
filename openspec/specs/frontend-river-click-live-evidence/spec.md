@@ -128,7 +128,7 @@ be flattened-source coordinate index `floor((count - 1) / 2)`. No configured,
 historical, basin-bbox, static, smaller-basin, or first-result fallback is legal.
 
 The spec SHALL set the hook flag with `page.addInitScript` before navigating to
-exactly `/`, leaving shipping defaults `source=best` and `layer=discharge` and no
+exactly `/`, leaving shipping defaults `source=gfs` and `layer=discharge` and no
 identity query parameters. It SHALL run one complete discarded warmup followed
 by exactly 20 serial accepted samples. For every attempt it SHALL arm response
 observation, arm the pointer capture, locate the river through

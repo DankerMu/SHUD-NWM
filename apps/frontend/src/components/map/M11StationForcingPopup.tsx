@@ -141,7 +141,7 @@ export function M11StationForcingPopup({
   onClose,
 }: {
   basinId: string | null
-  initialSource: HydroMetSource | 'GFS+IFS' | null
+  initialSource: HydroMetSource | null
   station: M11StationPopupStation
   active?: boolean
   onActivate?: () => void

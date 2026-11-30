@@ -5,7 +5,6 @@
 // 赋值语句必须与声明同模块，而 fetchers 依赖 `cached`、`cached` 依赖 `cacheGeneration`，
 // 故三者只能同处一个模块，否则会成环。显式列表而非 `export *`：内部 helper 不得进入公共面。
 
-export { nationalConcreteSource } from '@/stores/overviewDataNationalDischarge'
 export { overviewSnapshotMatchesQuery, overviewSnapshotMetadataMatchesQuery } from '@/stores/overviewDataRequestScope'
 export { clearOverviewDataCache, useOverviewDataStore } from '@/stores/overviewDataStore'
 export {

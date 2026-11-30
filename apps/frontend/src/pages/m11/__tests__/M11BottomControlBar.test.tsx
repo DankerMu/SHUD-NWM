@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 
@@ -124,11 +124,12 @@ function emptyCycles(source: 'gfs' | 'ifs' = 'ifs'): DischargeCyclesState {
 
 describe('deriveM11ControlBarModel', () => {
   it('offers exactly the two national sources, reusing the shared option copy', () => {
-    // AC2-a：全国分段只有 GFS/IFS（无 Best Available / 对比），文案复用 `m11SourceOptions`。
+    // AC2-a：全国分段只有 GFS/IFS（源域即 `gfs | ifs`，#3504），文案复用 `m11SourceOptions`。
     const model = deriveM11ControlBarModel(inputFor(defaultM11QueryState))
 
     expect(model.sourceOptions.map((option) => option.value)).toEqual(['gfs', 'ifs'])
     expect(model.sourceOptions.map((option) => option.label)).toEqual(['GFS', 'IFS'])
+    expect(m11SourceOptions.map((option) => option.value)).toEqual(['gfs', 'ifs'])
     // 同一常量对象（不是第二份文案表的拷贝）：`toContain` 对对象按引用比。
     for (const option of model.sourceOptions) expect(m11SourceOptions).toContain(option)
   })
@@ -146,19 +147,6 @@ describe('deriveM11ControlBarModel', () => {
     expect(MILLISECOND_VALID_TIMES[0]).toBe('2026-05-18T00:00:00.000Z')
     expect(screen.getByText(MILLISECOND_VALID_TIMES[0])).toBeTruthy()
     expect(model.disabledReason).toBeNull()
-  })
-
-  it('resolves a restored ?source=best link to gfs at national scale', () => {
-    // AC2-b（第二条）：全国 `best → gfs`，且 `cyclesBySource` 用的是解析后的具体源 key。
-    const model = deriveM11ControlBarModel(
-      inputFor(
-        { ...defaultM11QueryState, source: 'best' },
-        { cyclesBySource: { gfs: availableCycles([DEFAULT_CYCLE, '2026-05-17T12:00:00Z']) } },
-      ),
-    )
-
-    expect(model.source).toBe('gfs')
-    expect(model.cycles).toEqual([DEFAULT_CYCLE, '2026-05-17T12:00:00Z'])
   })
 
   it('reads the chosen source own default cycle instead of the catalog GFS-only one', () => {
@@ -235,24 +223,6 @@ describe('deriveM11ControlBarModel', () => {
     )
 
     expect(model.cycles).toEqual([DEFAULT_CYCLE])
-  })
-
-  it('leaves ?source=compare without a segment selection and without borrowed cycles', () => {
-    // 已知边角（决策 5）：store 从不为 `compare` 写 cyclesBySource，分段也没有选中态。
-    // 【round-2 修订，finding C1】`compare` 同样**不是**目录声明的默认源，故 round 1 的
-    // 「回落单项 default_cycle」在这里一并失效：借 GFS 的周期给 `compare`，与借给 IFS 是同一种
-    // 假事实。改为诚实空态（地图侧本来就不注册 overlay，无数据错误）。
-    const model = deriveM11ControlBarModel(
-      inputFor(
-        { ...defaultM11QueryState, source: 'compare' },
-        { cyclesBySource: { gfs: availableCycles([DEFAULT_CYCLE, '2026-05-17T12:00:00Z']) } },
-      ),
-    )
-
-    expect(model.source).toBe('compare')
-    expect(model.sourceOptions.map((option) => option.value)).not.toContain('compare')
-    expect(model.cycles).toEqual([])
-    expect(model.cycle).toBeNull()
   })
 
   it('is fail-closed on a null default cycle', () => {
@@ -423,14 +393,15 @@ function renderControlBar(
 }
 
 describe('M11BottomControlBar', () => {
-  it('renders only the two national source choices', () => {
-    // AC2-a 的 DOM 半边：全国不出现 Best Available / 对比。
+  it('renders only the two national source choices with GFS pressed by default', () => {
+    // AC2-a 的 DOM 半边：全国只有 GFS / IFS 两个分段，默认状态 GFS 选中。
     renderControlBar(inputFor(defaultM11QueryState))
 
-    expect(screen.getByRole('button', { name: 'GFS' })).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'IFS' })).toBeTruthy()
-    expect(screen.queryByText(/Best Available/)).toBeNull()
-    expect(screen.queryByText(/对比/)).toBeNull()
+    const sourceButtons = within(screen.getByRole('group', { name: '预报源' })).getAllByRole('button')
+    expect(sourceButtons).toHaveLength(2)
+    expect(sourceButtons.map((button) => button.textContent)).toEqual(['GFS', 'IFS'])
+    expect(screen.getByRole('button', { name: 'GFS' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: 'IFS' })).toHaveAttribute('aria-pressed', 'false')
   })
 
   it('renders the corrected current valid time rather than a stale URL valid time', () => {

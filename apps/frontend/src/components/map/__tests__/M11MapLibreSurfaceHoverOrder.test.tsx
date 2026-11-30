@@ -27,7 +27,7 @@ vi.mock('react-map-gl/maplibre', async () => {
 })
 
 const state: M11QueryState = {
-  source: 'best',
+  source: 'gfs',
   cycle: '2026-09-02T00:00:00Z',
   validTime: null,
   layer: 'discharge',
@@ -46,7 +46,7 @@ const freshness: LayerState['freshness'] = {
   runId: null,
   basinVersionId: 'bv-001',
   riverNetworkVersionId: 'rn-001',
-  source: 'GFS+IFS',
+  source: 'GFS',
   isStale: false,
   staleAfterHours: 6,
   unavailableReason: null,

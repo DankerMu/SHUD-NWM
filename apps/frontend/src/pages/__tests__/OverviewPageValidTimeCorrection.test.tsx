@@ -431,3 +431,84 @@ describe('OverviewPage legacy segment query key', () => {
     await expectNoFurtherNavigation(navigations)
   })
 })
+
+describe('OverviewPage retired source values', () => {
+  it.each(['best', 'compare'])(
+    'falls back to GFS for ?source=%s, replaces the URL and issues GFS requests only (#3504)',
+    async (retired) => {
+      // owner ruling 2026-11-30（#3495）：`best` / `compare` 随其选项一起退役，旧链接按未知值回落默认源
+      // GFS：canonical URL 不带 `source`（一次 replace），控制条 GFS 选中，取数全部是 GFS。
+      mockApiWithSourceScopedCycles()
+      const router = createMemoryRouter([{ path: '/', element: <OverviewPage /> }], {
+        initialEntries: [`/?source=${retired}&layer=discharge`],
+      })
+      const navigations = recordNavigations(router)
+      render(<RouterProvider router={router} />)
+
+      await waitFor(() => expect(new URLSearchParams(router.state.location.search).has('source')).toBe(false))
+      expect(router.state.location.pathname).toBe('/')
+      // 归一那一次导航是 replace（历史栈里不留带退役值的条目），之后任何导航都不把它带回来。
+      expect(navigations[0]).toEqual({ action: 'REPLACE', search: '' })
+      expect(navigations.some((navigation) => navigation.search.includes('source='))).toBe(false)
+
+      const map = await screen.findByTestId('m11-fullscreen-map')
+      expect(map).toHaveAttribute('aria-label', '全国总览地图')
+      await waitFor(() => expect(useOverviewDataStore.getState().mapBootstrapLoading).toBe(false))
+      await waitFor(() => expect(useOverviewDataStore.getState().enrichmentLoading).toBe(false))
+      await waitFor(() => expect(useOverviewDataStore.getState().cyclesBySource.gfs).toBeTruthy())
+      await flushPendingEffects()
+
+      const sourceGroup = screen.getByRole('group', { name: '预报源' })
+      const sourceButtons = Array.from(sourceGroup.querySelectorAll('button'))
+      expect(sourceButtons.map((button) => [button.textContent, button.getAttribute('aria-pressed')])).toEqual([
+        ['GFS', 'true'],
+        ['IFS', 'false'],
+      ])
+
+      const calls = (vi.mocked(client.GET).mock.calls as unknown as Array<[string, MockOptions | undefined]>).map(
+        ([path, init]) => ({ path, params: init?.params }),
+      )
+      const cyclesSources = calls.filter((call) => call.path === CYCLES_PATH).map((call) => call.params?.query?.source)
+      const validTimeSources = calls.filter((call) => call.path === VALID_TIMES_PATH).map((call) => call.params?.query?.source)
+      const precipSources = calls.filter((call) => call.path === PRECIP_INDEX_PATH).map((call) => call.params?.path?.source)
+      const runsSources = calls.filter((call) => call.path === '/api/v1/runs').map((call) => call.params?.query?.source)
+      // 精确断言：默认 GFS 对按设计走目录 metadata，零 valid-times 请求；precip index 恰好一条 gfs。
+      expect(cyclesSources.length).toBeGreaterThan(0)
+      expect(runsSources.length).toBeGreaterThan(0)
+      expect(new Set(cyclesSources)).toEqual(new Set(['gfs']))
+      expect(new Set(runsSources)).toEqual(new Set(['GFS']))
+      expect(validTimeSources).toEqual([])
+      expect(precipSources).toEqual(['gfs'])
+      // 任何端点的任何请求都不得带出退役值（路径、路径参数、查询参数一并序列化检查）。
+      expect(calls.filter((call) => /best|compare/i.test(JSON.stringify(call)))).toEqual([])
+
+      expect(screen.queryByTestId('m11-overview-empty')).toBeNull()
+
+      expect(screen.queryAllByTestId(/^region-error-|^route-error-fallback$/)).toHaveLength(0)
+      await expectNoFurtherNavigation(navigations)
+    },
+  )
+
+  it.each(['best', 'compare'])('keeps a non-default key when it replaces ?source=%s', async (retired) => {
+    // 单独成例：`metStations=1` 会让代站状态提示占住互斥链首位，盖住上一条用例对 `m11-overview-empty`
+    // 缺席的断言，故不并进去。这里只钉 replace 的目标：去掉 `source`，非默认键原样保留。
+    mockApiWithSourceScopedCycles()
+    const router = createMemoryRouter([{ path: '/', element: <OverviewPage /> }], {
+      initialEntries: [`/?source=${retired}&metStations=1`],
+    })
+    const navigations = recordNavigations(router)
+    render(<RouterProvider router={router} />)
+
+    await waitFor(() => expect(navigations.length).toBeGreaterThan(0))
+    expect(navigations[0]).toEqual({ action: 'REPLACE', search: '?metStations=1' })
+    await screen.findByTestId('m11-fullscreen-map')
+    await waitFor(() => expect(useOverviewDataStore.getState().mapBootstrapLoading).toBe(false))
+    await waitFor(() => expect(useOverviewDataStore.getState().enrichmentLoading).toBe(false))
+    expect(new URLSearchParams(router.state.location.search).get('metStations')).toBe('1')
+    expect(navigations.some((navigation) => navigation.search.includes('source='))).toBe(false)
+    const calls = vi.mocked(client.GET).mock.calls
+    expect(calls.length).toBeGreaterThan(0)
+    expect(calls.filter((call) => /best|compare/i.test(JSON.stringify(call)))).toEqual([])
+    await expectNoFurtherNavigation(navigations)
+  })
+})

@@ -7,7 +7,6 @@ import { cn } from '@/lib/cn'
 import { toSecondsPrecisionInstant } from '@/lib/m11/instants'
 import {
   failClosedDischargeDisabledReason,
-  resolveNationalScaleSource,
   type LayerState,
   type SourceScenarioSelectionState,
 } from '@/lib/m11/overviewDataContracts'
@@ -21,7 +20,7 @@ import type { DischargeCyclesState } from '@/stores/overviewData'
  * `onQueryChange` 不在本类型里：它由 `M11FullscreenMap` 的现有 prop 提供。
  */
 export interface M11BottomControlBarProps {
-  /** 全国恒为 `[gfs, ifs]`（无 Best Available / 对比），文案复用 `m11SourceOptions`。 */
+  /** 全国恒为 `[gfs, ifs]`，即 `m11SourceOptions` 本身。 */
   sourceOptions: Array<{ value: M11Source; label: string; description: string }>
   source: M11Source
   /** 秒精度 RFC3339，最新在前（后端口径）。 */
@@ -46,13 +45,10 @@ export interface M11ControlBarInput {
   layers: LayerState[]
   /** 全国 discharge 的目录 metadata（`default_source` / `default_cycle` / `valid_times`）。 */
   metadata: components['schemas']['Layer']['metadata'] | null
-  /** `useOverviewDataStore().cyclesBySource`：key 是**具体源**，`best` 永远查不到。 */
+  /** `useOverviewDataStore().cyclesBySource`：key 是具体源 `gfs` / `ifs`，与 `state.source` 同一取值域。 */
   cyclesBySource: Record<string, DischargeCyclesState>
   sourceSelection: SourceScenarioSelectionState | null
 }
-
-/** 全国源分段只有 GFS / IFS（spec map-layer-timeline-controls 的全国那半）。 */
-const nationalSourceOptions = m11SourceOptions.filter((option) => option.value === 'gfs' || option.value === 'ifs')
 
 /**
  * token → 高度类名。两个字面量都必须留在源码里（Tailwind v4 扫描源码产出类）；
@@ -88,10 +84,7 @@ const controlBarPortraitClassName = 'flex-wrap gap-x-2 gap-y-1 px-2 py-2'
  * 底部控制条模型（#2014 决策 2）：cycles 来源与回落、有效 cycle、默认三元组、
  * `disabledReason` 全部在这里派生，展示组件只做 DOM。
  *
- * - 具体源身份**只**经 `resolveNationalScaleSource`（store 写 `cyclesBySource` 用的就是它）：
- *   直接拿 `state.source` 当 key 时 `best` 永远查不到。`compare` 既不在 `cyclesBySource` 里、
- *   也不是目录默认源 → 空 cycles + 空有效 cycle + 分段无选中态（地图侧本来就不注册 overlay，
- *   无数据错误）。
+ * - 具体源身份就是 `state.source`（`gfs` / `ifs`），与 store 写 `cyclesBySource` 用的 key 同一个值。
  * - cycles 尚未到达（enrichment 在 bootstrap 之后才发）或取回失败 → 回落 `[metadata.default_cycle]`，
  *   到达后扩展为端点全列表；两态之间已选 cycle 不跳变（有效 cycle 不从 cycles 列表**位置**推导）。
  *   **该回落只对目录声明的默认源合法**（finding C1）：`metadata.default_cycle` / `valid_times` /
@@ -104,7 +97,7 @@ const controlBarPortraitClassName = 'flex-wrap gap-x-2 gap-y-1 px-2 py-2'
  *   它已经保证「URL 时次不在当前列表时跟随 `LayerState.currentValidTime`」。
  */
 export function deriveM11ControlBarModel(input: M11ControlBarInput): M11BottomControlBarProps {
-  const source = resolveNationalScaleSource(input.state.source)
+  const source = input.state.source
   const activeLayer = input.layers.find((layer) => layer.layerId === input.state.layer)
   // 目录的默认源身份与 store 侧 `nationalDischargeActivePair` 同一个表达式（identity 同源）；
   // 目录尚未落地（`metadata` 为 null）时**没有**默认源，故任何源都不得回落目录周期。
@@ -147,7 +140,7 @@ export function deriveM11ControlBarModel(input: M11ControlBarInput): M11BottomCo
   const disabledReason = activeLayer ? activeLayer.disabledReason : m11LayerCatalogPendingDisabledReason
 
   return {
-    sourceOptions: nationalSourceOptions,
+    sourceOptions: m11SourceOptions,
     source,
     // 有效 cycle 必须显式产出：全国默认态 `state.cycle === null`，不回落默认周期就
     // 既没有 lead 也没有 Analysis/Forecast 分界（决策 11）。fail-closed 时它与 `cycles` 一起

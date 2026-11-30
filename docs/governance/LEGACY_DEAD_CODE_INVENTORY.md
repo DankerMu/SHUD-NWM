@@ -305,8 +305,8 @@ path.
   `src/components/flood/{AlertRankingPanel,AlertStatsPanel,AlertTicker,AlertTimeline,FloodAlertMap,FloodReturnPeriodLayer,SegmentAlertDetail}`,
   `src/stores/floodAlert`, `src/lib/meteorology/{contracts,viewModels,queryState}` and
   `src/components/map/MapView`. Nothing under `apps/frontend/src` or `apps/frontend/e2e`
-  refers to flood alerts or `AlertTimeline` any more, and `AppRoutes.test.tsx` imports
-  only the overview page and `lib/m11` (#3243 corrected this entry, which had listed
+  refers to flood alerts or `AlertTimeline` any more (`AppRoutes.test.tsx`, which this
+  entry used to cite, was deleted in #3504 with the handoff helper it tested; #3243 corrected this entry, which had listed
   the modules as pending removal).
 - #3222 ran that sweep for the frontend by reachability from `src/main.tsx` over
   non-test imports. Of the forecast siblings only `charts/ForecastChart` was live;
