@@ -26,7 +26,6 @@ from pathlib import Path
 import pytest
 
 from services.orchestrator import chain as chain_module
-from services.orchestrator import chain_forecast_trigger as chain_forecast_trigger_module
 from services.orchestrator import file_orchestration_journal as journal_module
 from services.orchestrator import scheduler_state_decision as scheduler_state_decision_module
 from services.orchestrator import scheduler_state_failure as scheduler_state_failure_module
@@ -140,7 +139,7 @@ def _hydro_run_status_enum_members() -> frozenset[str]:
 
 
 def test_durable_success_aliases_are_the_same_object() -> None:
-    """`chain` / journal / scheduler decision / trigger seam bind the one shared set."""
+    """`chain` / journal / scheduler decision bind the one shared set."""
 
     durable = scheduler_state_types_module.DURABLE_HYDRO_SUCCESS_STATUSES
     assert chain_module.COMPLETED_HYDRO_STATUSES is durable
@@ -152,9 +151,6 @@ def test_durable_success_aliases_are_the_same_object() -> None:
     # Same shape for the scheduler candidate decision at
     # `scheduler_state_decision:228`: a from-import binding of its own.
     assert scheduler_state_decision_module.DURABLE_HYDRO_SUCCESS_STATUSES is durable
-    # `_completed_hydro_statuses` reads `chain` by `getattr` (a monkeypatch seam),
-    # so it is the surface the forecast trigger actually decides on.
-    assert chain_forecast_trigger_module._completed_hydro_statuses() is durable
     assert durable == {"succeeded", "parsed", "published", "complete"}
 
 
@@ -233,9 +229,6 @@ def test_convergence_only_frequency_done_is_in_no_status_set() -> None:
         "chain.COMPLETED_HYDRO_STATUSES": chain_module.COMPLETED_HYDRO_STATUSES,
         "journal.ACTIVE_HYDRO_STATUSES": journal_module.ACTIVE_HYDRO_STATUSES,
         "journal.HYDRO_RUN_CODE_CLEARING_STATUSES": journal_module.HYDRO_RUN_CODE_CLEARING_STATUSES,
-        "chain_forecast_trigger._completed_hydro_statuses()": (
-            chain_forecast_trigger_module._completed_hydro_statuses()
-        ),
         **{label: members for label, (_name, members) in _sibling_status_set_values().items()},
     }
     holding = sorted(name for name, members in status_sets.items() if "frequency_done" in members)

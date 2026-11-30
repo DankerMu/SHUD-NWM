@@ -134,9 +134,10 @@ exact commands, the evidence-root source and the execution discipline of the com
   `retry_policy.occurrences` is the recompute count; it is never reset. Find why the forecast
   output is still not recorded as durable after two recomputes, then mark the run once with the
   same manual-retry script. The marker restarts at the failed stage when the journal records
-  the candidate's own forecast as succeeded and otherwise re-runs the full chain; it does not
+  the candidate's own forecast as succeeded and otherwise re-runs the full chain; either way a
+  forecast master that is already `succeeded` is reused, not resubmitted. The marker does not
   move the count. `confirm-operator-reentry` does not accept this decision. Details and the
-  known limitation (#3492) are in
+  known limitation (#3506) are in
   [`scheduler-dbfree-typed-reasons.md`](scheduler-dbfree-typed-reasons.md).
 - `blocked_strict_warm_start_init_state_mismatch` — the strict warm-start retry budget; see
   the next section (`confirm-operator-reentry --pin <budget_reentry_count>`).

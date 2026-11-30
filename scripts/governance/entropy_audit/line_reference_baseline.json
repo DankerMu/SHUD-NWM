@@ -118,8 +118,6 @@
     "scheduler_backfill_predecessor.py:226": 1
   },
   "services/orchestrator/run_tree_copyback.py": {
-    "chain_forecast_execution.py:946": 1,
-    "chain_forecast_execution.py:953": 1,
     "packages/common/provider_atomic.py:219-222": 1
   },
   "services/orchestrator/scheduler_backfill_predecessor.py": {
@@ -130,7 +128,6 @@
   "services/orchestrator/scheduler_candidates.py": {
     "`:2812": 1,
     "accepted_submit_identity.py:519": 1,
-    "chain_forecast_execution.py:173": 1,
     "chain_forecast_orchestrator_cycle.py:673-684": 1,
     "scheduler_candidates.py:2274-2275": 1,
     "scheduler_candidates.py:2632-2633": 1,

@@ -30,7 +30,6 @@ from services.orchestrator import (
     chain_config,
     chain_forecast_control,
     chain_forecast_cycle,
-    chain_forecast_trigger,
     chain_manifests,
     chain_runtime_utils,
     chain_slurm_client,
@@ -41,7 +40,6 @@ from services.orchestrator import (
 )
 from services.orchestrator.chain_stages import (
     ANALYSIS_STAGES,  # noqa: F401
-    LEGACY_FORECAST_STAGES,  # noqa: F401
     STAGES,
     stages_through,
 )
@@ -158,14 +156,12 @@ def _publish_quality_state(entry: Mapping[str, Any], *, cycle_id: str) -> dict[s
 
 
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.\-]*$")
-_SAFE_AREA_RE = re.compile(r"^[\d,.\-\s]+$")
 
 # The SAME object as scheduler_state_types.ACTIVE_HYDRO_STATUSES, not a copy. No in-module
 # consumer; the name is kept because it is a long-standing importable surface of `chain`.
 ACTIVE_HYDRO_STATUSES = ACTIVE_HYDRO_STATUSES
-# The SAME object as scheduler_state_types.DURABLE_HYDRO_SUCCESS_STATUSES (#1581), not a copy: the
-# name stays because chain_forecast_trigger._completed_hydro_statuses() reads it off this module by
-# getattr, and that seam must keep resolving to the single definition.
+# The SAME object as scheduler_state_types.DURABLE_HYDRO_SUCCESS_STATUSES (#1581), not a copy. No
+# in-module consumer; the name is kept because it is a long-standing importable surface of `chain`.
 COMPLETED_HYDRO_STATUSES = DURABLE_HYDRO_SUCCESS_STATUSES
 TERMINAL_PIPELINE_SUCCESS_STATUSES = set(_vocab.PIPELINE_JOB_SUCCESS)
 FAILED_PIPELINE_STATUSES = set(_vocab.FAILED_PIPELINE_STATUSES)
@@ -179,21 +175,6 @@ scenario_for_source = chain_config.scenario_for_source
 PipelineAlreadyActiveError = chain_config.PipelineAlreadyActiveError
 SlurmClientError = chain_config.SlurmClientError
 SlurmAccountingEvidenceGap = chain_config.SlurmAccountingEvidenceGap
-
-
-# Cycle status the convert_canonical stage consumes as input. A canonical-ready
-# cycle is demoted back to this state when its converter_version is stale, so the
-# next tick re-runs conversion with the current converter_version.
-CANONICAL_DEMOTE_CYCLE_STATUS = "raw_complete"
-
-# Canonical precipitation contract (mirrors the converter's STANDARD_UNITS /
-# IFS_STANDARD_UNITS entry ``prcp_rate_or_amount: "mm/day"``, post-#269). Used as
-# an orthogonal stale criterion: pre-#269 canonical precip rows were written with
-# ``unit="mm"`` and often without a converter_version, so they slip past the
-# version check below and would otherwise die terminally at the producer's
-# mm/day unit gate (failed_forcing) with no self-heal path.
-CANONICAL_PRECIP_VARIABLE = "prcp_rate_or_amount"
-CANONICAL_PRECIP_UNIT = "mm/day"
 
 
 OrchestratorConfig = chain_config.OrchestratorConfig
@@ -561,25 +542,12 @@ _stage_status_message = chain_runtime_utils._stage_status_message
 _resolve_forecast_horizon_hours = chain_runtime_utils._resolve_forecast_horizon_hours
 _ifs_max_lead_hours_for_cycle = chain_runtime_utils._ifs_max_lead_hours_for_cycle
 _elapsed_hours = chain_runtime_utils._elapsed_hours
-_optional_int = chain_runtime_utils._optional_int
 _optional_str = chain_runtime_utils._optional_str
 _first_optional_int = chain_runtime_utils._first_optional_int
 _basin_max_lead_hours = chain_runtime_utils._basin_max_lead_hours
 _basin_has_prefilled_initial_state = chain_runtime_utils._basin_has_prefilled_initial_state
 _apply_initial_state_selection_to_basin = chain_runtime_utils._apply_initial_state_selection_to_basin
 _initial_state_lineage = chain_runtime_utils._initial_state_lineage
-_auto_trigger_forecast_hours = chain_runtime_utils._auto_trigger_forecast_hours
-_auto_trigger_source_policy_identity = chain_runtime_utils._auto_trigger_source_policy_identity
-_auto_trigger_source_object_identity = chain_runtime_utils._auto_trigger_source_object_identity
-_auto_trigger_source_identity_adapter = chain_runtime_utils._auto_trigger_source_identity_adapter
-_stale_converter_versions_in_cycle = chain_runtime_utils._stale_converter_versions_in_cycle
-_canonical_products_from_ready_cycle = chain_runtime_utils._canonical_products_from_ready_cycle
-_canonical_product_row_from_ready_cycle = chain_runtime_utils._canonical_product_row_from_ready_cycle
-_auto_trigger_canonical_readiness_unavailable_evidence = (
-    chain_runtime_utils._auto_trigger_canonical_readiness_unavailable_evidence
-)
-_accepted_horizon_from_hours = chain_runtime_utils._accepted_horizon_from_hours
-_skipped_ready_forecast_result = chain_runtime_utils._skipped_ready_forecast_result
 _coerce_array_task_id = chain_runtime_utils._coerce_array_task_id
 _parse_gateway_time = chain_runtime_utils._parse_gateway_time
 _ensure_utc = chain_runtime_utils._ensure_utc

@@ -4,18 +4,12 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-import pytest
-
-from packages.common.object_store import LocalObjectStore
 from services.orchestrator.chain import (
     ANALYSIS_STAGES,
-    LEGACY_FORECAST_STAGES,
     M3_STAGES,
     ForcingContext,
-    ForecastOrchestrator,
     ModelContext,
     OrchestratorConfig,
-    PipelineAlreadyActiveError,
 )
 from services.slurm_gateway.config import DEFAULT_JOB_TYPE_TEMPLATES, SlurmGatewaySettings
 
@@ -223,69 +217,7 @@ class FakeOrchestratorRepository:
         assert source_id == "gfs"
         assert cycle_time == _dt("2026-05-01T00:00:00Z")
         assert model_id == "demo_model"
-        order = {stage.stage: index for index, stage in enumerate(LEGACY_FORECAST_STAGES)}
-        return sorted(self.jobs.values(), key=lambda job: order[job["stage"]])
-
-
-def test_lazy_chain_submits_all_stages_and_records_statuses(tmp_path: Path) -> None:
-    repository = FakeOrchestratorRepository()
-    client = FakeSlurmClient()
-    orchestrator = _build_orchestrator(tmp_path, repository, client)
-
-    result = orchestrator.trigger_forecast(source_id="gfs", cycle_time="2026050100", model_id="demo_model")
-
-    assert result.status == "complete"
-    assert [payload["manifest"]["stage"] for payload in client.submissions] == [
-        stage.stage for stage in LEGACY_FORECAST_STAGES
-    ]
-    assert all(stage.status == "succeeded" for stage in result.stages)
-    assert repository.hydro_statuses == ["created", "staged", "submitted", "succeeded", "parsed"]
-    assert repository.cycle_statuses[-1] == "complete"
-    assert {job["status"] for job in repository.jobs.values()} == {"succeeded"}
-    assert len(repository.events) == len(LEGACY_FORECAST_STAGES) * 3
-    run_manifest = tmp_path / "workspace" / "runs" / "fcst_gfs_2026050100_demo_model" / "input" / "manifest.json"
-    assert run_manifest.exists()
-    assert '"run_id": "fcst_gfs_2026050100_demo_model"' in run_manifest.read_text(encoding="utf-8")
-
-
-def test_stage_failure_aborts_later_submissions_and_marks_run_failed(tmp_path: Path) -> None:
-    repository = FakeOrchestratorRepository()
-    client = FakeSlurmClient(fail_stage="convert_canonical")
-    orchestrator = _build_orchestrator(tmp_path, repository, client)
-
-    result = orchestrator.trigger_forecast(source_id="gfs", cycle_time="2026050100", model_id="demo_model")
-
-    assert result.status == "failed"
-    assert [payload["manifest"]["stage"] for payload in client.submissions] == ["convert_canonical"]
-    assert repository.hydro_statuses[-1] == "failed"
-    assert repository.cycle_statuses[-1] == "failed_convert"
-    failed_events = [event for event in repository.events if event["status_to"] == "failed"]
-    assert failed_events
-    assert "FORCED_FAILURE" in failed_events[-1]["message"]
-
-
-def test_duplicate_trigger_is_rejected_before_submission(tmp_path: Path) -> None:
-    repository = FakeOrchestratorRepository(active=True)
-    client = FakeSlurmClient()
-    orchestrator = _build_orchestrator(tmp_path, repository, client)
-
-    with pytest.raises(PipelineAlreadyActiveError):
-        orchestrator.trigger_forecast(source_id="gfs", cycle_time="2026050100", model_id="demo_model")
-
-    assert client.submissions == []
-    assert repository.created_runs == []
-
-
-def test_stage_status_query_returns_ordered_stage_records(tmp_path: Path) -> None:
-    repository = FakeOrchestratorRepository()
-    client = FakeSlurmClient()
-    orchestrator = _build_orchestrator(tmp_path, repository, client)
-    orchestrator.trigger_forecast(source_id="gfs", cycle_time="2026050100", model_id="demo_model")
-
-    statuses = orchestrator.stage_statuses(cycle_time="2026050100", source_id="gfs", model_id="demo_model")
-
-    assert [status["stage"] for status in statuses] == [stage.stage for stage in LEGACY_FORECAST_STAGES]
-    assert [status["status"] for status in statuses] == ["succeeded"] * len(LEGACY_FORECAST_STAGES)
+        return list(self.jobs.values())
 
 
 def test_sbatch_templates_cover_production_stage_mappings() -> None:
@@ -307,28 +239,6 @@ def test_sbatch_templates_cover_production_stage_mappings() -> None:
         assert "#SBATCH --output=" in content
         assert "--dependency=afterok" not in content
         assert "#SBATCH --array" not in content
-
-
-def _build_orchestrator(
-    tmp_path: Path,
-    repository: FakeOrchestratorRepository,
-    client: FakeSlurmClient,
-) -> ForecastOrchestrator:
-    workspace = tmp_path / "workspace"
-    object_root = tmp_path / "object-store"
-    config = OrchestratorConfig(
-        workspace_root=workspace,
-        object_store_root=object_root,
-        object_store_prefix="s3://nhms",
-        poll_interval_seconds=0,
-        job_timeout_seconds=5,
-    )
-    return ForecastOrchestrator(
-        config=config,
-        repository=repository,
-        slurm_client=client,
-        object_store=LocalObjectStore(object_root, "s3://nhms"),
-    )
 
 
 def _dt(value: str) -> datetime:

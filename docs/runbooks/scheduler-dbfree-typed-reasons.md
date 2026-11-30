@@ -834,9 +834,14 @@ pass 证据不保留 `occurrence_threshold` 与 `recovery_runbook`，listing 不
    **cohort master id** 上，会重跑全部成员。`confirm-operator-reentry` 不接受这个 decision。
 3. **marker 从哪里重启按 #2600，不按本通道的口径**：journal 记录了该候选自己的 forecast 成功（hydro run 成功态，或有点名
    本模型 / 本 run 的 forecast 成功行）时，从失败的那个下游阶段重启，**不重跑 forecast**；否则重跑全链。
+   无论从哪里重启，已是 `succeeded` 的 forecast master 都被沿用、不会重提：链只重提失败态的行
+   （`_terminal_stage_needs_manual_retry`），marker 的 decision 不在强制重提名单里（#3492 实测）。
 4. **手工重跑之后同样的形态再出现**，候选在下一趟立刻再次 blocked（计数不清零），需要再处理一次。
-5. **已知限制（#3492）**：journal 记着 forecast 成功、而输出实际已经不在时，marker 只重跑下游，目前没有让它从 forecast
-   重跑的操作员命令。遇到这种情况带着 blocked 行证据升级给 scheduler owner，不要手改 journal。
+5. **已知限制（#3506）**：journal 记着 forecast 成功、而输出实际已经不在时，marker 只重跑下游，目前没有让它从 forecast
+   重跑的操作员命令；自动重算通道在 hydro run 为成功态时也不触发（两条路都只读 journal，不看磁盘）。先把产物恢复到
+   原路径再标 marker；无法恢复时带着 blocked 行证据升级给 scheduler owner，不要手改 journal。
+   #3492 查过本通道与 marker 两个“输出是否可用”判定的差异：只在“forecast 成功行在、`output_uri` 不在、hydro run
+   非成功态”时不同，而 `output_uri` 在 hydro run 建行时就写入，生产 journal 上基本不可达，所以两个判定没有合并。
 
 ## 错误码 `SLURM_STATUS_QUERY_UNAVAILABLE` / `STAGE_RUNTIME_STATUS_PERSIST_FAILED`（#2570 A）
 

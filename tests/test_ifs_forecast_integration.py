@@ -8,18 +8,14 @@ from typing import Any
 
 import pytest
 
-from packages.common.contracts.time_normalization import format_cycle_time
 from packages.common.object_store import LocalObjectStore, sha256_bytes
 from services.orchestrator.chain import (
     ForcingContext,
     ForecastOrchestrator,
     ModelContext,
     OrchestratorConfig,
-    _auto_trigger_source_object_identity,
-    _auto_trigger_source_policy_identity,
     scenario_for_source,
 )
-from workers.canonical_converter.converter import IFS_REQUIRED_STANDARD_VARIABLES
 from workers.forcing_producer import (
     CanonicalProduct,
     ForcingProducer,
@@ -193,50 +189,6 @@ def test_explicit_scenario_id_override_is_preserved_for_ifs_context(tmp_path: Pa
     assert orchestrator._build_run_manifest(context)["scenario_id"] == "custom_forecast_scenario"
 
 
-def test_ifs_canonical_ready_auto_trigger_starts_at_forecast_stage(tmp_path: Path) -> None:
-    cycle_time = _dt("2026-05-07T06:00:00Z")
-    object_root = tmp_path / "object-store"
-    repository = FakeReadyRepository(
-        source_id="IFS",
-        cycle_time=cycle_time,
-        max_lead_hours=144,
-        workspace_root=tmp_path / "workspace",
-        object_store_root=object_root,
-    )
-    slurm_client = ImmediateSlurmClient()
-    orchestrator = _build_ready_orchestrator(tmp_path, repository, slurm_client)
-
-    results = orchestrator.trigger_ready_forecasts(source_id="IFS")
-
-    assert len(results) == 1
-    assert results[0].run_id == "fcst_ifs_2026050706_demo_model"
-    assert [payload["manifest"]["stage"] for payload in slurm_client.submissions] == [
-        "run_shud_forecast",
-        "parse_output",
-    ]
-    context, manifest = repository.created_runs[0]
-    assert context.end_time == cycle_time + timedelta(hours=144)
-    assert manifest["scenario_id"] == "forecast_ifs_deterministic"
-
-
-def test_auto_trigger_skips_completed_ifs_cycle(tmp_path: Path) -> None:
-    cycle_time = _dt("2026-05-07T06:00:00Z")
-    object_root = tmp_path / "object-store"
-    repository = FakeReadyRepository(
-        source_id="IFS",
-        cycle_time=cycle_time,
-        max_lead_hours=144,
-        workspace_root=tmp_path / "workspace",
-        object_store_root=object_root,
-        completed=True,
-    )
-    slurm_client = ImmediateSlurmClient()
-    orchestrator = _build_ready_orchestrator(tmp_path, repository, slurm_client)
-
-    assert orchestrator.trigger_ready_forecasts(source_id="IFS") == ()
-    assert slurm_client.submissions == []
-
-
 class FakeForcingRepository:
     def __init__(self, *, products: Sequence[CanonicalProduct]) -> None:
         self.products = tuple(products)
@@ -329,191 +281,6 @@ class FakeForcingRepository:
         return dict(kwargs)
 
 
-class FakeReadyRepository:
-    def __init__(
-        self,
-        *,
-        source_id: str,
-        cycle_time: datetime,
-        max_lead_hours: int,
-        workspace_root: Path,
-        object_store_root: Path,
-        object_store_prefix: str = "",
-        completed: bool = False,
-    ) -> None:
-        self.source_id = source_id
-        self.cycle_time = cycle_time
-        self.max_lead_hours = max_lead_hours
-        self.workspace_root = workspace_root
-        self.object_store_root = object_store_root
-        self.object_store_prefix = object_store_prefix
-        self.completed = completed
-        self.model = _model()
-        self.created_runs: list[tuple[Any, dict[str, Any]]] = []
-        self.jobs: dict[str, dict[str, Any]] = {}
-        self.hydro_statuses: list[str] = []
-        self.cycle_statuses: list[str] = []
-
-    def list_canonical_ready_cycles(self, *, source_id: str | None, limit: int) -> list[dict[str, Any]]:
-        del limit
-        if source_id not in (None, self.source_id):
-            return []
-        return [
-            {
-                "source_id": self.source_id,
-                "cycle_time": self.cycle_time,
-                "max_lead_hours": self.max_lead_hours,
-                "canonical_products": self._canonical_products(),
-            }
-        ]
-
-    def list_forecast_model_ids(self) -> list[str]:
-        return [self.model.model_id]
-
-    def has_completed_pipeline(self, *, source_id: str, cycle_time: datetime, model_id: str) -> bool:
-        assert (source_id, cycle_time, model_id) == (self.source_id, self.cycle_time, self.model.model_id)
-        return self.completed
-
-    def has_active_pipeline(self, *, source_id: str, cycle_time: datetime, model_id: str) -> bool:
-        assert (source_id, cycle_time, model_id) == (self.source_id, self.cycle_time, self.model.model_id)
-        return False
-
-    def load_model_context(self, model_id: str) -> ModelContext:
-        assert model_id == self.model.model_id
-        return self.model
-
-    def find_forcing_context(self, *, source_id: str, cycle_time: datetime, model_id: str) -> ForcingContext:
-        assert (source_id, cycle_time, model_id) == (self.source_id, self.cycle_time, self.model.model_id)
-        return ForcingContext(
-            f"forc_{source_id.lower()}_{cycle_time:%Y%m%d%H}_{model_id}",
-            f"forcing/{source_id.lower()}/{cycle_time:%Y%m%d%H}/basin_v1/{model_id}/",
-            max_lead_hours=self.max_lead_hours,
-        )
-
-    def ensure_forecast_cycle(self, *, source_id: str, cycle_time: datetime) -> dict[str, Any]:
-        assert (source_id, cycle_time) == (self.source_id, self.cycle_time)
-        return {"source_id": source_id, "cycle_time": cycle_time}
-
-    def create_hydro_run(self, context: Any, manifest: dict[str, Any]) -> dict[str, Any]:
-        self.created_runs.append((context, manifest))
-        return {"run_id": context.run_id, "status": "created"}
-
-    def update_hydro_run_status(
-        self,
-        run_id: str,
-        status: str,
-        *,
-        slurm_job_id: str | None = None,
-        error_code: str | None = None,
-        error_message: str | None = None,
-    ) -> dict[str, Any]:
-        del slurm_job_id, error_code, error_message
-        assert run_id == "fcst_ifs_2026050706_demo_model"
-        self.hydro_statuses.append(status)
-        return {"run_id": run_id, "status": status}
-
-    def upsert_pipeline_job(self, record: dict[str, Any]) -> dict[str, Any]:
-        self.jobs[record["job_id"]] = dict(record)
-        return dict(record)
-
-    def update_pipeline_job_status(
-        self,
-        job_id: str,
-        status: str,
-        *,
-        started_at: datetime | None = None,
-        finished_at: datetime | None = None,
-        exit_code: int | None = None,
-        error_code: str | None = None,
-        error_message: str | None = None,
-        log_uri: str | None = None,
-    ) -> tuple[str | None, dict[str, Any]]:
-        del started_at, finished_at, exit_code, error_code, error_message
-        previous = self.jobs[job_id]["status"]
-        self.jobs[job_id]["status"] = status
-        if log_uri is not None:
-            self.jobs[job_id]["log_uri"] = log_uri
-        return previous, dict(self.jobs[job_id])
-
-    def insert_pipeline_event(
-        self,
-        *,
-        entity_type: str,
-        entity_id: str,
-        event_type: str,
-        status_from: str | None,
-        status_to: str | None,
-        message: str | None = None,
-        details: dict[str, Any] | None = None,
-    ) -> dict[str, Any]:
-        return {
-            "entity_type": entity_type,
-            "entity_id": entity_id,
-            "event_type": event_type,
-            "status_from": status_from,
-            "status_to": status_to,
-            "message": message,
-            "details": details or {},
-        }
-
-    def update_forecast_cycle_status(
-        self,
-        *,
-        source_id: str,
-        cycle_time: datetime,
-        status: str,
-        error_code: str | None = None,
-        error_message: str | None = None,
-    ) -> dict[str, Any]:
-        del error_code, error_message
-        assert (source_id, cycle_time) == (self.source_id, self.cycle_time)
-        self.cycle_statuses.append(status)
-        return {"source_id": source_id, "cycle_time": cycle_time, "status": status}
-
-    def _canonical_products(self) -> list[dict[str, Any]]:
-        forecast_hours = list(range(0, self.max_lead_hours + 1, 3))
-        policy_identity = _auto_trigger_source_policy_identity(
-            source_id=self.source_id,
-            cycle_time=self.cycle_time,
-            forecast_hours=forecast_hours,
-            workspace_root=self.workspace_root,
-            object_store_root=self.object_store_root,
-            object_store_prefix=self.object_store_prefix,
-        )
-        source_object_identity = _auto_trigger_source_object_identity(
-            source_id=self.source_id,
-            cycle_time=self.cycle_time,
-            forecast_hours=forecast_hours,
-            workspace_root=self.workspace_root,
-            object_store_root=self.object_store_root,
-            object_store_prefix=self.object_store_prefix,
-        )
-        compact_cycle = format_cycle_time(self.cycle_time)
-        rows: list[dict[str, Any]] = []
-        for forecast_hour in forecast_hours:
-            for variable in IFS_REQUIRED_STANDARD_VARIABLES:
-                rows.append(
-                    {
-                        "canonical_product_id": (
-                            f"{self.source_id}_{compact_cycle}_{variable}_f{forecast_hour:03d}"
-                        ),
-                        "source_id": self.source_id,
-                        "cycle_time": self.cycle_time,
-                        "valid_time": self.cycle_time + timedelta(hours=forecast_hour),
-                        "lead_time_hours": forecast_hour,
-                        "variable": variable,
-                        "checksum": f"sha256:{variable}:{forecast_hour}",
-                        "quality_flag": "ok",
-                        "lineage_json": {
-                            "policy_identity": policy_identity,
-                            "source_object_identity": source_object_identity,
-                            "source_cycle_id": f"{self.source_id}_{compact_cycle}",
-                        },
-                    }
-                )
-        return rows
-
-
 class ImmediateSlurmClient:
     def __init__(self) -> None:
         self.submissions: list[dict[str, Any]] = []
@@ -556,27 +323,6 @@ def _build_context_orchestrator(tmp_path: Path, *, source_id: str) -> ForecastOr
         repository=NoopRepository(),
         object_store=LocalObjectStore(object_root),
         slurm_client=ImmediateSlurmClient(),
-    )
-
-
-def _build_ready_orchestrator(
-    tmp_path: Path,
-    repository: FakeReadyRepository,
-    slurm_client: ImmediateSlurmClient,
-) -> ForecastOrchestrator:
-    object_root = tmp_path / "object-store"
-    config = OrchestratorConfig(
-        workspace_root=tmp_path / "workspace",
-        object_store_root=object_root,
-        source_id="IFS",
-        poll_interval_seconds=0,
-        job_timeout_seconds=5,
-    )
-    return ForecastOrchestrator(
-        config=config,
-        repository=repository,
-        object_store=LocalObjectStore(object_root),
-        slurm_client=slurm_client,
     )
 
 

@@ -179,7 +179,7 @@ def copyback_run_trees(
             # promoted when this fires, as they were when the merge ran inside
             # the mutex -- only the mutex differs (held then, released now),
             # and this lane has no batch rollback, so the observable outcome at
-            # `chain_forecast_execution.py:946` is the same either way.
+            # `chain_forecast_execution.py::_copyback_stage_run_trees` is the same either way.
             phase = getattr(error, "phase", None)
             if phase is None:
                 evidence = getattr(error, "evidence", None)
@@ -228,7 +228,7 @@ def copyback_run_trees(
 def _run_tree_batch_lock(target_root: Path) -> Iterator[int]:
     """Hold the shared copyback batch mutex, as this lane's own error type (#2035).
 
-    `_copyback_stage_run_trees` (`chain_forecast_execution.py:953`) catches only
+    `_copyback_stage_run_trees` (`chain_forecast_execution.py`) catches only
     `RunTreeCopybackError`, and this lane sits on a stage the cycle reaches on
     the hot path, so a foreign exception type escaping from here would be an
     uncaught exception there. How often this lane acquires, and how that sizes

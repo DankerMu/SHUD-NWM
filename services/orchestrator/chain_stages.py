@@ -4,13 +4,6 @@ from services.orchestrator.chain_types import StageDefinition
 
 COMPUTE_STATE_SAVE_QC_TERMINAL_STAGE = "forecast_state_save_qc"
 
-LEGACY_FORECAST_STAGES: tuple[StageDefinition, ...] = (
-    StageDefinition("convert_canonical", "canonical", "convert_canonical.sbatch", "canonical_ready", "failed_convert"),
-    StageDefinition("produce_forcing", "forcing", "produce_forcing.sbatch", "forcing_ready", "failed_forcing"),
-    StageDefinition("run_shud_forecast", "forecast", "run_shud_forecast.sbatch", "forecast_running", "failed_run"),
-    StageDefinition("parse_output", "parse", "parse_output.sbatch", "complete", "failed_parse"),
-)
-
 M3_STAGES: tuple[StageDefinition, ...] = (
     StageDefinition(
         "convert",
@@ -125,7 +118,6 @@ ANALYSIS_STAGES: tuple[StageDefinition, ...] = (
 
 __all__ = [
     "ANALYSIS_STAGES",
-    "LEGACY_FORECAST_STAGES",
     "M3_STAGES",
     "STAGES",
     "stages_through",
