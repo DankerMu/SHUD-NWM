@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import os
 import shlex
 from datetime import UTC, datetime
@@ -9,7 +8,7 @@ from typing import Any, Mapping, Sequence
 
 import httpx
 
-from packages.common.contracts.time_normalization import cycle_id_for, format_cycle_time, parse_cycle_time
+from packages.common.contracts.time_normalization import format_cycle_time, parse_cycle_time
 from packages.common.contracts.time_normalization import format_iso_utc as _format_time
 from packages.common.contracts.time_normalization import utc_now as _utcnow  # noqa: F401 - re-exported to chain facade
 from packages.common.python_runtime import validated_target_python_runtime
@@ -22,7 +21,6 @@ from services.orchestrator.chain_types import (
     ForcingContext,
     InitialStateSelection,
     OrchestratorError,
-    PipelineResult,
     StageDefinition,
     StageRunResult,
 )
@@ -33,12 +31,9 @@ from services.orchestrator.retry_identity import (
     retry_job_id,
     stage_job_sort_attempt,
 )
-from workers.canonical_converter.converter import expected_converter_version
 
 TERMINAL_JOB_STATUSES = set(PIPELINE_JOB_TERMINAL)
 TERMINAL_PIPELINE_SUCCESS_STATUSES = set(PIPELINE_JOB_SUCCESS)
-CANONICAL_PRECIP_VARIABLE = "prcp_rate_or_amount"
-CANONICAL_PRECIP_UNIT = "mm/day"
 
 
 def _coerce_int(value: Any, *, default: int) -> int:
@@ -646,291 +641,6 @@ def _initial_state_lineage(selection: InitialStateSelection) -> dict[str, Any]:
         "model_package_checksum": selection.model_package_checksum,
     }
     return lineage if any(value is not None for value in lineage.values()) else {}
-
-
-def _auto_trigger_forecast_hours(
-    *,
-    source_id: str,
-    cycle_time: datetime,
-    configured_horizon_hours: int,
-    max_lead_hours: int | None,
-) -> list[int]:
-    source_max_lead_hours = max_lead_hours
-    normalized_source_id = normalize_source_id(source_id)
-    if source_max_lead_hours is None and normalized_source_id == "IFS":
-        source_max_lead_hours = _ifs_max_lead_hours_for_cycle(cycle_time)
-    if source_max_lead_hours is None:
-        source_max_lead_hours = int(configured_horizon_hours)
-    horizon = min(int(configured_horizon_hours), int(source_max_lead_hours))
-    return list(range(0, horizon + 1, 3))
-
-
-def _auto_trigger_source_policy_identity(
-    *,
-    source_id: str,
-    cycle_time: datetime,
-    forecast_hours: Sequence[int],
-    workspace_root: Path | str,
-    object_store_root: Path | str,
-    object_store_prefix: str,
-) -> dict[str, Any]:
-    adapter = _auto_trigger_source_identity_adapter(
-        source_id=source_id,
-        workspace_root=workspace_root,
-        object_store_root=object_store_root,
-        object_store_prefix=object_store_prefix,
-    )
-    if adapter is not None and hasattr(adapter, "source_policy_identity"):
-        try:
-            return dict(adapter.source_policy_identity(cycle_time, list(forecast_hours)))
-        except TypeError:
-            return dict(adapter.source_policy_identity(list(forecast_hours)))
-    return {
-        "source": source_id,
-        "cycle_hour": _ensure_utc(cycle_time).hour,
-        "forecast_hours": list(forecast_hours),
-    }
-
-
-def _auto_trigger_source_object_identity(
-    *,
-    source_id: str,
-    cycle_time: datetime,
-    forecast_hours: Sequence[int],
-    workspace_root: Path | str,
-    object_store_root: Path | str,
-    object_store_prefix: str,
-) -> dict[str, Any]:
-    adapter = _auto_trigger_source_identity_adapter(
-        source_id=source_id,
-        workspace_root=workspace_root,
-        object_store_root=object_store_root,
-        object_store_prefix=object_store_prefix,
-    )
-    if adapter is not None and hasattr(adapter, "source_object_identity"):
-        return dict(adapter.source_object_identity(cycle_time, list(forecast_hours)))
-    return {
-        "source": source_id,
-        "cycle_time": _format_time(cycle_time),
-        "cycle_id": cycle_id_for(source_id, cycle_time),
-        "forecast_hour_count": len(forecast_hours),
-    }
-
-
-def _auto_trigger_source_identity_adapter(
-    *,
-    source_id: str,
-    workspace_root: Path | str,
-    object_store_root: Path | str,
-    object_store_prefix: str,
-) -> Any | None:
-    normalized_source_id = normalize_source_id(source_id)
-    if normalized_source_id == "gfs":
-        from workers.data_adapters.gfs_adapter import GFSAdapter, GFSAdapterConfig
-
-        return GFSAdapter(
-            config=GFSAdapterConfig(
-                workspace_root=workspace_root,
-                object_store_root=object_store_root,
-                object_store_prefix=object_store_prefix,
-            ),
-            repository=None,
-        )
-    if normalized_source_id == "IFS":
-        from workers.data_adapters.ifs_adapter import IFSAdapter, IFSAdapterConfig
-
-        return IFSAdapter(
-            config=IFSAdapterConfig(
-                workspace_root=workspace_root,
-                object_store_root=object_store_root,
-                object_store_prefix=object_store_prefix,
-            ),
-            repository=None,
-        )
-    return None
-
-
-def _stale_converter_versions_in_cycle(
-    cycle: Mapping[str, Any],
-    *,
-    source_id: str,
-) -> set[str | None]:
-    """Return stale canonical markers in ``cycle`` (version mismatch or bad unit).
-
-    Two orthogonal stale criteria are applied:
-
-    1. Version: each canonical product carries ``converter_version`` inside
-       ``lineage_json`` (with a top-level fallback). A value that is explicitly
-       recorded and differs from the source's current expected version is stale.
-       A missing version is NOT flagged (mirrors fixture/seed safety).
-
-    2. Unit (precip): a precipitation product (``prcp_rate_or_amount``) whose
-       ``unit`` is explicitly recorded and is not the post-#269 canonical
-       ``mm/day`` is stale, marked as ``"unit:<observed>"``. A missing/empty
-       unit is NOT flagged (same fixture/seed safety philosophy).
-
-    WHY the unit criterion: pre-#269 precip rows were written with ``unit="mm"``
-    and frequently lack a converter_version, so they slip past criterion 1.
-    Without this orthogonal check they would pass readiness and then hit the
-    producer's mm/day unit gate, terminating in ``failed_forcing`` with no
-    self-heal path (a "break userspace" regression). Flagging the unit triggers
-    the same demote -> re-conversion loop, restoring migration self-heal.
-
-    Returns an empty set when every product is current (or none exist).
-    """
-    products = cycle.get("canonical_products")
-    if isinstance(products, str):
-        try:
-            products = json.loads(products)
-        except json.JSONDecodeError:
-            products = []
-    if not isinstance(products, Sequence) or isinstance(products, (bytes, bytearray, str)):
-        return set()
-    expected = expected_converter_version(source_id)
-    stale: set[str | None] = set()
-    for row in products:
-        if not isinstance(row, Mapping):
-            continue
-        lineage = row.get("lineage_json")
-        if isinstance(lineage, str):
-            try:
-                lineage = json.loads(lineage)
-            except json.JSONDecodeError:
-                lineage = {}
-        version: str | None = None
-        if isinstance(lineage, Mapping):
-            raw = lineage.get("converter_version", row.get("converter_version"))
-            version = str(raw) if raw is not None else None
-        else:
-            raw = row.get("converter_version")
-            version = str(raw) if raw is not None else None
-        # Criterion 1 (version): only an explicitly-recorded, different version is
-        # treated as stale. A missing version (None) is left untouched so that
-        # incomplete fixtures/seeds and post-#269 rows lacking a version are not
-        # aggressively demoted.
-        if version is not None and version != expected:
-            stale.add(version)
-        # Criterion 2 (precip unit): a precip product whose unit is explicitly
-        # recorded and is not the canonical mm/day is stale. Missing/empty unit is
-        # left untouched (same fixture/seed safety as the version criterion).
-        if row.get("variable") == CANONICAL_PRECIP_VARIABLE:
-            raw_unit = row.get("unit")
-            if raw_unit is not None:
-                normalized_unit = str(raw_unit).strip().lower()
-                if normalized_unit and normalized_unit != CANONICAL_PRECIP_UNIT:
-                    stale.add(f"unit:{normalized_unit}")
-    return stale
-
-
-def _canonical_products_from_ready_cycle(
-    cycle: Mapping[str, Any],
-    *,
-    source_id: str,
-    cycle_time: datetime,
-) -> list[dict[str, Any]]:
-    products = cycle.get("canonical_products")
-    if isinstance(products, str):
-        try:
-            products = json.loads(products)
-        except json.JSONDecodeError:
-            products = []
-    if not isinstance(products, Sequence) or isinstance(products, (bytes, bytearray, str)):
-        products = []
-    return [
-        _canonical_product_row_from_ready_cycle(row, source_id=source_id, cycle_time=cycle_time) for row in products
-    ]
-
-
-def _canonical_product_row_from_ready_cycle(
-    row: Any,
-    *,
-    source_id: str,
-    cycle_time: datetime,
-) -> dict[str, Any]:
-    product = dict(row) if isinstance(row, Mapping) else {}
-    product.setdefault("source_id", source_id)
-    product.setdefault("cycle_time", cycle_time)
-    lineage = product.get("lineage_json")
-    if isinstance(lineage, str):
-        try:
-            product["lineage_json"] = json.loads(lineage)
-        except json.JSONDecodeError:
-            product["lineage_json"] = {}
-    elif not isinstance(lineage, Mapping):
-        product["lineage_json"] = {}
-    return product
-
-
-def _auto_trigger_canonical_readiness_unavailable_evidence(
-    *,
-    source_id: str,
-    cycle_time: datetime,
-    forecast_hours: Sequence[int],
-    reason: str,
-    error: Exception,
-) -> dict[str, Any]:
-    return {
-        "source": source_id,
-        "source_id": source_id,
-        "cycle_time": _format_time(cycle_time),
-        "status": "canonical_incomplete",
-        "ready": False,
-        "reason": reason,
-        "canonical_product_id": f"canon_{source_id.lower()}_{format_cycle_time(cycle_time)}",
-        "accepted_horizon": _accepted_horizon_from_hours(forecast_hours),
-        "expected_leads": list(forecast_hours),
-        "policy_identity_matched": False,
-        "source_object_identity_matched": False,
-        "dependency": {
-            "name": "canonical_readiness_provider",
-            "status": "unavailable",
-            "retryable": True,
-        },
-        "failure": {
-            "error_type": type(error).__name__,
-            "message": str(redact_payload(str(error))),
-        },
-    }
-
-
-def _accepted_horizon_from_hours(forecast_hours: Sequence[int]) -> dict[str, Any]:
-    hours = sorted(int(hour) for hour in forecast_hours)
-    return {
-        "first_lead_hour": min(hours) if hours else None,
-        "last_lead_hour": max(hours) if hours else None,
-        "lead_count": len(hours),
-    }
-
-
-def _skipped_ready_forecast_result(
-    *,
-    source_id: str,
-    cycle_time: datetime,
-    model_id: str,
-    reason: str,
-    canonical_readiness: Mapping[str, Any],
-) -> PipelineResult:
-    cycle_id = cycle_id_for(source_id, cycle_time)
-    run_id = f"fcst_{source_id.lower()}_{format_cycle_time(cycle_time)}_{model_id}"
-    return PipelineResult(
-        run_id=run_id,
-        cycle_id=cycle_id,
-        status="skipped",
-        stages=(),
-        candidate_outcomes=(
-            {
-                "candidate_id": run_id,
-                "run_id": run_id,
-                "cycle_id": cycle_id,
-                "source_id": source_id,
-                "cycle_time": _format_time(cycle_time),
-                "model_id": model_id,
-                "status": "skipped",
-                "reason": reason,
-                "state_evidence": {"canonical_readiness": dict(canonical_readiness)},
-            },
-        ),
-    )
 
 
 def _coerce_array_task_id(value: Any) -> int | None:

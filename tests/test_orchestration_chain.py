@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import dataclasses
-import importlib
 import inspect
 import json
 import logging
@@ -35,10 +34,8 @@ from services.orchestrator.chain import (
     TERMINAL_JOB_STATUSES,
     CycleOrchestrationContext,
     DisplayLogPublication,
-    ForcingContext,
     ForecastOrchestrator,
     ForecastRunContext,
-    ModelContext,
     OrchestratorConfig,
     OrchestratorError,
     StageDefinition,
@@ -55,10 +52,6 @@ from tests.pipeline_job_orm_helpers import (
     orm_reclaim_reservation,
     orm_reserve_job,
     seed_pipeline_job,
-)
-from workers.canonical_converter.converter import (
-    GFS_REQUIRED_STANDARD_VARIABLES,
-    expected_converter_version,
 )
 
 
@@ -1221,7 +1214,7 @@ def test_chain_stage_catalog_type_compat_reexports_match_owner_modules() -> None
     import services.orchestrator.chain as legacy_chain
     from services.orchestrator import chain_stages, chain_types
 
-    stage_names = ("ANALYSIS_STAGES", "LEGACY_FORECAST_STAGES", "M3_STAGES", "STAGES", "stages_through")
+    stage_names = ("ANALYSIS_STAGES", "M3_STAGES", "STAGES", "stages_through")
     type_names = (
         "ArrayAggregation",
         "ArrayTaskResult",
@@ -2430,11 +2423,10 @@ assert orchestrator_package.PipelineResult is PipelineResult
     assert package_scenario_for_source is legacy_chain.scenario_for_source
 
 
-def test_chain_stage_catalog_preserves_static_snapshots_and_legacy_identity() -> None:
+def test_chain_stage_catalog_preserves_static_snapshots_and_facade_identity() -> None:
     import services.orchestrator.chain as legacy_chain
     from services.orchestrator import chain_stages
 
-    assert legacy_chain.LEGACY_FORECAST_STAGES is chain_stages.LEGACY_FORECAST_STAGES
     assert legacy_chain.M3_STAGES is chain_stages.M3_STAGES
     assert legacy_chain.STAGES is chain_stages.STAGES
     assert legacy_chain.ANALYSIS_STAGES is chain_stages.ANALYSIS_STAGES
@@ -2471,17 +2463,10 @@ def test_chain_stage_catalog_preserves_static_snapshots_and_legacy_identity() ->
     ]
 
     assert {
-        "LEGACY_FORECAST_STAGES": _stage_catalog_snapshot(chain_stages.LEGACY_FORECAST_STAGES),
         "M3_STAGES": _stage_catalog_snapshot(chain_stages.M3_STAGES),
         "STAGES": _stage_catalog_snapshot(chain_stages.STAGES),
         "ANALYSIS_STAGES": _stage_catalog_snapshot(chain_stages.ANALYSIS_STAGES),
     } == {
-        "LEGACY_FORECAST_STAGES": [
-            ("convert_canonical", "canonical", "convert_canonical.sbatch", "canonical_ready", "failed_convert", False),
-            ("produce_forcing", "forcing", "produce_forcing.sbatch", "forcing_ready", "failed_forcing", False),
-            ("run_shud_forecast", "forecast", "run_shud_forecast.sbatch", "forecast_running", "failed_run", False),
-            ("parse_output", "parse", "parse_output.sbatch", "complete", "failed_parse", False),
-        ],
         "M3_STAGES": m3_stage_snapshot,
         "STAGES": m3_stage_snapshot,
         "ANALYSIS_STAGES": [
@@ -5626,29 +5611,6 @@ def test_repeated_scan_with_active_cycle_does_not_resubmit(tmp_path: Path) -> No
     assert client.submissions == []
 
 
-def test_trigger_forecast_rejects_candidate_scoped_active_restart(tmp_path: Path) -> None:
-    class ActiveRestartRepository(FakeCycleRepository):
-        def has_active_pipeline(self, *, source_id: str, cycle_time: datetime, model_id: str) -> bool:
-            del source_id, cycle_time, model_id
-            return True
-
-        def load_model_context(self, model_id: str) -> ModelContext:
-            raise AssertionError(f"active guard must run before loading {model_id}")
-
-        def find_forcing_context(self, *, source_id: str, cycle_time: datetime, model_id: str) -> ForcingContext:
-            raise AssertionError("active guard must run before forcing lookup")
-
-    repository = ActiveRestartRepository()
-    client = FakeCycleSlurmClient()
-    orchestrator = _orchestrator(tmp_path, repository, client)
-
-    with pytest.raises(OrchestratorError) as exc_info:
-        orchestrator.trigger_forecast(source_id="gfs", cycle_time="2026050100", model_id="model_a")
-
-    assert exc_info.value.error_code == "PIPELINE_ALREADY_ACTIVE"
-    assert client.submissions == []
-
-
 def test_cycle_orchestration_rejects_unsafe_source_and_basin_ids(tmp_path: Path) -> None:
     repository = FakeCycleRepository()
     client = FakeCycleSlurmClient()
@@ -7536,156 +7498,40 @@ def test_direct_cycle_legacy_log_write_failure_persists_terminal_state_before_ra
     assert not (tmp_path / "object-store" / "runs" / "cycle_gfs_2026050100" / "logs" / "convert.log").exists()
 
 
-def test_direct_non_cycle_publish_failure_does_not_advertise_missing_published_log_uri(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    publish_root_file = tmp_path / "published-as-file"
-    publish_root_file.write_text("not a directory", encoding="utf-8")
-    monkeypatch.setenv("NHMS_PUBLISHED_ARTIFACT_ROOT", str(publish_root_file))
-    repository = FakeCycleRepository()
-    client = FakeCycleSlurmClient()
-    object_store = LocalObjectStore(tmp_path / "object-store", "s3://nhms")
-    orchestrator = _orchestrator(tmp_path, repository, client, object_store=object_store)
-    context = orchestrator._build_run_context(
-        "gfs",
-        _dt("2026-05-01T00:00:00Z"),
-        ModelContext(
-            model_id="model_0",
-            basin_id="basin_0",
-            basin_version_id="basin_v0",
-            river_network_version_id="river_v0",
-            segment_count=1,
-            model_package_uri="s3://nhms/models/model_0/v1/package/",
-        ),
-        ForcingContext("forc_gfs_2026050100_model_0", "s3://nhms/forcing/gfs/2026050100/model_0/"),
-    )
-    repository.hydro_runs[context.run_id] = {"run_id": context.run_id, "status": "staged"}
-
-    with pytest.raises(OrchestratorError) as exc_info:
-        orchestrator._submit_and_wait(M3_STAGES[0], context, first_stage=True)
-
-    expected = (
-        "published://logs/gfs/2026050100/"
-        "fcst_gfs_2026050100_model_0/"
-        "job_fcst_gfs_2026050100_model_0_convert.out"
-    )
-    job = repository.jobs["job_fcst_gfs_2026050100_model_0_convert"]
-    assert exc_info.value.error_code == "PUBLISHED_LOG_WRITE_FAILED"
-    assert exc_info.value.details == {"log_uri": expected}
-    assert job["status"] == "succeeded"
-    assert job["exit_code"] == 0
-    assert job["error_code"] is None
-    assert job["log_uri"] is None
-    terminal_event = next(
-        event
-        for event in repository.events
-        if event["entity_id"] == "job_fcst_gfs_2026050100_model_0_convert"
-        and event["status_to"] == "succeeded"
-    )
-    assert terminal_event["details"]["slurm"].get("log_uri") is None
-    assert all(
-        event["details"].get("slurm", {}).get("log_uri") != expected
-        for event in repository.events
-    )
-    assert not (tmp_path / "object-store" / "runs").exists()
-
-
-def test_direct_non_cycle_legacy_log_write_failure_persists_adjacent_state_before_raise(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.delenv("NHMS_PUBLISHED_ARTIFACT_ROOT", raising=False)
-    repository = FakeCycleRepository()
-    client = FakeCycleSlurmClient()
-    object_store = LogWriteFailingObjectStore(tmp_path / "object-store", "s3://nhms")
-    orchestrator = _orchestrator(tmp_path, repository, client, object_store=object_store)
-    context = orchestrator._build_run_context(
-        "gfs",
-        _dt("2026-05-01T00:00:00Z"),
-        ModelContext(
-            model_id="model_0",
-            basin_id="basin_0",
-            basin_version_id="basin_v0",
-            river_network_version_id="river_v0",
-            segment_count=1,
-            model_package_uri="s3://nhms/models/model_0/v1/package/",
-        ),
-        ForcingContext("forc_gfs_2026050100_model_0", "s3://nhms/forcing/gfs/2026050100/model_0/"),
-    )
-    repository.hydro_runs[context.run_id] = {"run_id": context.run_id, "status": "staged"}
-
-    with pytest.raises(OrchestratorError) as exc_info:
-        orchestrator._submit_and_wait(M3_STAGES[0], context, first_stage=True)
-
-    expected = "s3://nhms/runs/fcst_gfs_2026050100_model_0/logs/convert.log"
-    job = repository.jobs["job_fcst_gfs_2026050100_model_0_convert"]
-    assert exc_info.value.error_code == "PUBLISHED_LOG_WRITE_FAILED"
-    assert exc_info.value.details == {"log_uri": expected}
-    assert job["status"] == "succeeded"
-    assert job["exit_code"] == 0
-    assert job["error_code"] is None
-    assert job["log_uri"] is None
-    assert repository.cycle_statuses[-1] == "canonical_ready"
-    assert repository.hydro_runs[context.run_id]["status"] == "submitted"
-    assert repository.hydro_runs[context.run_id]["slurm_job_id"] == "2001"
-    terminal_event = next(
-        event
-        for event in repository.events
-        if event["entity_id"] == "job_fcst_gfs_2026050100_model_0_convert"
-        and event["status_to"] == "succeeded"
-    )
-    assert terminal_event["details"]["slurm"].get("log_uri") is None
-    assert all(
-        event["details"].get("slurm", {}).get("log_uri") != expected
-        for event in repository.events
-    )
-    assert not (tmp_path / "object-store" / "runs" / "fcst_gfs_2026050100_model_0" / "logs" / "convert.log").exists()
-
-
-def test_direct_non_cycle_polled_success_event_includes_readable_published_log_uri(
+def test_direct_cycle_polled_success_event_includes_readable_published_log_uri(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     published_root = tmp_path / "published"
     monkeypatch.setenv("NHMS_PUBLISHED_ARTIFACT_ROOT", str(published_root))
+    monkeypatch.setattr("services.orchestrator.chain.TilePublisher", _successful_control_node_publisher())
     repository = FakeCycleRepository()
     client = FakeCycleSlurmClient()
     orchestrator = _orchestrator(tmp_path, repository, client)
-    context = orchestrator._build_run_context(
-        "gfs",
-        _dt("2026-05-01T00:00:00Z"),
-        ModelContext(
-            model_id="model_0",
-            basin_id="basin_0",
-            basin_version_id="basin_v0",
-            river_network_version_id="river_v0",
-            segment_count=1,
-            model_package_uri="s3://nhms/models/model_0/v1/package/",
-        ),
-        ForcingContext("forc_gfs_2026050100_model_0", "s3://nhms/forcing/gfs/2026050100/model_0/"),
-    )
-    repository.hydro_runs[context.run_id] = {"run_id": context.run_id, "status": "staged"}
 
-    result = orchestrator._submit_and_wait(M3_STAGES[0], context, first_stage=True)
+    result = orchestrator.orchestrate_cycle("gfs", "2026050100", _basins(1))
 
     expected = (
         "published://logs/gfs/2026050100/"
-        "fcst_gfs_2026050100_model_0/"
-        "job_fcst_gfs_2026050100_model_0_convert.out"
+        "cycle_gfs_2026050100/"
+        "job_cycle_gfs_2026050100_convert.out"
     )
-    job = repository.jobs["job_fcst_gfs_2026050100_model_0_convert"]
+    job = repository.jobs["job_cycle_gfs_2026050100_convert"]
     terminal_event = next(
         event
         for event in repository.events
-        if event["entity_id"] == "job_fcst_gfs_2026050100_model_0_convert"
+        if event["entity_id"] == "job_cycle_gfs_2026050100_convert"
+        and event["event_type"] == "status_change"
         and event["status_to"] == "succeeded"
     )
     reader_result = ArtifactReader(
         ArtifactReaderConfig(published_root=published_root)
     ).read_text_tail(expected)
+    assert result.status == "complete"
+    # Polled to terminal, not the immediate-terminal submit lane.
+    assert client.poll_counts[str(job["slurm_job_id"])] > 0
     assert job["log_uri"] == expected
-    assert result.log_uri == expected
+    assert result.stages[0].log_uri == expected
     assert terminal_event["details"]["slurm"]["log_uri"] == expected
     assert reader_result.log_uri == expected
     assert reader_result.content == "ok"
@@ -7811,122 +7657,6 @@ def test_direct_cycle_immediate_terminal_legacy_log_write_failure_persists_termi
     assert client.fetch_log_calls == ["2001"]
     assert client.poll_counts["2001"] == 0
     assert not (tmp_path / "object-store" / "runs" / "cycle_gfs_2026050100" / "logs" / "convert.log").exists()
-
-
-def test_direct_non_cycle_immediate_terminal_publish_failure_persists_adjacent_state_before_raise(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    publish_root_file = tmp_path / "published-as-file"
-    publish_root_file.write_text("not a directory", encoding="utf-8")
-    monkeypatch.setenv("NHMS_PUBLISHED_ARTIFACT_ROOT", str(publish_root_file))
-    repository = FakeCycleRepository()
-    client = ImmediateTerminalSlurmClient()
-    object_store = LocalObjectStore(tmp_path / "object-store", "s3://nhms")
-    orchestrator = _orchestrator(tmp_path, repository, client, object_store=object_store)
-    context = orchestrator._build_run_context(
-        "gfs",
-        _dt("2026-05-01T00:00:00Z"),
-        ModelContext(
-            model_id="model_0",
-            basin_id="basin_0",
-            basin_version_id="basin_v0",
-            river_network_version_id="river_v0",
-            segment_count=1,
-            model_package_uri="s3://nhms/models/model_0/v1/package/",
-        ),
-        ForcingContext("forc_gfs_2026050100_model_0", "s3://nhms/forcing/gfs/2026050100/model_0/"),
-    )
-    repository.hydro_runs[context.run_id] = {"run_id": context.run_id, "status": "staged"}
-
-    with pytest.raises(OrchestratorError) as exc_info:
-        orchestrator._submit_and_wait(M3_STAGES[0], context, first_stage=True)
-
-    expected = (
-        "published://logs/gfs/2026050100/"
-        "fcst_gfs_2026050100_model_0/"
-        "job_fcst_gfs_2026050100_model_0_convert.out"
-    )
-    job = repository.jobs["job_fcst_gfs_2026050100_model_0_convert"]
-    assert exc_info.value.error_code == "PUBLISHED_LOG_WRITE_FAILED"
-    assert exc_info.value.details == {"log_uri": expected}
-    assert job["status"] == "succeeded"
-    assert job["exit_code"] == 0
-    assert job["error_code"] is None
-    assert job["log_uri"] is None
-    assert repository.cycle_statuses[-1] == "canonical_ready"
-    assert repository.hydro_runs[context.run_id]["status"] == "submitted"
-    assert repository.hydro_runs[context.run_id]["slurm_job_id"] == "2001"
-    status_event = next(
-        event
-        for event in repository.events
-        if event["entity_id"] == "job_fcst_gfs_2026050100_model_0_convert"
-        and event["event_type"] == "status_change"
-    )
-    assert status_event["status_to"] == "succeeded"
-    assert status_event["details"]["slurm"].get("log_uri") is None
-    assert all(
-        event["details"].get("slurm", {}).get("log_uri") != expected
-        for event in repository.events
-    )
-    assert client.fetch_log_calls == ["2001"]
-    assert client.poll_counts["2001"] == 0
-    assert not (tmp_path / "object-store" / "runs").exists()
-
-
-def test_direct_non_cycle_immediate_terminal_legacy_log_write_failure_persists_adjacent_state(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.delenv("NHMS_PUBLISHED_ARTIFACT_ROOT", raising=False)
-    repository = FakeCycleRepository()
-    client = ImmediateTerminalSlurmClient()
-    object_store = LogWriteFailingObjectStore(tmp_path / "object-store", "s3://nhms")
-    orchestrator = _orchestrator(tmp_path, repository, client, object_store=object_store)
-    context = orchestrator._build_run_context(
-        "gfs",
-        _dt("2026-05-01T00:00:00Z"),
-        ModelContext(
-            model_id="model_0",
-            basin_id="basin_0",
-            basin_version_id="basin_v0",
-            river_network_version_id="river_v0",
-            segment_count=1,
-            model_package_uri="s3://nhms/models/model_0/v1/package/",
-        ),
-        ForcingContext("forc_gfs_2026050100_model_0", "s3://nhms/forcing/gfs/2026050100/model_0/"),
-    )
-    repository.hydro_runs[context.run_id] = {"run_id": context.run_id, "status": "staged"}
-
-    with pytest.raises(OrchestratorError) as exc_info:
-        orchestrator._submit_and_wait(M3_STAGES[0], context, first_stage=True)
-
-    expected = "s3://nhms/runs/fcst_gfs_2026050100_model_0/logs/convert.log"
-    job = repository.jobs["job_fcst_gfs_2026050100_model_0_convert"]
-    assert exc_info.value.error_code == "PUBLISHED_LOG_WRITE_FAILED"
-    assert exc_info.value.details == {"log_uri": expected}
-    assert job["status"] == "succeeded"
-    assert job["exit_code"] == 0
-    assert job["error_code"] is None
-    assert job["log_uri"] is None
-    assert repository.cycle_statuses[-1] == "canonical_ready"
-    assert repository.hydro_runs[context.run_id]["status"] == "submitted"
-    assert repository.hydro_runs[context.run_id]["slurm_job_id"] == "2001"
-    status_event = next(
-        event
-        for event in repository.events
-        if event["entity_id"] == "job_fcst_gfs_2026050100_model_0_convert"
-        and event["event_type"] == "status_change"
-    )
-    assert status_event["status_to"] == "succeeded"
-    assert status_event["details"]["slurm"].get("log_uri") is None
-    assert all(
-        event["details"].get("slurm", {}).get("log_uri") != expected
-        for event in repository.events
-    )
-    assert client.fetch_log_calls == ["2001"]
-    assert client.poll_counts["2001"] == 0
-    assert not (tmp_path / "object-store" / "runs" / "fcst_gfs_2026050100_model_0" / "logs" / "convert.log").exists()
 
 
 def test_direct_submit_success_with_immediate_terminal_publish_root_advertises_readable_uri(
@@ -8540,595 +8270,6 @@ def test_publish_stage_runs_on_control_node_when_published_root_configured(
     assert payload["layers"] == [{"layer_id": "q-down:gfs_2026050100"}]
 
 
-def test_trigger_ready_forecasts_rejects_stale_canonical_lineage_before_submission(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    cycle_time = _dt("2026-05-01T00:00:00Z")
-    current_policy = {"source": "gfs", "forecast_hours": [0, 3]}
-    current_object = {"source": "gfs", "object": "current"}
-    stale_object = {"source": "gfs", "object": "stale"}
-    repository = ReadyForecastRepository(
-        cycle_time=cycle_time,
-        canonical_products=_canonical_rows(
-            source_id="gfs",
-            cycle_time=cycle_time,
-            forecast_hours=(0, 3),
-            policy_identity=current_policy,
-            source_object_identity=stale_object,
-        ),
-    )
-    client = ImmediateTerminalSlurmClient()
-    _patch_auto_trigger_identity(monkeypatch, policy=current_policy, source_object=current_object)
-    orchestrator = _orchestrator(tmp_path, repository, client)
-
-    results = orchestrator.trigger_ready_forecasts(source_id="gfs")
-
-    assert len(results) == 1
-    assert results[0].status == "skipped"
-    assert client.submissions == []
-    outcome = results[0].candidate_outcomes[0]
-    assert outcome["reason"] == "canonical_identity_mismatch"
-    evidence = outcome["state_evidence"]["canonical_readiness"]
-    assert evidence["ready"] is False
-    assert evidence["source_object_identity_matched"] is False
-
-
-def test_trigger_ready_forecasts_rejects_missing_required_lineage_before_submission(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    cycle_time = _dt("2026-05-01T00:00:00Z")
-    current_policy = {"source": "gfs", "forecast_hours": [0, 3]}
-    current_object = {"source": "gfs", "object": "current"}
-    repository = ReadyForecastRepository(
-        cycle_time=cycle_time,
-        canonical_products=_canonical_rows(
-            source_id="gfs",
-            cycle_time=cycle_time,
-            forecast_hours=(0, 3),
-            policy_identity=current_policy,
-            source_object_identity=current_object,
-            omit_source_object_identity=True,
-        ),
-    )
-    client = ImmediateTerminalSlurmClient()
-    _patch_auto_trigger_identity(monkeypatch, policy=current_policy, source_object=current_object)
-    orchestrator = _orchestrator(tmp_path, repository, client)
-
-    results = orchestrator.trigger_ready_forecasts(source_id="gfs")
-
-    assert len(results) == 1
-    assert results[0].status == "skipped"
-    assert client.submissions == []
-    outcome = results[0].candidate_outcomes[0]
-    assert outcome["reason"] == "canonical_lineage_missing"
-    evidence = outcome["state_evidence"]["canonical_readiness"]
-    assert evidence["missing_source_object_identity_row_count"] > 0
-    assert evidence["ready"] is False
-
-
-def test_trigger_ready_forecasts_matching_lineage_preserves_submission_behavior(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    cycle_time = _dt("2026-05-01T00:00:00Z")
-    current_policy = {"source": "gfs", "forecast_hours": [0, 3]}
-    current_object = {"source": "gfs", "object": "current"}
-    repository = ReadyForecastRepository(
-        cycle_time=cycle_time,
-        canonical_products=_canonical_rows(
-            source_id="gfs",
-            cycle_time=cycle_time,
-            forecast_hours=(0, 3),
-            policy_identity=current_policy,
-            source_object_identity=current_object,
-        ),
-    )
-    client = ImmediateTerminalSlurmClient()
-    _patch_auto_trigger_identity(monkeypatch, policy=current_policy, source_object=current_object)
-    orchestrator = _orchestrator(tmp_path, repository, client)
-
-    results = orchestrator.trigger_ready_forecasts(source_id="gfs")
-
-    assert len(results) == 1
-    assert results[0].status == "complete"
-    assert [submission["stage"] for submission in client.submissions] == [
-        "run_shud_forecast",
-        "parse_output",
-    ]
-    assert repository.hydro_runs["fcst_gfs_2026050100_model_0"]["status"] == "parsed"
-
-
-def test_trigger_ready_forecasts_does_not_skip_on_a_foreign_model_completion_row(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """#1302 consumer anchor: the trigger surface stops swallowing the candidate.
-
-    ``chain_forecast_trigger.py:247-251`` skips a "completed" candidate with a
-    bare ``continue`` — no skipped result, no event, no log — so a wrong verdict
-    from ``has_completed_pipeline`` erases the candidate silently.  Only the
-    completion gate is delegated to a real ``FileOrchestrationJournalRepository``
-    (seeded with another model's succeeded cycle-run row); readiness, cycle
-    listing and submission stay on the fake harness.
-    """
-
-    from services.orchestrator.file_orchestration_journal import FileOrchestrationJournalRepository
-    from tests.test_file_orchestration_journal import _cycle_run_id_job, _write_direct_pipeline_job
-
-    cycle_time = _dt("2026-05-01T00:00:00Z")
-    journal_root = tmp_path / "foreign-model-journal"
-    _write_direct_pipeline_job(
-        journal_root,
-        _cycle_run_id_job(
-            cycle_time,
-            model_id="model_b",
-            stage="state_save_qc",
-            status="succeeded",
-            retry_count=0,
-        ),
-        cycle_time=cycle_time,
-    )
-    journal = FileOrchestrationJournalRepository(journal_root)
-
-    class ForeignCompletionReadyForecastRepository(ReadyForecastRepository):
-        def has_completed_pipeline(self, *, source_id: str, cycle_time: datetime, model_id: str) -> bool:
-            return journal.has_completed_pipeline(source_id=source_id, cycle_time=cycle_time, model_id=model_id)
-
-    current_policy = {"source": "gfs", "forecast_hours": [0, 3]}
-    current_object = {"source": "gfs", "object": "current"}
-    repository = ForeignCompletionReadyForecastRepository(
-        cycle_time=cycle_time,
-        canonical_products=_canonical_rows(
-            source_id="gfs",
-            cycle_time=cycle_time,
-            forecast_hours=(0, 3),
-            policy_identity=current_policy,
-            source_object_identity=current_object,
-        ),
-    )
-    client = ImmediateTerminalSlurmClient()
-    _patch_auto_trigger_identity(monkeypatch, policy=current_policy, source_object=current_object)
-    orchestrator = _orchestrator(tmp_path, repository, client)
-
-    results = orchestrator.trigger_ready_forecasts(source_id="gfs")
-
-    assert len(results) == 1
-    assert results[0].status == "complete"
-    assert [submission["stage"] for submission in client.submissions] == [
-        "run_shud_forecast",
-        "parse_output",
-    ]
-
-
-def test_trigger_ready_forecasts_demotes_stale_converter_version_before_submission(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    cycle_time = _dt("2026-05-01T00:00:00Z")
-    current_policy = {"source": "gfs", "forecast_hours": [0, 3]}
-    current_object = {"source": "gfs", "object": "current"}
-    repository = ReadyForecastRepository(
-        cycle_time=cycle_time,
-        canonical_products=_canonical_rows(
-            source_id="gfs",
-            cycle_time=cycle_time,
-            forecast_hours=(0, 3),
-            policy_identity=current_policy,
-            source_object_identity=current_object,
-            converter_version="m1.0",
-        ),
-    )
-    client = ImmediateTerminalSlurmClient()
-    _patch_auto_trigger_identity(monkeypatch, policy=current_policy, source_object=current_object)
-    orchestrator = _orchestrator(tmp_path, repository, client)
-
-    results = orchestrator.trigger_ready_forecasts(source_id="gfs")
-
-    assert len(results) == 1
-    assert results[0].status == "skipped"
-    assert client.submissions == []
-    assert repository.cycle_statuses == ["raw_complete"]
-    outcome = results[0].candidate_outcomes[0]
-    assert outcome["reason"] == "canonical_converter_version_stale"
-    evidence = outcome["state_evidence"]["canonical_readiness"]
-    assert evidence["expected_converter_version"] == expected_converter_version("gfs")
-    assert evidence["observed_converter_versions"] == ["m1.0"]
-    stale_events = [
-        event for event in repository.events if event["event_type"] == "canonical_converter_version_stale"
-    ]
-    assert len(stale_events) == 1
-    assert stale_events[0]["status_from"] == "canonical_ready"
-    assert stale_events[0]["status_to"] == "raw_complete"
-
-
-def test_trigger_ready_forecasts_demotes_old_mm_precip_unit_before_submission(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # Migration self-heal regression lock: a pre-#269 cycle whose precip rows were
-    # written with unit="mm" and *no* converter_version must still be demoted via
-    # the orthogonal unit criterion, instead of dying terminally at the producer
-    # mm/day gate.
-    cycle_time = _dt("2026-05-01T00:00:00Z")
-    current_policy = {"source": "gfs", "forecast_hours": [0, 3]}
-    current_object = {"source": "gfs", "object": "current"}
-    repository = ReadyForecastRepository(
-        cycle_time=cycle_time,
-        canonical_products=_canonical_rows(
-            source_id="gfs",
-            cycle_time=cycle_time,
-            forecast_hours=(0, 3),
-            policy_identity=current_policy,
-            source_object_identity=current_object,
-            omit_converter_version=True,
-            unit="mm",
-        ),
-    )
-    client = ImmediateTerminalSlurmClient()
-    _patch_auto_trigger_identity(monkeypatch, policy=current_policy, source_object=current_object)
-    orchestrator = _orchestrator(tmp_path, repository, client)
-
-    results = orchestrator.trigger_ready_forecasts(source_id="gfs")
-
-    assert len(results) == 1
-    assert results[0].status == "skipped"
-    assert client.submissions == []
-    assert repository.cycle_statuses == ["raw_complete"]
-    outcome = results[0].candidate_outcomes[0]
-    assert outcome["reason"] == "canonical_converter_version_stale"
-    evidence = outcome["state_evidence"]["canonical_readiness"]
-    assert evidence["observed_converter_versions"] == ["unit:mm"]
-    stale_events = [
-        event for event in repository.events if event["event_type"] == "canonical_converter_version_stale"
-    ]
-    assert len(stale_events) == 1
-    assert stale_events[0]["status_to"] == "raw_complete"
-
-
-def test_trigger_ready_forecasts_mm_per_day_precip_unit_is_not_demoted(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # Post-#269 contract products (unit="mm/day") are consumable even when the
-    # converter_version is absent, so they must not be demoted by the unit check.
-    cycle_time = _dt("2026-05-01T00:00:00Z")
-    current_policy = {"source": "gfs", "forecast_hours": [0, 3]}
-    current_object = {"source": "gfs", "object": "current"}
-    repository = ReadyForecastRepository(
-        cycle_time=cycle_time,
-        canonical_products=_canonical_rows(
-            source_id="gfs",
-            cycle_time=cycle_time,
-            forecast_hours=(0, 3),
-            policy_identity=current_policy,
-            source_object_identity=current_object,
-            omit_converter_version=True,
-            unit="mm/day",
-        ),
-    )
-    client = ImmediateTerminalSlurmClient()
-    _patch_auto_trigger_identity(monkeypatch, policy=current_policy, source_object=current_object)
-    orchestrator = _orchestrator(tmp_path, repository, client)
-
-    results = orchestrator.trigger_ready_forecasts(source_id="gfs")
-
-    assert "raw_complete" not in repository.cycle_statuses
-    assert not [
-        event for event in repository.events if event["event_type"] == "canonical_converter_version_stale"
-    ]
-    # Positive lock: not just "undemoted" but actually advanced to submission, so a
-    # future bug that silently drops the cycle elsewhere cannot pass this test.
-    assert results[0].status == "complete"
-    assert client.submissions != []
-
-
-def test_trigger_ready_forecasts_uppercase_mm_per_day_precip_unit_is_not_demoted(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # Normalization lock: the unit criterion lower-cases/strips before comparison,
-    # so a "MM/DAY" (or padded) unit is the canonical contract and must NOT demote.
-    cycle_time = _dt("2026-05-01T00:00:00Z")
-    current_policy = {"source": "gfs", "forecast_hours": [0, 3]}
-    current_object = {"source": "gfs", "object": "current"}
-    repository = ReadyForecastRepository(
-        cycle_time=cycle_time,
-        canonical_products=_canonical_rows(
-            source_id="gfs",
-            cycle_time=cycle_time,
-            forecast_hours=(0, 3),
-            policy_identity=current_policy,
-            source_object_identity=current_object,
-            converter_version=expected_converter_version("gfs"),
-            unit="  MM/DAY ",
-        ),
-    )
-    client = ImmediateTerminalSlurmClient()
-    _patch_auto_trigger_identity(monkeypatch, policy=current_policy, source_object=current_object)
-    orchestrator = _orchestrator(tmp_path, repository, client)
-
-    results = orchestrator.trigger_ready_forecasts(source_id="gfs")
-
-    assert "raw_complete" not in repository.cycle_statuses
-    assert not [
-        event for event in repository.events if event["event_type"] == "canonical_converter_version_stale"
-    ]
-    assert results[0].status == "complete"
-
-
-def test_trigger_ready_forecasts_missing_converter_version_is_not_demoted(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # Explicit lock on the 8fd0b6e missing-version backstop: a cycle without a
-    # converter_version and without any unit must NOT be demoted (fixture/seed
-    # safety), so the version criterion alone never fires on a missing value.
-    cycle_time = _dt("2026-05-01T00:00:00Z")
-    current_policy = {"source": "gfs", "forecast_hours": [0, 3]}
-    current_object = {"source": "gfs", "object": "current"}
-    repository = ReadyForecastRepository(
-        cycle_time=cycle_time,
-        canonical_products=_canonical_rows(
-            source_id="gfs",
-            cycle_time=cycle_time,
-            forecast_hours=(0, 3),
-            policy_identity=current_policy,
-            source_object_identity=current_object,
-            omit_converter_version=True,
-        ),
-    )
-    client = ImmediateTerminalSlurmClient()
-    _patch_auto_trigger_identity(monkeypatch, policy=current_policy, source_object=current_object)
-    orchestrator = _orchestrator(tmp_path, repository, client)
-
-    results = orchestrator.trigger_ready_forecasts(source_id="gfs")
-
-    assert "raw_complete" not in repository.cycle_statuses
-    assert not [
-        event for event in repository.events if event["event_type"] == "canonical_converter_version_stale"
-    ]
-    assert results[0].status == "complete"
-    assert client.submissions != []
-
-
-def test_trigger_ready_forecasts_non_precip_bad_unit_is_ignored(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # Variable-guard lock: the unit criterion only fires for prcp_rate_or_amount.
-    # A non-precip product carrying an off-contract unit must be ignored, not demoted.
-    cycle_time = _dt("2026-05-01T00:00:00Z")
-    current_policy = {"source": "gfs", "forecast_hours": [0, 3]}
-    current_object = {"source": "gfs", "object": "current"}
-    canonical_products = _canonical_rows(
-        source_id="gfs",
-        cycle_time=cycle_time,
-        forecast_hours=(0, 3),
-        policy_identity=current_policy,
-        source_object_identity=current_object,
-        converter_version=expected_converter_version("gfs"),
-    )
-    for row in canonical_products:
-        if row["variable"] != "prcp_rate_or_amount":
-            row["unit"] = "bogus-unit"
-    repository = ReadyForecastRepository(cycle_time=cycle_time, canonical_products=canonical_products)
-    client = ImmediateTerminalSlurmClient()
-    _patch_auto_trigger_identity(monkeypatch, policy=current_policy, source_object=current_object)
-    orchestrator = _orchestrator(tmp_path, repository, client)
-
-    results = orchestrator.trigger_ready_forecasts(source_id="gfs")
-
-    assert "raw_complete" not in repository.cycle_statuses
-    assert not [
-        event for event in repository.events if event["event_type"] == "canonical_converter_version_stale"
-    ]
-    assert results[0].status == "complete"
-
-
-def test_trigger_ready_forecasts_era5_version_is_not_demoted(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # Cross-source version isolation: ERA5 (which never changed precip units)
-    # must not be demoted, whether its products carry the current ERA5 version or
-    # omit it entirely. The unit criterion stays dormant (no unit recorded).
-    cycle_time = _dt("2026-05-01T00:00:00Z")
-    current_policy = {"source": "ERA5", "forecast_hours": [0, 3]}
-    current_object = {"source": "ERA5", "object": "current"}
-    for version_kwargs in (
-        {"converter_version": expected_converter_version("ERA5")},
-        {"omit_converter_version": True},
-    ):
-        repository = ReadyForecastRepository(
-            cycle_time=cycle_time,
-            canonical_products=_canonical_rows(
-                source_id="ERA5",
-                cycle_time=cycle_time,
-                forecast_hours=(0, 3),
-                policy_identity=current_policy,
-                source_object_identity=current_object,
-                **version_kwargs,
-            ),
-            source_id="ERA5",
-        )
-        client = ImmediateTerminalSlurmClient()
-        _patch_auto_trigger_identity(monkeypatch, policy=current_policy, source_object=current_object)
-        orchestrator = _orchestrator(tmp_path, repository, client)
-
-        results = orchestrator.trigger_ready_forecasts(source_id="ERA5")
-
-        assert "raw_complete" not in repository.cycle_statuses
-        assert not [
-            event for event in repository.events if event["event_type"] == "canonical_converter_version_stale"
-        ]
-        # Positive lock: ERA5 reaches the pipeline and is never dropped *for staleness*
-        # (any other skip reason is out of scope for this cross-source isolation test).
-        assert results
-        assert all(
-            outcome["reason"] != "canonical_converter_version_stale"
-            for result in results
-            for outcome in result.candidate_outcomes
-        )
-
-
-def test_trigger_ready_forecasts_current_converter_version_is_not_demoted(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    cycle_time = _dt("2026-05-01T00:00:00Z")
-    current_policy = {"source": "gfs", "forecast_hours": [0, 3]}
-    current_object = {"source": "gfs", "object": "current"}
-    repository = ReadyForecastRepository(
-        cycle_time=cycle_time,
-        canonical_products=_canonical_rows(
-            source_id="gfs",
-            cycle_time=cycle_time,
-            forecast_hours=(0, 3),
-            policy_identity=current_policy,
-            source_object_identity=current_object,
-            converter_version=expected_converter_version("gfs"),
-        ),
-    )
-    client = ImmediateTerminalSlurmClient()
-    _patch_auto_trigger_identity(monkeypatch, policy=current_policy, source_object=current_object)
-    orchestrator = _orchestrator(tmp_path, repository, client)
-
-    results = orchestrator.trigger_ready_forecasts(source_id="gfs")
-
-    assert len(results) == 1
-    assert results[0].status == "complete"
-    assert "raw_complete" not in repository.cycle_statuses
-    assert [submission["stage"] for submission in client.submissions] == [
-        "run_shud_forecast",
-        "parse_output",
-    ]
-
-
-def test_trigger_ready_forecasts_rejects_non_ok_canonical_row_before_submission(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    cycle_time = _dt("2026-05-01T00:00:00Z")
-    current_policy = {"source": "gfs", "forecast_hours": [0, 3]}
-    current_object = {"source": "gfs", "object": "current"}
-    canonical_products = _canonical_rows(
-        source_id="gfs",
-        cycle_time=cycle_time,
-        forecast_hours=(0, 3),
-        policy_identity=current_policy,
-        source_object_identity=current_object,
-    )
-    rejected = next(
-        row
-        for row in canonical_products
-        if row["variable"] == "shortwave_down" and row["lead_time_hours"] == 3
-    )
-    rejected["quality_flag"] = "fail"
-    repository = ReadyForecastRepository(cycle_time=cycle_time, canonical_products=canonical_products)
-    client = ImmediateTerminalSlurmClient()
-    _patch_auto_trigger_identity(monkeypatch, policy=current_policy, source_object=current_object)
-    orchestrator = _orchestrator(tmp_path, repository, client)
-
-    results = orchestrator.trigger_ready_forecasts(source_id="gfs")
-
-    assert len(results) == 1
-    assert results[0].status == "skipped"
-    assert client.submissions == []
-    outcome = results[0].candidate_outcomes[0]
-    assert outcome["reason"] == "missing_canonical_leads"
-    evidence = outcome["state_evidence"]["canonical_readiness"]
-    assert evidence["ready"] is False
-    assert evidence["rejected_quality_flags"] == {"fail": 1}
-    assert evidence["missing_leads"][0]["missing_variables"] == ["shortwave_down"]
-
-
-def test_trigger_ready_forecasts_rejects_checksum_missing_canonical_row_before_submission(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    cycle_time = _dt("2026-05-01T00:00:00Z")
-    current_policy = {"source": "gfs", "forecast_hours": [0, 3]}
-    current_object = {"source": "gfs", "object": "current"}
-    canonical_products = _canonical_rows(
-        source_id="gfs",
-        cycle_time=cycle_time,
-        forecast_hours=(0, 3),
-        policy_identity=current_policy,
-        source_object_identity=current_object,
-    )
-    rejected = next(
-        row
-        for row in canonical_products
-        if row["variable"] == "shortwave_down" and row["lead_time_hours"] == 3
-    )
-    rejected["checksum"] = ""
-    repository = ReadyForecastRepository(cycle_time=cycle_time, canonical_products=canonical_products)
-    client = ImmediateTerminalSlurmClient()
-    _patch_auto_trigger_identity(monkeypatch, policy=current_policy, source_object=current_object)
-    orchestrator = _orchestrator(tmp_path, repository, client)
-
-    results = orchestrator.trigger_ready_forecasts(source_id="gfs")
-
-    assert len(results) == 1
-    assert results[0].status == "skipped"
-    assert client.submissions == []
-    outcome = results[0].candidate_outcomes[0]
-    assert outcome["reason"] == "missing_canonical_leads"
-    evidence = outcome["state_evidence"]["canonical_readiness"]
-    assert evidence["ready"] is False
-    assert evidence["checksum_missing_row_count"] == 1
-    assert evidence["checksum_missing_samples"][0]["reason"] == "checksum_missing"
-    assert evidence["checksum_missing_samples"][0]["variable"] == "shortwave_down"
-    assert evidence["missing_leads"][0]["missing_variables"] == ["shortwave_down"]
-
-
-@pytest.mark.parametrize(
-    "failing_identity_helper",
-    (
-        "services.orchestrator.chain._auto_trigger_source_policy_identity",
-        "services.orchestrator.chain._auto_trigger_source_object_identity",
-    ),
-    ids=("policy_identity", "object_identity"),
-)
-def test_trigger_ready_forecasts_provider_error_fails_closed_before_submission(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    failing_identity_helper: str,
-) -> None:
-    cycle_time = _dt("2026-05-01T00:00:00Z")
-    current_policy = {"source": "gfs", "forecast_hours": [0, 3]}
-    current_object = {"source": "gfs", "object": "current"}
-    repository = ReadyForecastRepository(
-        cycle_time=cycle_time,
-        canonical_products=_canonical_rows(
-            source_id="gfs",
-            cycle_time=cycle_time,
-            forecast_hours=(0, 3),
-            policy_identity=current_policy,
-            source_object_identity=current_object,
-        ),
-    )
-    client = ImmediateTerminalSlurmClient()
-
-    def fail_identity(**_kwargs: Any) -> dict[str, Any]:
-        raise RuntimeError("identity provider failed")
-
-    _patch_auto_trigger_identity(monkeypatch, policy=current_policy, source_object=current_object)
-    monkeypatch.setattr(failing_identity_helper, fail_identity)
-    orchestrator = _orchestrator(tmp_path, repository, client)
-
-    results = orchestrator.trigger_ready_forecasts(source_id="gfs")
-
-    assert len(results) == 1
-    assert results[0].status == "skipped"
-    assert client.submissions == []
-    evidence = results[0].candidate_outcomes[0]["state_evidence"]["canonical_readiness"]
-    assert evidence["reason"] == "canonical_readiness_query_failed"
-    assert evidence["dependency"]["status"] == "unavailable"
-
-
 def _orchestrator(
     tmp_path: Path,
     repository: FakeCycleRepository,
@@ -9198,130 +8339,6 @@ def test_orchestrator_helper_default_job_timeout_survives_a_slow_runner(tmp_path
     orchestrator = _orchestrator(tmp_path, FakeCycleRepository(), FakeCycleSlurmClient())
 
     assert orchestrator.config.job_timeout_seconds >= 60
-
-
-class ReadyForecastRepository(FakeCycleRepository):
-    def __init__(
-        self,
-        *,
-        cycle_time: datetime,
-        canonical_products: Sequence[Mapping[str, Any]],
-        source_id: str = "gfs",
-    ) -> None:
-        super().__init__()
-        self.source_id = source_id
-        self.cycle_time = cycle_time
-        self.canonical_products = [dict(product) for product in canonical_products]
-
-    def list_canonical_ready_cycles(self, *, source_id: str | None, limit: int) -> list[dict[str, Any]]:
-        del limit
-        if source_id not in (None, self.source_id):
-            return []
-        return [
-            {
-                "source_id": self.source_id,
-                "cycle_time": self.cycle_time,
-                "cycle_id": cycle_id_for(self.source_id, self.cycle_time),
-                "max_lead_hours": 3,
-                "canonical_products": [dict(product) for product in self.canonical_products],
-            }
-        ]
-
-    def list_forecast_model_ids(self) -> list[str]:
-        return ["model_0"]
-
-    def has_active_pipeline(self, *, source_id: str, cycle_time: datetime, model_id: str) -> bool:
-        del source_id, cycle_time, model_id
-        return False
-
-    def load_model_context(self, model_id: str) -> ModelContext:
-        assert model_id == "model_0"
-        return ModelContext(
-            model_id=model_id,
-            basin_id="basin_0",
-            basin_version_id="basin_v0",
-            river_network_version_id="river_v0",
-            segment_count=1,
-            model_package_uri="s3://nhms/models/model_0/v1/package/",
-        )
-
-    def find_forcing_context(self, *, source_id: str, cycle_time: datetime, model_id: str) -> ForcingContext:
-        assert (source_id, cycle_time, model_id) == (self.source_id, self.cycle_time, "model_0")
-        return ForcingContext(
-            f"forc_{source_id}_{format_cycle_time(cycle_time)}_{model_id}",
-            f"s3://nhms/forcing/{source_id}/{format_cycle_time(cycle_time)}/{model_id}/",
-            max_lead_hours=3,
-        )
-
-    def create_hydro_run(self, context: Any, manifest: dict[str, Any]) -> dict[str, Any]:
-        self.hydro_runs[context.run_id] = {
-            "run_id": context.run_id,
-            "status": "created",
-            "run_manifest": dict(manifest),
-        }
-        return dict(self.hydro_runs[context.run_id])
-
-
-def _canonical_rows(
-    *,
-    source_id: str,
-    cycle_time: datetime,
-    forecast_hours: Sequence[int],
-    policy_identity: Mapping[str, Any],
-    source_object_identity: Mapping[str, Any],
-    omit_source_object_identity: bool = False,
-    converter_version: str | None = None,
-    omit_converter_version: bool = False,
-    unit: str | None = None,
-) -> list[dict[str, Any]]:
-    rows: list[dict[str, Any]] = []
-    compact_cycle = format_cycle_time(cycle_time)
-    resolved_converter_version = (
-        converter_version if converter_version is not None else expected_converter_version(source_id)
-    )
-    for forecast_hour in forecast_hours:
-        for variable in GFS_REQUIRED_STANDARD_VARIABLES:
-            lineage = {
-                "policy_identity": dict(policy_identity),
-                "source_object_identity": dict(source_object_identity),
-                "source_cycle_id": f"{source_id}_{compact_cycle}",
-                "converter_version": resolved_converter_version,
-            }
-            if omit_source_object_identity:
-                lineage.pop("source_object_identity")
-            if omit_converter_version:
-                lineage.pop("converter_version", None)
-            row: dict[str, Any] = {
-                "canonical_product_id": f"{source_id}_{compact_cycle}_{variable}_f{forecast_hour:03d}",
-                "source_id": source_id,
-                "cycle_time": cycle_time,
-                "valid_time": cycle_time + timedelta(hours=forecast_hour),
-                "lead_time_hours": forecast_hour,
-                "variable": variable,
-                "checksum": f"sha256:{variable}:{forecast_hour}",
-                "quality_flag": "ok",
-                "lineage_json": lineage,
-            }
-            if unit is not None:
-                row["unit"] = unit
-            rows.append(row)
-    return rows
-
-
-def _patch_auto_trigger_identity(
-    monkeypatch: pytest.MonkeyPatch,
-    *,
-    policy: Mapping[str, Any],
-    source_object: Mapping[str, Any],
-) -> None:
-    monkeypatch.setattr(
-        "services.orchestrator.chain._auto_trigger_source_policy_identity",
-        lambda **_kwargs: dict(policy),
-    )
-    monkeypatch.setattr(
-        "services.orchestrator.chain._auto_trigger_source_object_identity",
-        lambda **_kwargs: dict(source_object),
-    )
 
 
 def _pipeline_store() -> PipelineStore:
@@ -10684,23 +9701,13 @@ def test_chain_tile_publisher_compat_local_publish_failure_paths(
     assert "[redacted]" in generic_payload["error_message"]
 
 
-def test_chain_worker_adapter_compat_facade_matches_owner_modules(tmp_path: Path) -> None:
+def test_chain_worker_adapter_compat_facade_matches_owner_modules() -> None:
     import services.orchestrator.chain as legacy_chain
     from packages.common.contracts import time_normalization
     from workers.canonical_converter import converter as canonical_converter
 
     expected_canonical_names = ("evaluate_canonical_readiness", "expected_converter_version")
     expected_cycle_names = ("parse_cycle_time", "format_cycle_time", "cycle_id_for")
-    expected_local_helper_names = (
-        "scenario_for_source",
-        "_auto_trigger_source_policy_identity",
-        "_auto_trigger_source_object_identity",
-        "_auto_trigger_source_identity_adapter",
-    )
-    expected_dynamic_adapters = {
-        "gfs": ("workers.data_adapters.gfs_adapter", "GFSAdapter", "GFSAdapterConfig"),
-        "IFS": ("workers.data_adapters.ifs_adapter", "IFSAdapter", "IFSAdapterConfig"),
-    }
 
     for alias_name in expected_canonical_names:
         assert getattr(legacy_chain, alias_name) is getattr(canonical_converter, alias_name)
@@ -10711,33 +9718,6 @@ def test_chain_worker_adapter_compat_facade_matches_owner_modules(tmp_path: Path
     assert legacy_chain.scenario_for_source("gfs") == "forecast_gfs_deterministic"
     assert legacy_chain.scenario_for_source("IFS") == "forecast_ifs_deterministic"
     assert legacy_chain.scenario_for_source("custom") == "forecast_custom_deterministic"
-    for helper_name in expected_local_helper_names:
-        assert callable(getattr(legacy_chain, helper_name))
-
-    for source_id, (module_name, adapter_name, config_name) in expected_dynamic_adapters.items():
-        owner_module = importlib.import_module(module_name)
-        expected_workspace_root = tmp_path / source_id.lower() / "workspace"
-        expected_object_store_root = tmp_path / source_id.lower() / "object-store"
-        expected_object_store_prefix = f"s3://nhms/{source_id.lower()}"
-        adapter = legacy_chain._auto_trigger_source_identity_adapter(
-            source_id=source_id,
-            workspace_root=expected_workspace_root,
-            object_store_root=expected_object_store_root,
-            object_store_prefix=expected_object_store_prefix,
-        )
-        assert adapter is not None
-        assert adapter.__class__ is getattr(owner_module, adapter_name)
-        assert adapter.config.__class__ is getattr(owner_module, config_name)
-        assert adapter.config.workspace_root == expected_workspace_root
-        assert adapter.config.object_store_root == expected_object_store_root
-        assert adapter.config.object_store_prefix == expected_object_store_prefix
-    with pytest.raises(ValueError, match="Unknown source_id"):
-        legacy_chain._auto_trigger_source_identity_adapter(
-            source_id="custom",
-            workspace_root=tmp_path / "custom" / "workspace",
-            object_store_root=tmp_path / "custom" / "object-store",
-            object_store_prefix="s3://nhms",
-        )
 
     _run_fresh_python(
         """

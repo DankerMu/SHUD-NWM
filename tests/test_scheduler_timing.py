@@ -158,8 +158,9 @@ def test_finalize_evidence_backfills_pass_finished_at() -> None:
 # * The 16 tests target the ``SchedulerPassTiming`` collector API directly
 #   (spec.md L48-L155 + tasks.md §3) because SUB-2's wiring in
 #   ``run_once``/``_restart_reconcile_with_timing`` (issue #860) and SUB-3's
-#   per-stage wiring in ``_run_cycle_chain``/``_submit_and_wait`` (issue #861)
-#   are already covered by existing scheduler-runtime integration tests. This
+#   per-stage wiring in ``_run_cycle_chain`` (issue #861; the Slurm-wait wraps
+#   live in ``chain_stage_execution`` since #3498, see
+#   ``tests/test_cycle_stage_timing.py``) are already covered elsewhere. This
 #   suite proves the collector's contract holds even when wiring is bypassed,
 #   which is what the spec's oracle demands.
 #
@@ -167,7 +168,7 @@ def test_finalize_evidence_backfills_pass_finished_at() -> None:
 #   the SUB-2/SUB-3 wiring produces: a ``SchedulerPassTiming`` with a
 #   ``pass_span``, one or more ``stage_span`` iterations, and interval endpoints
 #   sourced from ``time.monotonic_ns()`` deltas (the same clock the production
-#   ``_submit_and_wait`` uses). This keeps the tests deterministic (they measure
+#   ``scheduler_timing.slurm_wait_span`` uses). This keeps the tests deterministic (they measure
 #   real sleeps, not synthesized offsets) while covering the collector without
 #   requiring a full ``ProductionScheduler`` setup.
 #
@@ -215,8 +216,8 @@ def _run_two_stage_synthetic_pass(
 
     Every stage records a Slurm-wait interval that brackets a real
     ``time.sleep``. This gives the pass-level union-of-intervals real
-    endpoints on the pass timeline, mirroring ``_submit_and_wait``'s
-    ``ns_before_poll`` / ``ns_after_poll`` bookends.
+    endpoints on the pass timeline, mirroring the ``poll_until_terminal_ms``
+    ``slurm_wait_span`` wrap in ``chain_stage_execution.submit_and_wait_cycle_stage``.
     """
 
     with collector.pass_span():
@@ -280,8 +281,8 @@ def test_stage_layer_slurm_wait_split_poll_branch() -> None:
         with collector.stage_span(
             "cycle_download", source_id="gfs", cycle_id="gfs_2026070500"
         ) as stage:
-            # Reproduce _submit_and_wait's non-terminal branch: negligible
-            # submit_job time, then _poll_until_terminal sleeps 100 ms.
+            # Reproduce submit_and_wait_cycle_stage's non-terminal branch: negligible
+            # submit_job time, then the cycle-stage poll sleeps 100 ms.
             ns_before_submit = time.monotonic_ns()
             # submit_job returns non-terminal immediately (no sleep).
             ns_after_submit = time.monotonic_ns()
@@ -322,10 +323,10 @@ def test_stage_layer_slurm_wait_split_poll_branch() -> None:
 def test_stage_layer_slurm_wait_split_terminal_fast_path() -> None:
     """spec.md L172-176 fast path: submit_job sleeps 100 ms then returns terminal.
 
-    ``_poll_until_terminal`` is never called; the 100 ms is attributed to the
+    The cycle-stage poll is never called; the 100 ms is attributed to the
     submit_sbatch sub-span (as an add_slurm_wait_interval call bracketing the
     submit_job wrap). This exercises the "submit_job returns terminal" branch
-    at chain_forecast_execution.py:760-770.
+    of ``chain_stage_execution.submit_and_wait_cycle_stage``.
     """
 
     collector = _make_collector(pass_id="scheduler_20260705000000_deadbeef0303")
@@ -333,7 +334,7 @@ def test_stage_layer_slurm_wait_split_terminal_fast_path() -> None:
         with collector.stage_span(
             "cycle_download", source_id="gfs", cycle_id="gfs_2026070500"
         ) as stage:
-            # Reproduce _submit_and_wait's terminal-on-submit branch: submit_job
+            # Reproduce submit_and_wait_cycle_stage's terminal-on-submit branch: submit_job
             # sleeps 100 ms, then returns terminal. No poll call.
             ns_before_submit = time.monotonic_ns()
             time.sleep(0.1)

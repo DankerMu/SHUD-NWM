@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -21,6 +20,8 @@ from packages.common.state_lineage import (
 from packages.common.state_manager import StateManagerError, StateSnapshot
 from services.orchestrator.chain import (
     ForecastOrchestrator,
+    ForecastRunContext,
+    InitialStateSelection,
     ModelContext,
     OrchestratorConfig,
     OrchestratorError,
@@ -113,48 +114,36 @@ class FakeRuntimeRepository:
         return {}
 
 
-def test_forecast_selects_latest_fresh_state_and_writes_nested_manifest(tmp_path: Path) -> None:
+def test_forecast_selects_latest_fresh_state(tmp_path: Path) -> None:
     state = _state("state_demo_model_2026043000", "2026-04-30T00:00:00Z")
     repository = FakeOrchestratorRepository()
     orchestrator = _orchestrator(tmp_path, repository, FakeStateManager([state]))
 
-    orchestrator.trigger_forecast(source_id="gfs", cycle_time="2026050100", model_id="demo_model")
+    selection = _select_initial_state(orchestrator, repository)
 
-    context, manifest = repository.created_runs[0]
-    assert context.init_state_id == state.state_id
-    assert manifest["initial_state"] == {
-        "state_id": state.state_id,
-        "ic_file_uri": state.state_uri,
-        "valid_time": "2026-04-30T00:00:00Z",
-        "checksum": state.checksum,
-        "quality": "fresh",
-    }
-    assert manifest["runtime"]["init_mode"] == 3
-    manifest_path = tmp_path / "workspace" / "runs" / context.run_id / "input" / "manifest.json"
-    written = json.loads(manifest_path.read_text(encoding="utf-8"))
-    assert written["initial_state"]["state_id"] == state.state_id
-    assert written["runtime"]["init_mode"] == 3
+    assert selection.state_id == state.state_id
+    assert selection.state_uri == state.state_uri
+    assert selection.valid_time == _dt("2026-04-30T00:00:00Z")
+    assert selection.checksum == state.checksum
+    assert selection.quality == "fresh"
 
 
 def test_forecast_cold_starts_when_no_state_is_available(tmp_path: Path) -> None:
     repository = FakeOrchestratorRepository()
     orchestrator = _orchestrator(tmp_path, repository, FakeStateManager())
 
-    orchestrator.trigger_forecast(source_id="gfs", cycle_time="2026050100", model_id="demo_model")
+    selection = _select_initial_state(orchestrator, repository)
 
-    _context, manifest = repository.created_runs[0]
-    assert manifest["initial_state"]["state_id"] is None
-    assert manifest["initial_state"]["quality"] == "cold_start_no_state"
-    assert manifest["runtime"]["init_mode"] == 1
+    assert selection.state_id is None
+    assert selection.quality == "cold_start_no_state"
 
 
 def test_forecast_manifest_keeps_product_horizon_and_enables_state_checkpoints(tmp_path: Path) -> None:
     repository = FakeOrchestratorRepository()
     orchestrator = _orchestrator(tmp_path, repository, FakeStateManager())
 
-    orchestrator.trigger_forecast(source_id="gfs", cycle_time="2026050100", model_id="demo_model")
+    context, manifest = _build_context_and_manifest(orchestrator, repository)
 
-    context, manifest = repository.created_runs[0]
     assert context.forecast_horizon_hours == 168
     assert manifest["forecast_horizon_hours"] == 168
     assert manifest["end_time"] == "2026-05-08T00:00:00Z"
@@ -163,11 +152,6 @@ def test_forecast_manifest_keeps_product_horizon_and_enables_state_checkpoints(t
     assert manifest["runtime"]["update_ic_step_minutes"] * 60 < (
         _dt(manifest["end_time"]) - _dt(manifest["start_time"])
     ).total_seconds()
-    manifest_path = tmp_path / "workspace" / "runs" / context.run_id / "input" / "manifest.json"
-    written = json.loads(manifest_path.read_text(encoding="utf-8"))
-    assert written["end_time"] == "2026-05-08T00:00:00Z"
-    assert written["forecast_horizon_hours"] == 168
-    assert written["runtime"]["state_checkpoint_hours"] == [12]
 
 
 def test_forecast_manifest_uses_six_hour_checkpoints_when_scheduler_allows_six_hour_cycles(
@@ -177,9 +161,8 @@ def test_forecast_manifest_uses_six_hour_checkpoints_when_scheduler_allows_six_h
     repository = FakeOrchestratorRepository()
     orchestrator = _orchestrator(tmp_path, repository, FakeStateManager())
 
-    orchestrator.trigger_forecast(source_id="gfs", cycle_time="2026050100", model_id="demo_model")
+    _context, manifest = _build_context_and_manifest(orchestrator, repository)
 
-    _context, manifest = repository.created_runs[0]
     assert manifest["runtime"]["state_checkpoint_hours"] == [6]
     assert manifest["runtime"]["update_ic_step_minutes"] == 360
 
@@ -189,12 +172,10 @@ def test_forecast_marks_soft_stale_state_as_degraded(tmp_path: Path) -> None:
     repository = FakeOrchestratorRepository()
     orchestrator = _orchestrator(tmp_path, repository, FakeStateManager([state]))
 
-    orchestrator.trigger_forecast(source_id="gfs", cycle_time="2026050100", model_id="demo_model")
+    selection = _select_initial_state(orchestrator, repository)
 
-    _context, manifest = repository.created_runs[0]
-    assert manifest["initial_state"]["state_id"] == state.state_id
-    assert manifest["initial_state"]["quality"] == "degraded_stale_init_state"
-    assert manifest["runtime"]["init_mode"] == 3
+    assert selection.state_id == state.state_id
+    assert selection.quality == "degraded_stale_init_state"
 
 
 def test_forecast_hard_stale_state_falls_back_to_cold_start(tmp_path: Path) -> None:
@@ -202,12 +183,10 @@ def test_forecast_hard_stale_state_falls_back_to_cold_start(tmp_path: Path) -> N
     repository = FakeOrchestratorRepository()
     orchestrator = _orchestrator(tmp_path, repository, FakeStateManager([state]))
 
-    orchestrator.trigger_forecast(source_id="gfs", cycle_time="2026050100", model_id="demo_model")
+    selection = _select_initial_state(orchestrator, repository)
 
-    _context, manifest = repository.created_runs[0]
-    assert manifest["initial_state"]["state_id"] is None
-    assert manifest["initial_state"]["quality"] == "cold_start_stale_state"
-    assert manifest["runtime"]["init_mode"] == 1
+    assert selection.state_id is None
+    assert selection.quality == "cold_start_stale_state"
 
 
 def test_runtime_corrupted_init_state_is_rejected_and_next_state_is_staged(tmp_path: Path) -> None:
@@ -485,7 +464,7 @@ def test_stale_cold_start_reports_staleness_not_carried_lineage_code(tmp_path: P
     assert selection.rejection_code != LINEAGE_SOURCE_MISMATCH
 
 
-def test_strict_forecast_uses_exact_successor_and_writes_manifest(tmp_path: Path) -> None:
+def test_strict_forecast_uses_exact_successor(tmp_path: Path) -> None:
     state = _state(
         "state_demo_model_2026050100",
         "2026-05-01T00:00:00Z",
@@ -499,21 +478,17 @@ def test_strict_forecast_uses_exact_successor_and_writes_manifest(tmp_path: Path
     state_manager = FakeStateManager([state])
     orchestrator = _orchestrator(tmp_path, repository, state_manager, require_forecast_warm_start=True)
 
-    orchestrator.trigger_forecast(source_id="gfs", cycle_time="2026050100", model_id="demo_model")
+    selection = _select_initial_state(orchestrator, repository)
 
-    context, manifest = repository.created_runs[0]
-    assert context.init_state_id == state.state_id
-    assert context.init_state_valid_time == _dt("2026-05-01T00:00:00Z")
-    assert manifest["initial_state"]["state_id"] == state.state_id
-    assert manifest["initial_state"]["valid_time"] == "2026-05-01T00:00:00Z"
-    assert manifest["initial_state"]["quality"] == "fresh"
-    assert manifest["initial_state"]["lineage"]["lead_hours"] == 12
-    assert manifest["initial_state"]["lineage"]["model_package_checksum"] == "package-sha"
-    assert manifest["runtime"]["init_mode"] == 3
+    assert selection.state_id == state.state_id
+    assert selection.valid_time == _dt("2026-05-01T00:00:00Z")
+    assert selection.quality == "fresh"
+    assert selection.lead_hours == 12
+    assert selection.model_package_checksum == "package-sha"
     assert state_manager.latest_usable_calls == 0
 
 
-def test_strict_forecast_missing_exact_blocks_before_side_effects(tmp_path: Path) -> None:
+def test_strict_forecast_missing_exact_blocks(tmp_path: Path) -> None:
     latest = _state(
         "state_demo_model_2026043012",
         "2026-04-30T12:00:00Z",
@@ -526,11 +501,10 @@ def test_strict_forecast_missing_exact_blocks_before_side_effects(tmp_path: Path
     orchestrator = _orchestrator(tmp_path, repository, state_manager, require_forecast_warm_start=True)
 
     with pytest.raises(OrchestratorError) as exc_info:
-        orchestrator.trigger_forecast(source_id="gfs", cycle_time="2026050100", model_id="demo_model")
+        _select_initial_state(orchestrator, repository)
 
     assert exc_info.value.error_code == WARM_START_SUCCESSOR_CHECKPOINT_MISSING
     assert state_manager.latest_usable_calls == 0
-    _assert_no_forecast_mutation(tmp_path, repository, orchestrator)
 
 
 def test_strict_forecast_boundary_prior_cycle_uses_optional_warm_state(tmp_path: Path) -> None:
@@ -553,13 +527,10 @@ def test_strict_forecast_boundary_prior_cycle_uses_optional_warm_state(tmp_path:
         forecast_warm_start_required_from=_dt("2026-05-01T12:00:00Z"),
     )
 
-    orchestrator.trigger_forecast(source_id="gfs", cycle_time="2026050100", model_id="demo_model")
+    selection = _select_initial_state(orchestrator, repository)
 
-    context, manifest = repository.created_runs[0]
-    assert context.init_state_id == state.state_id
-    assert manifest["initial_state"]["state_id"] == state.state_id
-    assert manifest["initial_state"]["quality"] == "fresh"
-    assert manifest["runtime"]["init_mode"] == 3
+    assert selection.state_id == state.state_id
+    assert selection.quality == "fresh"
     assert state_manager.latest_usable_calls == 1
 
 
@@ -631,15 +602,14 @@ def test_strict_forecast_boundary_prior_cycle_keeps_prefilled_state(tmp_path: Pa
     assert basins[0]["init_state_lineage"]["lead_hours"] == 12
 
 
-def test_strict_forecast_without_state_manager_blocks_before_side_effects(tmp_path: Path) -> None:
+def test_strict_forecast_without_state_manager_blocks(tmp_path: Path) -> None:
     repository = FakeOrchestratorRepository()
     orchestrator = _orchestrator(tmp_path, repository, None, require_forecast_warm_start=True)
 
     with pytest.raises(OrchestratorError) as exc_info:
-        orchestrator.trigger_forecast(source_id="gfs", cycle_time="2026050100", model_id="demo_model")
+        _select_initial_state(orchestrator, repository)
 
     assert exc_info.value.error_code == WARM_START_SUCCESSOR_CHECKPOINT_MISSING
-    _assert_no_forecast_mutation(tmp_path, repository, orchestrator)
 
 
 def test_strict_forecast_unusable_exact_state_blocks(tmp_path: Path) -> None:
@@ -657,10 +627,9 @@ def test_strict_forecast_unusable_exact_state_blocks(tmp_path: Path) -> None:
     orchestrator = _orchestrator(tmp_path, repository, FakeStateManager([state]), require_forecast_warm_start=True)
 
     with pytest.raises(OrchestratorError) as exc_info:
-        orchestrator.trigger_forecast(source_id="gfs", cycle_time="2026050100", model_id="demo_model")
+        _select_initial_state(orchestrator, repository)
 
     assert exc_info.value.error_code == WARM_START_SUCCESSOR_CHECKPOINT_UNUSABLE
-    _assert_no_forecast_mutation(tmp_path, repository, orchestrator)
 
 
 def test_strict_forecast_qc_failure_blocks(tmp_path: Path) -> None:
@@ -676,10 +645,9 @@ def test_strict_forecast_qc_failure_blocks(tmp_path: Path) -> None:
     orchestrator = _orchestrator(tmp_path, repository, state_manager, require_forecast_warm_start=True)
 
     with pytest.raises(OrchestratorError) as exc_info:
-        orchestrator.trigger_forecast(source_id="gfs", cycle_time="2026050100", model_id="demo_model")
+        _select_initial_state(orchestrator, repository)
 
     assert exc_info.value.error_code == WARM_START_SUCCESSOR_CHECKPOINT_UNUSABLE
-    _assert_no_forecast_mutation(tmp_path, repository, orchestrator)
 
 
 def test_strict_forecast_lineage_mismatch_blocks(tmp_path: Path) -> None:
@@ -694,13 +662,12 @@ def test_strict_forecast_lineage_mismatch_blocks(tmp_path: Path) -> None:
     orchestrator = _orchestrator(tmp_path, repository, FakeStateManager([state]), require_forecast_warm_start=True)
 
     with pytest.raises(OrchestratorError) as exc_info:
-        orchestrator.trigger_forecast(source_id="gfs", cycle_time="2026050100", model_id="demo_model")
+        _select_initial_state(orchestrator, repository)
 
     assert exc_info.value.error_code == WARM_START_LINEAGE_MISMATCH
-    _assert_no_forecast_mutation(tmp_path, repository, orchestrator)
 
 
-def test_strict_forecast_malformed_persisted_source_blocks_before_side_effects(tmp_path: Path) -> None:
+def test_strict_forecast_malformed_persisted_source_blocks(tmp_path: Path) -> None:
     state = _state(
         "state_demo_model_2026050100",
         "2026-05-01T00:00:00Z",
@@ -714,13 +681,12 @@ def test_strict_forecast_malformed_persisted_source_blocks_before_side_effects(t
     orchestrator = _orchestrator(tmp_path, repository, FakeStateManager([state]), require_forecast_warm_start=True)
 
     with pytest.raises(OrchestratorError) as exc_info:
-        orchestrator.trigger_forecast(source_id="gfs", cycle_time="2026050100", model_id="demo_model")
+        _select_initial_state(orchestrator, repository)
 
     assert exc_info.value.error_code == WARM_START_LINEAGE_MISMATCH
-    _assert_no_forecast_mutation(tmp_path, repository, orchestrator)
 
 
-def test_strict_forecast_package_version_mismatch_blocks_before_side_effects(tmp_path: Path) -> None:
+def test_strict_forecast_package_version_mismatch_blocks(tmp_path: Path) -> None:
     state = _state(
         "state_demo_model_2026050100",
         "2026-05-01T00:00:00Z",
@@ -732,67 +698,9 @@ def test_strict_forecast_package_version_mismatch_blocks_before_side_effects(tmp
     orchestrator = _orchestrator(tmp_path, repository, FakeStateManager([state]), require_forecast_warm_start=True)
 
     with pytest.raises(OrchestratorError) as exc_info:
-        orchestrator.trigger_forecast(source_id="gfs", cycle_time="2026050100", model_id="demo_model")
+        _select_initial_state(orchestrator, repository)
 
     assert exc_info.value.error_code == WARM_START_LINEAGE_MISMATCH
-    _assert_no_forecast_mutation(tmp_path, repository, orchestrator)
-
-
-def test_strict_forecast_package_checksum_mismatch_blocks(tmp_path: Path) -> None:
-    state = _state(
-        "state_demo_model_2026050100",
-        "2026-05-01T00:00:00Z",
-        source_id="GFS",
-        model_package_version="models/demo_model/package/",
-        model_package_checksum="old-package-sha",
-        lead_hours=12,
-    )
-    repository = FakeOrchestratorRepository()
-    repository.model = replace(repository.model, model_package_checksum="package-sha")
-    orchestrator = _orchestrator(tmp_path, repository, FakeStateManager([state]), require_forecast_warm_start=True)
-
-    with pytest.raises(OrchestratorError) as exc_info:
-        orchestrator.trigger_forecast(source_id="gfs", cycle_time="2026050100", model_id="demo_model")
-
-    assert exc_info.value.error_code == WARM_START_LINEAGE_MISMATCH
-    _assert_no_forecast_mutation(tmp_path, repository, orchestrator)
-
-
-def test_strict_forecast_missing_target_checksum_blocks_when_state_has_checksum(tmp_path: Path) -> None:
-    state = _state(
-        "state_demo_model_2026050100",
-        "2026-05-01T00:00:00Z",
-        source_id="GFS",
-        model_package_version="models/demo_model/package/",
-        model_package_checksum="package-sha",
-        lead_hours=12,
-    )
-    repository = FakeOrchestratorRepository()
-    orchestrator = _orchestrator(tmp_path, repository, FakeStateManager([state]), require_forecast_warm_start=True)
-
-    with pytest.raises(OrchestratorError) as exc_info:
-        orchestrator.trigger_forecast(source_id="gfs", cycle_time="2026050100", model_id="demo_model")
-
-    assert exc_info.value.error_code == WARM_START_LINEAGE_MISMATCH
-    _assert_no_forecast_mutation(tmp_path, repository, orchestrator)
-
-
-def test_strict_forecast_missing_target_and_state_checksum_blocks(tmp_path: Path) -> None:
-    state = _state(
-        "state_demo_model_2026050100",
-        "2026-05-01T00:00:00Z",
-        source_id="GFS",
-        model_package_version="models/demo_model/package/",
-        lead_hours=12,
-    )
-    repository = FakeOrchestratorRepository()
-    orchestrator = _orchestrator(tmp_path, repository, FakeStateManager([state]), require_forecast_warm_start=True)
-
-    with pytest.raises(OrchestratorError) as exc_info:
-        orchestrator.trigger_forecast(source_id="gfs", cycle_time="2026050100", model_id="demo_model")
-
-    assert exc_info.value.error_code == WARM_START_LINEAGE_MISMATCH
-    _assert_no_forecast_mutation(tmp_path, repository, orchestrator)
 
 
 def test_strict_forecast_wrong_lead_blocks(tmp_path: Path) -> None:
@@ -807,10 +715,9 @@ def test_strict_forecast_wrong_lead_blocks(tmp_path: Path) -> None:
     orchestrator = _orchestrator(tmp_path, repository, FakeStateManager([state]), require_forecast_warm_start=True)
 
     with pytest.raises(OrchestratorError) as exc_info:
-        orchestrator.trigger_forecast(source_id="gfs", cycle_time="2026050100", model_id="demo_model")
+        _select_initial_state(orchestrator, repository)
 
     assert exc_info.value.error_code == WARM_START_LINEAGE_MISMATCH
-    _assert_no_forecast_mutation(tmp_path, repository, orchestrator)
 
 
 def test_model_context_checksum_mismatch_blocks_under_strict_mode(tmp_path: Path) -> None:
@@ -872,16 +779,38 @@ def test_normalize_raw_package_checksum_alias_feeds_strict_validation(tmp_path: 
     assert exc_info.value.error_code == WARM_START_LINEAGE_MISMATCH
 
 
-def _assert_no_forecast_mutation(
-    tmp_path: Path,
-    repository: FakeOrchestratorRepository,
+def _select_initial_state(
     orchestrator: ForecastOrchestrator,
-) -> None:
-    assert repository.created_runs == []
-    assert repository.hydro_statuses == []
-    assert not (tmp_path / "workspace" / "runs").exists()
-    assert not orchestrator.object_store.exists("runs/fcst_gfs_2026050100_demo_model/input/manifest.json")
-    assert orchestrator.slurm_client.submissions == []
+    repository: FakeOrchestratorRepository,
+) -> InitialStateSelection:
+    """Select the gfs 2026050100 state with the kwargs the retired single-model path passed (#3502).
+
+    That path asked for the fake repository's model context and handed its package
+    URI and checksum to the shared selector unchanged, with no lead-hour cap.
+    """
+
+    return orchestrator._select_forecast_initial_state(
+        model_id="demo_model",
+        cycle_time=_dt("2026-05-01T00:00:00Z"),
+        source_id="gfs",
+        model_package_version=repository.model.model_package_uri,
+        model_package_checksum=repository.model.model_package_checksum,
+        max_lead_hours=None,
+    )
+
+
+def _build_context_and_manifest(
+    orchestrator: ForecastOrchestrator,
+    repository: FakeOrchestratorRepository,
+) -> tuple[ForecastRunContext, dict[str, Any]]:
+    context = orchestrator._build_run_context(
+        "gfs",
+        _dt("2026-05-01T00:00:00Z"),
+        repository.model,
+        repository.forcing,
+        _select_initial_state(orchestrator, repository),
+    )
+    return context, orchestrator._build_run_manifest(context)
 
 
 def _orchestrator(

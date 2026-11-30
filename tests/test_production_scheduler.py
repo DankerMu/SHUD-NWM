@@ -60939,7 +60939,7 @@ def test_an_explicit_missing_forcing_repair_refuses_a_confirmed_candidate(
     policy used to reclassify into ``retry_repair_missing_forcing``.  That
     reclassified retry restarts at ``forcing``
     (``scheduler_candidates.py:2020-2021``) and the chain obeys it
-    (``chain_forecast_execution.py:173``), while the provenance stamp is written
+    (``chain_forecast_execution.py::_run_cycle_chain_stages``), while the provenance stamp is written
     only at a forecast-cohort reservation
     (``chain_forecast_orchestrator_cycle.py:673-684``) -- so whether that
     submission moves the count its confirmation is pinned to depends on whether
@@ -61601,14 +61601,14 @@ def test_the_sink_is_a_positive_forecast_check_over_the_stage_the_manifest_obeys
     "full_chain"`` -- under which that key is blanked -- is refused even though
     the evidence key reads ``forecast``.  Blanked is NOT "the chain runs from its
     first stage": ``_restart_stage_from_basins`` falls back to the manifest's
-    embedded ``state_evidence`` (``chain_runtime_utils.py:326-331``), which still
+    embedded ``state_evidence`` (``chain_runtime_utils.py::_restart_stage_from_basins``), which still
     names a stage, and ``test_the_stage_the_sink_guards_is_the_stage_the_run_manifest_carries``
     measures that it resolves ``forecast``.  The contract is not that the guard's
     stage equals the chain's; it is that every divergence refuses.
 
     ``restart_from_stage`` is deliberately NOT part of the check.  The manifest
     gives it no top-level key, and the chain's fallback reads it only through
-    ``restart_stage or restart_from_stage`` (``chain_runtime_utils.py:329``),
+    ``restart_stage or restart_from_stage`` (``chain_runtime_utils.py::_restart_stage_from_basins``),
     which short-circuits while ``restart_stage`` is truthy; once it is falsy the
     chain does read it, but the guard has already computed ``None`` and refused.
     """

@@ -1971,7 +1971,7 @@ def _apply_explicit_missing_forcing_repair_policy(
         # move the count that confirmation is pinned to or be refused before it
         # can submit -- there is no third kind.  This reclassification is the one
         # rewrite that can be neither: it restarts the retry at ``forcing``
-        # (``restart_stage`` below, obeyed by ``chain_forecast_execution.py:173``)
+        # (``restart_stage`` below, obeyed by ``chain_forecast_execution.py::_run_cycle_chain_stages``)
         # while the re-entry provenance is stamped ONLY at a forecast-cohort
         # reservation (``chain_forecast_orchestrator_cycle.py:673-684``), and the
         # stamp site cannot be moved -- ``accepted_submit_row_kind``

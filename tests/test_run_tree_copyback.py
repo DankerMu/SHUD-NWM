@@ -1631,7 +1631,7 @@ def test_run_tree_copyback_lock_timeout_raises_this_lanes_own_error_type(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """`chain_forecast_execution.py:953` catches only `RunTreeCopybackError`."""
+    """`chain_forecast_execution.py::_copyback_stage_run_trees` catches only `RunTreeCopybackError`."""
 
     object_root = tmp_path / "object-store"
     copyback_root = tmp_path / "shared-object-store"
@@ -1820,7 +1820,7 @@ def test_run_tree_copyback_unsafe_lock_file_raises_the_distinct_unsafe_code(tmp_
 
     Narrowing that arm to `CopybackLockTimeout` would let a bare
     `CopybackLockError` escape as a foreign type past
-    `chain_forecast_execution.py:953`, and every timeout test would stay green.
+    `chain_forecast_execution.py::_copyback_stage_run_trees`, and every timeout test would stay green.
     A mode-`0o644` lock file is a real tamper that raises the base class.
     """
 

@@ -2,41 +2,13 @@
 
 ## Purpose
 
-How a forecast cycle runs as a chain of Slurm stages: stage templates and dependencies, job tracking and event logging, the end-to-end trigger, fail-closed terminal handling, duplicate-submission and reconciliation-pending deferral, retry and resume identity, and what a gateway-bound task payload may carry.
+How a forecast cycle runs as a chain of Slurm stages: stage order and dependencies, pipeline job records and events, the gateway HTTP contract, fail-closed terminal handling, duplicate-submission and reconciliation-pending deferral, retry and resume identity, and what a gateway-bound task payload may carry.
 
 ## Requirements
-
-### Requirement: Stage template definition
-
-The job chain orchestrator SHALL define exactly 5 sbatch templates, one per pipeline stage. Each template MUST specify the script path, resource requirements, environment variables, and output/error log paths. Templates MUST be parameterized by cycle_time, basin_id, and run_id.
-
-#### Scenario: All five sbatch templates are defined
-
-- **WHEN** the orchestrator initializes for a forecast cycle
-- **THEN** exactly 5 sbatch templates MUST be available: `download_gfs.sbatch`, `convert_canonical.sbatch`, `produce_forcing.sbatch`, `run_shud_forecast.sbatch`, `parse_output.sbatch`
-- **THEN** each template MUST be a valid sbatch script with `#!/bin/bash` header and `#SBATCH` directives
-
-#### Scenario: Templates are parameterized with cycle and run context
-
-- **WHEN** a template is rendered for a specific cycle
-- **THEN** the template MUST accept parameters: `cycle_time`, `basin_id`, `run_id`, and `workspace_dir`
-- **THEN** the rendered script MUST substitute these parameters into environment variables and file paths
-- **THEN** the output log path MUST follow the pattern `logs/{run_id}/{stage_name}.out`
-
-#### Scenario: Templates define stage-specific resource requirements
-
-- **WHEN** a template is rendered
-- **THEN** each template MUST include `#SBATCH --job-name={stage_name}_{run_id}`
-- **THEN** each template MUST include `#SBATCH --output` and `#SBATCH --error` directives pointing to distinct log files
-- **THEN** the Mock Slurm Gateway MUST accept these directives without validation errors
-
----
 
 ### Requirement: Dependency chain orchestration
 
 The per-stage cycle executor (`orchestrate_cycle`) SHALL use LAZY submission to execute the stages of a forecast cycle in strict sequential order: only the first stage is submitted initially, and each subsequent stage is started only after the previous stage reaches a terminal status that lets the chain advance ("Cycle-stage terminal handling is fail-closed"). The stage list is the one `dependency-chain-automation` states ("Six-stage lazy submit orchestration"): the six stages of `M3_STAGES`, starting at `convert`, or the shorter chain a configured terminal stage cuts with `stages_through`. Downloading source data is not a stage of the chain. The chain MUST be linear with no branching between stages; a stage that is a job array runs its tasks in parallel inside that one submission. The orchestrator MUST NOT pre-submit all stages with `--dependency=afterok`.
-
-The requirements of this capability that count five stages or name `download_gfs` describe the M1 chain; they do not constrain `orchestrate_cycle`.
 
 #### Scenario: Stages are submitted lazily in correct order
 
@@ -55,7 +27,7 @@ The requirements of this capability that count five stages or name `download_gfs
 - **WHEN** any stage in the chain transitions to `failed` status
 - **THEN** the orchestrator MUST NOT submit any subsequent stages
 - **THEN** the cycle's `met.forecast_cycle` status MUST be set to the failing stage's `failed_*` state, with an `error_code` and `error_message` that identify the stage: the job's own when it reported them, else `<JOB_TYPE>_<STATUS>` and `Stage <stage> ended with <status>.`
-- **THEN** the failure is recorded in `ops.pipeline_event` with `entity_type='pipeline_job'`, the failing stage's `entity_id` and `status_to='failed'`: as a `status_change` event with `status_from` (previous status) when polling observed the transition, or as a `timeout` event when the poll timed out. A job that is already terminal at submit has its status on the `submission` event instead, except that with accepted-submit reconcile that event records `submitted` and the terminal status is applied by reconcile
+- **THEN** the failure is recorded in `ops.pipeline_event` with `entity_type='pipeline_job'`, the failing stage's `entity_id` and `status_to='failed'`: as a `status_change` event with `status_from` (previous status) when polling observed the transition, or as a `timeout` event when the poll timed out. A job that is already terminal at submit has its status on the `submission` event instead, except that with accepted-submit reconcile that event records `submitted` and the terminal status is applied by the terminal projection
 - **THEN** a `status_change` event that fails to write MUST NOT change the outcome: the status write has already landed and the event is evidence only
 
 #### Scenario: Array stages fan out inside one submission per stage
@@ -65,128 +37,6 @@ The requirements of this capability that count five stages or name `download_gfs
 - **THEN** `publish` MUST be one single-job submission, or no submission when `NHMS_PUBLISHED_ARTIFACT_ROOT` is set and it runs inside the orchestrator
 - **THEN** two stages of one cycle MUST NOT run at the same time: the only parallelism is between the tasks of one array stage
 - **THEN** a cycle that succeeds without a retry MUST make at most one submission per stage of its chain, submitted lazily
-
----
-
-### Requirement: Pipeline job tracking
-
-The orchestrator SHALL write one `ops.pipeline_job` record per stage per cycle. Each record MUST track the `slurm_job_id`, `job_type`, status, log URI, and timing information (`submitted_at`, `started_at`, `finished_at`) to enable monitoring and debugging.
-
-#### Scenario: Pipeline job record is created on submission
-
-- **WHEN** a stage job is submitted to the Slurm Gateway
-- **THEN** an `ops.pipeline_job` record MUST be inserted with:
-  - `job_type`: one of `download`, `canonical`, `forcing`, `forecast`, `parse`
-  - `slurm_job_id`: the mock job ID returned by the gateway (e.g., `mock_1001`)
-  - `status`: `submitted`
-  - `log_uri`: S3 URI to the expected log file
-  - `submitted_at`: UTC timestamp of submission
-  - `started_at`: NULL (not yet started)
-  - `finished_at`: NULL (not yet finished)
-
-#### Scenario: Pipeline job record is updated on status change
-
-- **WHEN** the gateway reports a job status change (e.g., `submitted` → `running`)
-- **THEN** the corresponding `ops.pipeline_job` record MUST be updated with the new `status`
-- **THEN** `started_at` MUST be set when status transitions to `running`
-- **THEN** `finished_at` MUST be set when status reaches a terminal state (`succeeded`, `failed`, `cancelled`)
-
-#### Scenario: All five stages produce pipeline job records for a complete run
-
-- **WHEN** a forecast cycle completes successfully end-to-end
-- **THEN** exactly 5 `ops.pipeline_job` records MUST exist for that pipeline
-- **THEN** all 5 records MUST have `status = succeeded`
-- **THEN** each record MUST have non-NULL `submitted_at`, `started_at`, and `finished_at`
-
----
-
-### Requirement: Pipeline event logging
-
-The orchestrator SHALL write an `ops.pipeline_event` record for every status transition of every stage. Events provide an immutable audit trail of pipeline execution.
-
-#### Scenario: Status transition generates an event
-
-- **WHEN** a pipeline job transitions from one status to another (e.g., `submitted` → `running`)
-- **THEN** an `ops.pipeline_event` record MUST be inserted with:
-  - `entity_type`: the type of entity (e.g., `pipeline_job` or `hydro_run`)
-  - `entity_id`: the identifier of the entity (e.g., the pipeline_job ID or the hydro_run ID)
-  - `event_type`: the type of event (e.g., `status_change`)
-  - `status_from`: the previous status (NULL for initial submission)
-  - `status_to`: the new status
-  - `created_at`: UTC timestamp of the transition
-  - `message`: optional human-readable description
-
-#### Scenario: Complete successful pipeline generates correct event count
-
-- **WHEN** a 5-stage pipeline completes successfully
-- **THEN** at least 10 `ops.pipeline_event` records MUST exist (2 transitions per stage: `submitted→running`, `running→succeeded`)
-- **THEN** events MUST be ordered by `created_at` ascending
-
-#### Scenario: Failure event includes diagnostic information
-
-- **WHEN** a stage transitions to `failed`
-- **THEN** the `ops.pipeline_event` record MUST include a `message` field with the error description
-- **THEN** the `message` MUST include the stage name and the mock gateway error code (if available)
-
----
-
-### Requirement: End-to-end cycle trigger
-
-The orchestrator SHALL provide a single entry point that accepts a cycle_time and basin_id and triggers the full 5-stage chain from cycle discovery through `river_timeseries` ingestion. This is the primary interface for M1 forecast execution.
-
-#### Scenario: Single trigger starts the full pipeline
-
-- **WHEN** `trigger_forecast(cycle_time="2026050700", basin_id="changjiang_demo")` is called
-- **THEN** the orchestrator MUST create a `hydro.hydro_run` record with `status="created"` (run_id e.g., `fcst_gfs_2026050700_changjiang_demo_shud_v12`)
-- **THEN** the orchestrator MUST prepare the workspace and update status to `staged`
-- **THEN** the orchestrator MUST render the stage 1 sbatch template and submit it
-- **THEN** the `hydro.hydro_run` status MUST transition to `submitted` after stage 1 is submitted
-- **THEN** the orchestrator MUST lazily submit each subsequent stage only after the previous stage succeeds
-- **THEN** as each stage runs, the Slurm gateway updates status to `running`
-
-#### Scenario: Pipeline completion updates hydro_run to parsed
-
-- **WHEN** the final stage (`parse_output`) completes with `succeeded` status
-- **THEN** the `hydro.hydro_run` record MUST be updated to `status="parsed"`
-- **THEN** `hydro.river_timeseries` MUST contain forecast flow data (variable `q_down`) for the cycle's river segments
-
-#### Scenario: Duplicate trigger for same cycle is rejected
-
-- **WHEN** `trigger_forecast()` is called with a cycle_time and basin_id that already has an active (non-terminal) pipeline
-- **THEN** the orchestrator MUST return an error indicating the pipeline is already in progress
-- **THEN** no duplicate jobs MUST be submitted
-
----
-
-### Requirement: Mock gateway integration
-
-The orchestrator SHALL submit all jobs through the Mock Slurm Gateway when `slurm_gateway.backend = mock`. The integration MUST use the gateway's HTTP API for job submission, status polling, and log retrieval.
-
-#### Scenario: Jobs are submitted via Mock Gateway HTTP API
-
-- **WHEN** the orchestrator submits a stage job
-- **THEN** it MUST call `POST /api/v1/slurm/jobs` on the Mock Slurm Gateway
-- **THEN** the request body MUST include `run_id`, `model_id`, and the rendered sbatch script content
-- **THEN** the returned job ID (e.g., `mock_1001`) MUST be stored as `slurm_job_id` in `ops.pipeline_job`
-
-#### Scenario: Status polling uses Mock Gateway endpoint
-
-- **WHEN** the orchestrator checks job progress
-- **THEN** it MUST call `GET /api/v1/slurm/jobs/{job_id}` on the Mock Slurm Gateway
-- **THEN** the returned status MUST be used to update `ops.pipeline_job` and generate `ops.pipeline_event` records
-
-#### Scenario: Mock gateway delays are respected
-
-- **WHEN** the Mock Gateway is configured with `delay_to_running_seconds=2` and `delay_to_succeeded_seconds=5`
-- **THEN** the orchestrator MUST poll at a configurable interval (default 1 second) until the job reaches a terminal state
-- **THEN** the orchestrator MUST NOT assume instant completion
-- **THEN** the total pipeline duration MUST reflect the sum of mock delays across all 5 stages
-
-#### Scenario: Log retrieval uses Mock Gateway endpoint
-
-- **WHEN** a stage job reaches a terminal state
-- **THEN** the orchestrator MUST call `GET /api/v1/slurm/jobs/{job_id}/logs` to retrieve mock log output
-- **THEN** the log content MUST be uploaded to the `log_uri` specified in `ops.pipeline_job`
 
 ### Requirement: Cycle-stage terminal handling is fail-closed
 
@@ -496,3 +346,96 @@ The orchestrator SHALL remove `station_bindings` and `stations` from `resource_p
 - **WHEN** an entry has no `resource_profile`, a non-mapping `resource_profile`, no `direct_grid_forcing`, a non-mapping `direct_grid_forcing`, or a `direct_grid_forcing` mapping with neither `station_bindings` nor `stations`
 - **THEN** its gateway entry equals the input entry without `state_evidence`
 - **AND** its `resource_profile` value is the same object as the input entry's
+
+### Requirement: Pipeline job records
+
+The cycle executor (`orchestrate_cycle`) SHALL keep one pipeline job record per stage per attempt of a cycle in the orchestration repository (on the compute role the file orchestration journal; node-27's `ops.pipeline_job` is its projection, see `pipeline-job-persistence`): `job_<run_id>_<stage>` for the first attempt, `job_<run_id>_<stage>_retry_<n>` for a retry ("Cycle-stage retry attempt numbering SHALL use the last retry suffix"). A job-array stage has one master record for the whole array; on the forecast stage with accepted-submit reconcile the terminal projection also writes one record per array task (`job_<task_run_id>_forecast_reconciled_<master_slurm_job_id>_<task_id>`, where `<task_run_id>` is that basin's hydro run id, not the cycle's `<run_id>`). Each record MUST carry `job_type`, `stage`, the status, the log URI, and `submitted_at`, `started_at` and `finished_at`. `slurm_job_id` is set once the gateway accepts the submission, or once the exact-comment reconcile binds an ambiguous submission (`local` for a publish stage run inside the orchestrator), and stays NULL on a `submission_failed` record. `job_type` MUST be the stage's job type in `M3_STAGES`: `convert_canonical`, `produce_forcing_array`, `run_shud_forecast_array`, `parse_output_array`, `save_state_snapshot_array` or `publish_tiles`.
+
+#### Scenario: Record is bound when the gateway accepts the submission
+
+- **WHEN** the Slurm gateway accepts the submission of a stage's job
+- **THEN** the stage's record MUST hold the `slurm_job_id` the gateway returned, and the stage's `job_type` and `stage`
+- **THEN** its status MUST be the status the gateway reported, with the gateway's `submitted` recorded as `pending`, except as the last bullet states
+- **THEN** `submitted_at` MUST be the gateway's submit time, or the current UTC time when the gateway gave none, and `started_at` MUST be the gateway's value, NULL when it gave none
+- **THEN** on the forecast stage with accepted-submit reconcile, an array that is already terminal at submit MUST be recorded as `submitted` with no `finished_at`; its next status is written by the terminal projection (a terminal status, or `reconcile_unverified` when the projection is deferred)
+
+#### Scenario: Record follows the status a poll observes
+
+- **WHEN** a poll of the gateway observes a status that differs from the one last seen, other than a terminal status of an array stage
+- **THEN** the record's status MUST be updated to it, with the `started_at` the gateway reported, unless the repository keeps a different status ("Pipeline events", scenario "Observed transition")
+- **THEN** a terminal status of a single-job stage MUST be written with the gateway's `finished_at`
+- **THEN** a terminal status (`succeeded`, `partially_failed`, `failed`, `cancelled`, `submission_failed`, `reservation_lost`, `permanently_failed`) ends the polling of that job
+- **THEN** `log_uri` MUST be written only with a terminal status, or with `reconcile_unverified` on the forecast stage under accepted-submit reconcile (its poll timeout, or a terminal projection deferred because the task accounting is incomplete or fails identity validation), and only after the job's log has been published; it stays NULL when publication fails or the gateway reports `log_tree_present: false`
+
+#### Scenario: A job-array stage's terminal status is not the gateway's master status
+
+- **WHEN** a poll observes a terminal status for the job of an array stage
+- **THEN** the poll MUST NOT write that status to the record
+- **THEN** once the array's task results are read, the record's status MUST be their aggregate, or, on the forecast stage with accepted-submit reconcile, the outcome of the terminal projection
+
+---
+
+### Requirement: Pipeline events
+
+The cycle executor SHALL write a pipeline event to the orchestration repository (projected to `ops.pipeline_event` on node-27) when a stage's job is submitted and for every status transition a poll observes and persists. An event of a stage's job MUST carry `entity_type = 'pipeline_job'`, the pipeline job id as `entity_id`, `status_from`, `status_to` and, except for the forecast projection's per-task `array_task_reconciled` events, a `message`. A transition that no poll observes has no event: a job seen `pending` and then `succeeded` has no `running` event.
+
+#### Scenario: Submission event
+
+- **WHEN** the gateway accepts a stage's submission, or a publish stage starts inside the orchestrator
+- **THEN** one `submission` event MUST be written with `status_from` NULL and `status_to` the status recorded for the job at that point
+- **THEN** a single-job stage that is already terminal at submit has its terminal status on this event and no `status_change` event
+- **THEN** on the forecast stage with accepted-submit reconcile, an array that is already terminal at submit has `submitted` on this event
+- **WHEN** the gateway rejects a submission
+- **THEN** a `submission` event MUST be written with `status_to = 'submission_failed'`
+- **WHEN** the gateway call of the `forcing` or `forecast` stage was entered and its outcome is not a proven rejection
+- **THEN** a `submission_ambiguous` event (`status_from` and `status_to` both `reserved`) MUST be written instead of a `submission` event, and the record stays `reserved` with no `slurm_job_id`
+- **THEN** for every other stage an ambiguous outcome is recorded as a rejected submission (`submission_failed`), with error code `STATE_SAVE_SUBMIT_AMBIGUOUS` on `state_save_qc`
+
+#### Scenario: Observed transition
+
+- **WHEN** a poll observes a status that differs from the one last seen, other than a terminal status of an array stage, and the repository persists that status
+- **THEN** one `status_change` event MUST be written with `status_from` the previous status and `status_to` the new one
+- **THEN** a `status_change` event that fails to write MUST NOT change the outcome: the status write has already landed and the event is evidence only
+- **WHEN** the repository keeps a different status than the one observed (a record that is already `succeeded`, `failed`, `cancelled` or `permanently_failed`)
+- **THEN** no event is written for the observation, and polling of that job ends when the kept status is terminal, else continues from it
+- **THEN** on the forecast stage under accepted-submit reconcile, a status write that no longer matches the record MUST fail with `ACCEPTED_SUBMIT_RUNTIME_TRANSITION_CONFLICT`
+
+#### Scenario: Failure event of a polled job
+
+- **WHEN** a poll observes `failed` for a single-job stage
+- **THEN** the `status_change` event's `message` MUST be `<stage> failed: <error_code> <error_message>`, where `<error_code>` is the gateway's or `UNKNOWN`, and `<error_message>` is the gateway's, redacted, or `No error message provided.`
+- **THEN** an array stage's terminal event and a local publish stage's completion event carry their own messages, not this one
+
+#### Scenario: Poll deadline
+
+- **WHEN** the job deadline passes with every status query answered and the job not terminal
+- **THEN** a `timeout` event MUST be written with `details.error_code = 'SLURM_JOB_TIMEOUT'` and the record becomes `failed`, except that on the forecast stage with accepted-submit reconcile a `reconcile_unverified` event is written and the record becomes `reconcile_unverified`
+- **WHEN** the job deadline passes and at least one status query had failed
+- **THEN** no status write and no event MUST be made, and the stage result is unverified with `SLURM_STATUS_QUERY_UNAVAILABLE`
+
+---
+
+### Requirement: Slurm gateway HTTP integration
+
+The cycle executor SHALL submit jobs, poll their status, read array task results and fetch logs only through the Slurm gateway's HTTP API. The one direct Slurm access it makes is the exact-comment reconcile (`sacct`, `scontrol`, `sacctmgr`) of an ambiguous forcing submit. Which backend runs the jobs (`mock` or `slurm`) is a setting of the gateway service (`SLURM_GATEWAY_BACKEND`) and MUST NOT change what the orchestrator sends. The orchestrator MUST NOT render sbatch scripts: it sends a job type and a manifest, and the gateway renders the template mapped to that job type.
+
+#### Scenario: Submission endpoints
+
+- **WHEN** the orchestrator submits the job of a single-job stage
+- **THEN** it MUST call `POST /api/v1/slurm/jobs` with a body that carries `run_id`, `model_id`, `job_type` and `manifest`
+- **WHEN** the orchestrator submits a job-array stage
+- **THEN** it MUST call `POST /api/v1/slurm/job-arrays` with a body that carries `job_type`, `cycle_id`, `stage_name`, `tasks` and `manifest`
+- **THEN** in both cases the job id the gateway returns MUST be stored as the record's `slurm_job_id`
+
+#### Scenario: Status polling
+
+- **WHEN** the orchestrator waits for a submitted job
+- **THEN** it MUST call `GET /api/v1/slurm/jobs/{job_id}` every `poll_interval_seconds` (default 30 seconds; `ORCHESTRATOR_POLL_INTERVAL_SECONDS`, floored at 1 second when read from the environment) until the job is terminal or `job_timeout_seconds` (default 3600; `ORCHESTRATOR_JOB_TIMEOUT_SECONDS`) has passed
+- **THEN** a status query that fails MUST be retried at the next poll until that deadline
+- **THEN** a job that is already terminal in the submit response MUST NOT be polled
+
+#### Scenario: Log retrieval
+
+- **WHEN** a stage's job, a single job or an array's master job, reaches a terminal status, or its poll times out with every status query answered, and no log has been published for it yet
+- **THEN** the orchestrator MUST call `GET /api/v1/slurm/jobs/{job_id}/logs` with that job id and write the content to the stage's log location before `log_uri` is set on the record
+- **THEN** when the gateway reports `log_tree_present: false`, nothing is written and no `log_uri` is set
