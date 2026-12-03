@@ -91,7 +91,7 @@ w2 上的进程走 NFS，两边会同时拿到同一把锁。实测见
     `root:root`、`0000`。scheduler pass 是 user 单元，不受 slurmd drop-in 约束，它在提交前就往
     `workspace/runs/<run_id>/input/` 写；未挂载时这次写入现在直接报 `Permission denied`，不会被后来的
     挂载盖住。root 仍能在这个目录上挂载（已用探针目录在两台主机上演练）。
-  - 还没证明的：w2 关机时 w3 的 slurmd 确实不起。这只有冷启动演练能验证（第 7 节）。
+  - 还没证明的：w2 关机时 w3 的 slurmd 确实不起。2026-12-03 的演练是逐台重启，没有做这一轮（第 7 节）。
 - **w2 关 SMT**（#3384，2026-11-26）。w2 原来开着超线程（w3 的在固件里关着），解释器类单线程代码因此
   慢 2.2–2.9 倍；关掉后两台基准一致。之前把 forcing 在 w2 上慢一倍读成"IO 局部性"是错的：时间落在
   user CPU 上，不是 IO 等待。
@@ -103,8 +103,8 @@ w2 上的进程走 NFS，两边会同时拿到同一把锁。实测见
   - 运行时：`/sys/devices/system/cpu/smt/control` 为 `off`；开机时由 `/etc/tmpfiles.d/nwm-smt-off.conf`
     写入（仓库副本见第 4 节）。`slurm.conf` 里 w2 的节点定义是 `CPUs=40 ... ThreadsPerCore=1`，两台主机的
     `slurm.conf` 必须一致。
-  - **w2 每次重启后看 `cat /sys/devices/system/cpu/smt/active`，应为 0。** drop-in 的写入已实测，
-    重启后是否保持还没有验证过。为 1 时 w2 会回到慢的状态；这时 Slurm 怎么对待多出来的线程没有测过。
+  - **w2 每次重启后看 `cat /sys/devices/system/cpu/smt/active`，应为 0。** 2026-12-03 的重启（同时换了
+    内核）之后是 0，`nproc` 为 40。为 1 时 w2 会回到慢的状态；这时 Slurm 怎么对待多出来的线程没有测过。
   - 回滚：删掉 drop-in、向 `smt/control` 写 `on`、两台主机把节点定义改回 `ThreadsPerCore=2`，在 pass
     边界重启 slurmctld 和两台 slurmd。
 - **w3 ⇄ w2 互相依赖**：w3 上的作业要用 w2 导出的 runs，w2 要用 w3 导出的 scratch。任一台
@@ -193,22 +193,39 @@ Slurm 作业和定时器共用：日常禁止在这里同步或重建环境；�
 
 ## 7. 冷启动
 
-**两台主机在最终布局下还没有做过冷启动演练**（`uptime -s`：w3 2026-11-20T07:50Z、w2 2026-11-20T07:40Z，都早于 2026-11-23 的切换）。下面是按
-单元依赖推出的预期顺序和检查清单，第一次真实重启时要逐项核对并回填本节。
+**2026-12-03 做过一次逐台重启的演练**（先 w2 后 w3，同时换到内核 6.8.0-151），回执见
+`docs/runbooks/receipts/2026-12-03-w2-w3-cold-boot-drill.md`。两台各在约一分半钟内回到完整服务状态，
+不需要手工处理。下面的顺序里，标"已观察"的是那次演练看到的，其余仍是按单元依赖推出的预期。
 
-预期：
+顺序：
 
-1. 两台主机各自起 `nfs-server`、`munge`、`chrony`；w3 另起 MariaDB、`slurmdbd`、`slurmctld`。
-2. 导出方自己的 loopback 挂载等 `nfs-server`；对方的导出此时可能还不可达，`nofail` 让开机继续。
-3. `nhms-mounts-ensure.timer` 每 2 min 重试挂载并拉起 slurmd。
+1. 两台主机各自起 `nfs-server`、`munge`、`chrony`；w3 另起 MariaDB、`slurmdbd`、`slurmctld`
+   （已观察：w3 开机后约 10 s 内全部起来，slurmd 紧随其后）。
+2. 导出方自己的 loopback 挂载等 `nfs-server`；对方的导出此时可能还不可达，`nofail` 让开机继续
+   （逐台重启时对方一直在，挂载一次到位；"对方不可达"这一支没有观察到）。
+3. `nhms-mounts-ensure.timer` 每 2 min 重试挂载并拉起 slurmd（已观察到它开机后按时运行并成功；
+   演练中没有需要它补的挂载）。
 4. w3 上生产用户的 user manager 因 linger 自动起来，`nhms-slurm-gateway.service`
-   （`Restart=on-failure`）和各定时器随之启动；scheduler 定时器 `OnBootSec=2min`。
+   （`Restart=on-failure`）和各定时器随之启动（已观察：gateway 一次起来，9 个 `nhms-*` 定时器都有
+   下一次触发时间）。scheduler 定时器在 user manager 起来后约 30 s 触发第一趟 pass
+   （`OnActiveSec=30s` 先于 `OnBootSec=2min` 到）。
+
+逐台重启的做法（演练用的顺序）：
+
+- 只在 pass 边界动手：没有在跑的 pass，Slurm 队列为空（含 `yd-*`），不取消任何作业。
+- 重启 w2 之前停 w3 的 scheduler 定时器，w2 回来、runs 可读之后再恢复：w2 停机时 pass 会挂在 runs 的
+  `hard` 挂载上。stall 探针（`*:03/15`，另有 60 s 随机延迟）看到定时器停着会发真实告警邮件，所以
+  等一趟探针跑完再停，并在下一趟之前恢复；演练中 w2 从发出重启到可登录是 1 分 53 秒。
+- 检查 runs 是否可读要用生产用户或 root，操作账号对该目录没有权限。
+- w3 自己重启前同样停定时器；它是 enabled 的，开机后自己起来。
+- w2 停机短于 `SlurmdTimeout`（300 s）时节点状态一直是 `idle`；更久会被标成 down，
+  `ReturnToService=2` 让它在 slurmd 重新注册后自动回来。
 
 检查：
 
 - `findmnt -t nfs4`：w3 三处、w2 五处挂载齐全，`/scratch` 本身**不是**挂载点，且 runs 的来源在两台
   主机上都是 w2 的导出。w2 还没起来时，w3 的 slurmd 应当不起、`workspace/runs` 挂载点下面没有新文件
-  （第 3 节；这一条还没有在真实重启中验证过）。
+  （第 3 节；这一条还没有在真实重启中验证过，2026-12-03 的演练没有做"w2 不在"那一轮）。
 - w2：`cat /sys/devices/system/cpu/smt/active` 为 0；`systemctl is-enabled user@1103.service` 为
   `masked`，`loginctl list-users` 里没有生产用户。
 - 两台各跑一次第 4 节的 `sha256sum -c --strict`。
@@ -218,7 +235,10 @@ Slurm 作业和定时器共用：日常禁止在这里同步或重建环境；�
   state-index 维护项）都有下一次触发时间。
 - 可能要手动处理的：user manager 先于 `/scratch/frd_muziyao` 挂载起来时，读
   `EnvironmentFile` 的单元第一次会失败——gateway 会自动重试，定时器触发的单元等下一次触发；
-  若 `--failed` 里留有残项，`systemctl --user reset-failed` 后手动 `start`。
+  若 `--failed` 里留有残项，`systemctl --user reset-failed` 后手动 `start`。2026-12-03 的演练里
+  没有出现这种情况（没有失败单元），两台同时冷启动时仍可能出现。
+- 重启会让待生效的内核和库升级一起生效（`/var/run/reboot-required`）。重启前看一眼它和
+  `/boot` 里新内核的 initrd；旧内核留在 GRUB 里作回退，但选它需要控制台。
 
 ## 8. Bring-up 时踩到的缺口
 
