@@ -13,6 +13,7 @@ import {
   normalizeOverviewBasins,
   normalizeOverviewSummary,
   type ActiveCycleValidTimesOverride,
+  type ApiBasin,
   type ApiBasinVersion,
   type ApiHydroRun,
   type ApiLayer,
@@ -212,16 +213,43 @@ async function fetchPrecipIndex(source: 'gfs' | 'ifs', cycle: string): Promise<P
   })
 }
 
+/** `GET /api/v1/basins` 的页长：响应不带总数，页长不足是唯一的末页信号。 */
+export const BASIN_LIST_PAGE_LENGTH = 200
+/** 页数上限：触顶仍满页 = 服务端（或代理）忽略了 offset，或清单超出预期，整个清单失败。 */
+export const BASIN_LIST_MAX_PAGES = 10
+
+/**
+ * 逐页取全流域清单，整体是**一个** `cached()` 条目（两阶段共用一次取数；失败不落缓存）。
+ * 任一页失败 / 变形即整体 reject（不返回已取到的页）；页数触顶仍满页 → 普通 Error（暂不可用，
+ * 不是形状错误）。`offset` 分页不是快照，跨页按 `basin_id` 去重、保留首次出现。
+ */
 async function fetchBasins() {
-  return cached(
-    cacheKey('/api/v1/basins', { limit: 200, offset: 0, hasDisplayProduct: true }),
-    () =>
-      getApi<unknown>(
-        '/api/v1/basins',
-        { params: { query: { limit: 200, offset: 0, has_display_product: true } } },
-        '获取流域列表失败',
-      ).then(validateBasins),
-  )
+  return cached(cacheKey('/api/v1/basins', { limit: 200, offset: 0, hasDisplayProduct: true }), async () => {
+    const basins: ApiBasin[] = []
+    const seen = new Set<string>()
+    for (let page = 1; ; page += 1) {
+      const rows = validateBasins(
+        await getApi<unknown>(
+          '/api/v1/basins',
+          {
+            params: {
+              query: { limit: BASIN_LIST_PAGE_LENGTH, offset: (page - 1) * BASIN_LIST_PAGE_LENGTH, has_display_product: true },
+            },
+          },
+          '获取流域列表失败',
+        ),
+      )
+      for (const row of rows) {
+        if (seen.has(row.basin_id)) continue
+        seen.add(row.basin_id)
+        basins.push(row)
+      }
+      if (rows.length < BASIN_LIST_PAGE_LENGTH) return basins
+      if (page === BASIN_LIST_MAX_PAGES) {
+        throw new Error(`流域清单超过分页上限（${BASIN_LIST_MAX_PAGES} 页 × ${BASIN_LIST_PAGE_LENGTH} 条）`)
+      }
+    }
+  })
 }
 
 async function fetchBasinVersions(basinId: string) {

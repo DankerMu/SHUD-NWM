@@ -208,7 +208,7 @@ export function M11StationForcingPopup({
       />
 
       {!basinId ? (
-        <M11PopupEmpty testId="m11-station-popup-no-product">请选择流域</M11PopupEmpty>
+        <M11PopupEmpty testId="m11-station-popup-no-product">未能确定该站点所属流域，暂无数据</M11PopupEmpty>
       ) : !initialSource ? (
         <M11PopupEmpty testId="m11-station-popup-no-product">等待 GFS/IFS 源解析后加载 station-series</M11PopupEmpty>
       ) : showInitialLoading ? (

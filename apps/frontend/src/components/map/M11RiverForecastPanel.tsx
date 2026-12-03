@@ -355,7 +355,7 @@ export function M11RiverForecastPanel({
               ))}
             </ul>
           ) : (
-            basinId ? '暂无 q_down 预报数据' : '请选择流域'
+            basinId ? '暂无 q_down 预报数据' : '未能确定该河段所属流域，暂无预报数据'
           )}
         </div>
       )}
