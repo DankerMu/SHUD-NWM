@@ -74,4 +74,8 @@
 
 ## 演练之外看到的
 
-- 两台主机上 `apt-daily-upgrade`（unattended-upgrades）每天清晨运行。w3 上 2026-12-01 06:39Z 和 2026-12-02 06:50Z 各有一次：升级库包之后 `nfs-server.service` 被停止再启动，同一秒日志里还有一条 `umount.nfs4: /scratch/frd_muziyao: device is busy`。也就是说，包升级会重启生产 NFS 服务端（带来 90 秒 grace），并且尝试过卸载 scratch 的 loopback 挂载，只是因为挂载正忙才没有卸掉。w2 同期也有两次 nfs-server 重启。没有在本演练里处理，另立 issue。
+- 两台主机上 `apt-daily-upgrade`（unattended-upgrades）每天清晨运行。
+  - w3 上 2026-12-01 06:39Z 和 2026-12-02 06:50Z 各有一次：升级库包之后 `nfs-server.service` 被停止再启动，同一秒日志里还有一条 `umount.nfs4: /scratch/frd_muziyao: device is busy`。
+  - 也就是说，包升级会重启生产 NFS 服务端（带来 90 秒 grace），并且尝试过卸载 scratch 的 loopback 挂载，只是因为挂载正忙才没有卸掉。
+  - w2 同期也有两次 nfs-server 重启。
+  - 没有在本演练里处理，见 #3517。
