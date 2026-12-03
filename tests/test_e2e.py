@@ -15,7 +15,12 @@ from packages.common.forecast_store import _spliced_response_from_rows, analysis
 from packages.common.object_store import LocalObjectStore
 from packages.common.state_manager import StateManager, StateSnapshot
 from packages.common.test_netcdf4 import encode_test_netcdf4_bundle
-from services.orchestrator.chain import ForcingContext, ForecastOrchestrator, InitialStateSelection, ModelContext
+from services.orchestrator.chain import (
+    CycleOrchestrationContext,
+    ForecastOrchestrator,
+    InitialStateSelection,
+    _apply_initial_state_selection_to_basin,
+)
 from services.orchestrator.chain import OrchestratorConfig as ChainOrchestratorConfig
 from workers.canonical_converter.converter import (
     CanonicalConverter,
@@ -714,9 +719,17 @@ def test_forecast_manifest_contains_degraded_initial_state_markers(tmp_path: Pat
         repository=E2ERepository(),
         object_store=object_store,
     )
-    model = ModelContext("demo_model", "yangtze", "basin_v1", "rivnet_v1", 1, "models/demo_model/package/")
-    forcing = ForcingContext("forc_gfs_2026050100_demo_model", "forcing/gfs/2026050100/basin_v1/demo_model/")
     cycle_time = _parse_time("2026-05-01T00:00:00Z")
+    basin_template = {
+        "model_id": "demo_model",
+        "basin_id": "yangtze",
+        "basin_version_id": "basin_v1",
+        "river_network_version_id": "rivnet_v1",
+        "segment_count": 1,
+        "model_package_uri": "models/demo_model/package/",
+        "forcing_version_id": "forc_gfs_2026050100_demo_model",
+        "forcing_package_uri": "forcing/gfs/2026050100/basin_v1/demo_model/",
+    }
 
     for quality, init_mode in (
         ("cold_start_no_state", 1),
@@ -730,8 +743,18 @@ def test_forecast_manifest_contains_degraded_initial_state_markers(tmp_path: Pat
             "abc123" if init_mode == 3 else None,
             quality,
         )
-        context = orchestrator._build_run_context("gfs", cycle_time, model, forcing, selection)
-        manifest = orchestrator._build_run_manifest(context)
+        basins = orchestrator._normalize_cycle_basins([dict(basin_template)], "gfs", cycle_time)
+        # The cycle path writes the selected state onto the basin with this helper.
+        _apply_initial_state_selection_to_basin(basins[0], selection)
+        context = CycleOrchestrationContext(
+            source_id="gfs",
+            cycle_time=cycle_time,
+            cycle_id="gfs_2026050100",
+            run_id="cycle_run",
+            all_basins=basins,
+            active_basins=list(basins),
+        )
+        manifest = orchestrator._build_forecast_runtime_manifest(context, basins[0])
 
         assert manifest["initial_state"]["quality"] == quality
         assert manifest["runtime"]["init_mode"] == init_mode

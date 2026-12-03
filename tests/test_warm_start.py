@@ -20,7 +20,6 @@ from packages.common.state_lineage import (
 from packages.common.state_manager import StateManagerError, StateSnapshot
 from services.orchestrator.chain import (
     ForecastOrchestrator,
-    ForecastRunContext,
     InitialStateSelection,
     ModelContext,
     OrchestratorConfig,
@@ -136,35 +135,6 @@ def test_forecast_cold_starts_when_no_state_is_available(tmp_path: Path) -> None
 
     assert selection.state_id is None
     assert selection.quality == "cold_start_no_state"
-
-
-def test_forecast_manifest_keeps_product_horizon_and_enables_state_checkpoints(tmp_path: Path) -> None:
-    repository = FakeOrchestratorRepository()
-    orchestrator = _orchestrator(tmp_path, repository, FakeStateManager())
-
-    context, manifest = _build_context_and_manifest(orchestrator, repository)
-
-    assert context.forecast_horizon_hours == 168
-    assert manifest["forecast_horizon_hours"] == 168
-    assert manifest["end_time"] == "2026-05-08T00:00:00Z"
-    assert manifest["runtime"]["state_checkpoint_hours"] == [12]
-    assert manifest["runtime"]["update_ic_step_minutes"] == 720
-    assert manifest["runtime"]["update_ic_step_minutes"] * 60 < (
-        _dt(manifest["end_time"]) - _dt(manifest["start_time"])
-    ).total_seconds()
-
-
-def test_forecast_manifest_uses_six_hour_checkpoints_when_scheduler_allows_six_hour_cycles(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("NHMS_SCHEDULER_ALLOWED_CYCLE_HOURS_UTC", "0,6,12,18")
-    repository = FakeOrchestratorRepository()
-    orchestrator = _orchestrator(tmp_path, repository, FakeStateManager())
-
-    _context, manifest = _build_context_and_manifest(orchestrator, repository)
-
-    assert manifest["runtime"]["state_checkpoint_hours"] == [6]
-    assert manifest["runtime"]["update_ic_step_minutes"] == 360
 
 
 def test_forecast_marks_soft_stale_state_as_degraded(tmp_path: Path) -> None:
@@ -797,20 +767,6 @@ def _select_initial_state(
         model_package_checksum=repository.model.model_package_checksum,
         max_lead_hours=None,
     )
-
-
-def _build_context_and_manifest(
-    orchestrator: ForecastOrchestrator,
-    repository: FakeOrchestratorRepository,
-) -> tuple[ForecastRunContext, dict[str, Any]]:
-    context = orchestrator._build_run_context(
-        "gfs",
-        _dt("2026-05-01T00:00:00Z"),
-        repository.model,
-        repository.forcing,
-        _select_initial_state(orchestrator, repository),
-    )
-    return context, orchestrator._build_run_manifest(context)
 
 
 def _orchestrator(

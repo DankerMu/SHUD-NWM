@@ -370,8 +370,8 @@ def test_file_cohort_runtime_identity_sibling_fields_stay_fatal_when_present(
     """Delta scenario 2 at the gate: dropping ``array_task_id`` must not drag
     its siblings with it. ``candidate_id``/``basin_id`` are derived from
     model/basin identity (not from the layout), so a present-but-different
-    value stays fatal; ``None`` still means "not stored" because some
-    ``create_hydro_run`` paths persist neither."""
+    value stays fatal; ``None`` still means "not stored" because some rows
+    (``append_historical_hydro_run`` imports) carry neither."""
     member_count = 4
     repository = _file_cohort_repository(
         tmp_path,

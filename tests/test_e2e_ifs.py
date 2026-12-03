@@ -12,7 +12,7 @@ from apps.api.main import app
 from apps.api.routes.forecast import get_forecast_store
 from packages.common.forecast_store import _forecast_response_from_rows, _spliced_response_from_rows
 from packages.common.object_store import LocalObjectStore
-from services.orchestrator.chain import ForcingContext, ForecastOrchestrator, ModelContext, OrchestratorConfig
+from services.orchestrator.chain import CycleOrchestrationContext, ForecastOrchestrator, OrchestratorConfig
 from tests.test_e2e import E2ERepository, _run_output_parser, _run_shud_runtime
 from workers.canonical_converter.converter import IFSCanonicalConverter, IFSCanonicalConverterConfig
 from workers.data_adapters.ifs_adapter import IFSAdapter, IFSAdapterConfig
@@ -121,20 +121,41 @@ def test_ifs_06z_144h_manifest_context_and_forcing_limit(tmp_path: Path, caplog:
         repository=object(),
         object_store=store,
     )
-    model = ModelContext("demo_model", "basin", "basin_v1", "rivnet_v1", 1, "models/demo_model/package/")
-    forcing_context = ForcingContext(
-        forcing.forcing_version_id,
-        forcing.forcing_package_uri,
-        max_lead_hours=144,
+    # The cycle path: the basin carries the forcing's lead-hour limit, and the runtime
+    # manifest's horizon comes from it instead of the configured 168 h default.
+    basins = orchestrator._normalize_cycle_basins(
+        [
+            {
+                "model_id": "demo_model",
+                "basin_id": "basin",
+                "basin_version_id": "basin_v1",
+                "river_network_version_id": "rivnet_v1",
+                "segment_count": 1,
+                "model_package_uri": "models/demo_model/package/",
+                "forcing_version_id": forcing.forcing_version_id,
+                "forcing_package_uri": forcing.forcing_package_uri,
+                "max_lead_hours": repository.forcing_versions[forcing.forcing_version_id]["lineage_json"][
+                    "max_lead_hours"
+                ],
+            }
+        ],
+        "IFS",
+        cycle_time,
     )
-    run_context = orchestrator._build_run_context("IFS", cycle_time, model, forcing_context)
-    run_manifest = orchestrator._build_run_manifest(run_context)
+    context = CycleOrchestrationContext(
+        source_id="IFS",
+        cycle_time=cycle_time,
+        cycle_id=basins[0]["cycle_id"],
+        run_id="cycle_run",
+        all_basins=basins,
+        active_basins=list(basins),
+    )
+    run_manifest = orchestrator._build_forecast_runtime_manifest(context, basins[0])
 
-    assert run_context.run_id == "fcst_ifs_2026050106_demo_model"
-    assert run_context.end_time == cycle_time + timedelta(hours=144)
-    assert run_context.forecast_horizon_hours == 144
-    assert run_manifest["scenario_id"] == "forecast_ifs_deterministic"
+    assert run_manifest["run_id"] == "fcst_ifs_2026050106_demo_model"
+    assert run_manifest["end_time"] == "2026-05-07T06:00:00Z"
     assert run_manifest["forecast_horizon_hours"] == 144
+    assert run_manifest["scenario_id"] == "forecast_ifs_deterministic"
 
 
 @pytest.mark.asyncio

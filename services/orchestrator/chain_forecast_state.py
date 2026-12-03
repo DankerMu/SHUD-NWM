@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import Any, Mapping
 
-from packages.common.contracts.time_normalization import cycle_id_for, format_cycle_time
+from packages.common.contracts.time_normalization import cycle_id_for
 from packages.common.source_identity import normalize_source_id
 from packages.common.state_lineage import (
     STATE_QC_FAILED,
@@ -14,12 +14,8 @@ from packages.common.state_lineage import (
 )
 from packages.common.state_manager import StateManagerError, StateSnapshot, assess_freshness
 from services.orchestrator import chain as _chain
-from services.orchestrator import chain_manifests
 from services.orchestrator.chain_types import (
-    ForcingContext,
-    ForecastRunContext,
     InitialStateSelection,
-    ModelContext,
     OrchestratorError,
 )
 
@@ -27,24 +23,12 @@ scenario_for_source = _chain.scenario_for_source
 _MAX_STATE_FALLBACK_CANDIDATES = _chain._MAX_STATE_FALLBACK_CANDIDATES
 
 
-def _directory_uri(*args, **kwargs):
-    return getattr(_chain, "_directory_uri")(*args, **kwargs)
-
-
 def _ensure_utc(*args, **kwargs):
     return getattr(_chain, "_ensure_utc")(*args, **kwargs)
 
 
-def _forecast_state_checkpoint_hours(*args, **kwargs):
-    return getattr(_chain, "_forecast_state_checkpoint_hours")(*args, **kwargs)
-
-
 def _format_time(*args, **kwargs):
     return getattr(_chain, "_format_time")(*args, **kwargs)
-
-
-def _initial_state_lineage(*args, **kwargs):
-    return getattr(_chain, "_initial_state_lineage")(*args, **kwargs)
 
 
 def _optional_str(*args, **kwargs):
@@ -53,10 +37,6 @@ def _optional_str(*args, **kwargs):
 
 def _parse_gateway_time(*args, **kwargs):
     return getattr(_chain, "_parse_gateway_time")(*args, **kwargs)
-
-
-def _resolve_forecast_horizon_hours(*args, **kwargs):
-    return getattr(_chain, "_resolve_forecast_horizon_hours")(*args, **kwargs)
 
 
 def _validate_state_lineage(*args, **kwargs):
@@ -71,78 +51,10 @@ def _package_checksum_matches(*args, **kwargs):
     return getattr(_chain, "_package_checksum_matches")(*args, **kwargs)
 
 
-def _build_run_context(
-    self,
-    source_id: str,
-    cycle_time: datetime,
-    model: ModelContext,
-    forcing: ForcingContext,
-    initial_state: InitialStateSelection | None = None,
-    max_lead_hours: int | None = None,
-) -> ForecastRunContext:
-    source_id = normalize_source_id(source_id)
-    compact_cycle = format_cycle_time(cycle_time)
-    run_id = f"fcst_{source_id.lower()}_{compact_cycle}_{model.model_id}"
-    start_time = cycle_time
-    forecast_horizon_hours = _resolve_forecast_horizon_hours(
-        source_id=source_id,
-        cycle_time=cycle_time,
-        configured_horizon_hours=self.config.forecast_horizon_hours,
-        forcing=forcing,
-        max_lead_hours=max_lead_hours,
-    )
-    end_time = cycle_time + timedelta(hours=forecast_horizon_hours)
-    fallback_forcing_uri = f"forcing/{source_id.lower()}/{compact_cycle}/{model.basin_version_id}/{model.model_id}/"
-    selected_state = initial_state or InitialStateSelection(None, None, None, None, "cold_start_no_state")
-    return ForecastRunContext(
-        run_id=run_id,
-        source_id=source_id,
-        scenario_id=self._forecast_scenario_id(source_id),
-        cycle_id=cycle_id_for(source_id, cycle_time),
-        cycle_time=cycle_time,
-        model_id=model.model_id,
-        basin_id=model.basin_id,
-        basin_version_id=model.basin_version_id,
-        river_network_version_id=model.river_network_version_id,
-        segment_count=model.segment_count,
-        model_package_uri=model.model_package_uri,
-        forcing_version_id=forcing.forcing_version_id,
-        forcing_package_uri=forcing.forcing_package_uri or fallback_forcing_uri,
-        start_time=start_time,
-        end_time=end_time,
-        forecast_horizon_hours=forecast_horizon_hours,
-        run_manifest_uri=self.object_store.uri_for_key(f"runs/{run_id}/input/manifest.json"),
-        output_uri=_directory_uri(self.object_store, f"runs/{run_id}/output/"),
-        log_uri=_directory_uri(self.object_store, f"runs/{run_id}/logs/"),
-        forcing_package_manifest_uri=getattr(forcing, "forcing_package_manifest_uri", None),
-        forcing_package_manifest_checksum=getattr(forcing, "forcing_package_manifest_checksum", None),
-        init_state_id=selected_state.state_id,
-        init_state_uri=selected_state.state_uri,
-        init_state_valid_time=selected_state.valid_time,
-        init_state_checksum=selected_state.checksum,
-        init_state_quality=selected_state.quality,
-        init_state_lineage=_initial_state_lineage(selected_state),
-        output_segment_count=model.output_segment_count,
-    )
-
-
 def _forecast_scenario_id(self, source_id: str) -> str:
     if self.config.scenario_id_explicit and self.config.scenario_id:
         return self.config.scenario_id
     return scenario_for_source(source_id)
-
-
-def _build_run_manifest(self, context: ForecastRunContext) -> dict[str, Any]:
-    manifest = chain_manifests.build_forecast_run_manifest(
-        context,
-        forecast_state_checkpoint_hours=_chain._forecast_state_checkpoint_hours,
-    )
-    config = getattr(self, "config", None)
-    if config is not None and config.strict_forecast_warm_start_required_for(context.cycle_time) and (
-        context.init_state_id or context.init_state_uri
-    ):
-        manifest["runtime"]["warm_start_policy"] = "exact_required"
-    return manifest
 
 
 def _state_passes_qc(self, state: StateSnapshot) -> bool:

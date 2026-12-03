@@ -53,7 +53,6 @@ from services.orchestrator.chain_types import (
     DisplayLogPublication,
     DisplayLogPublicationAttempt,
     ForcingContext,
-    ForecastRunContext,
     InitialStateSelection,
     ModelContext,
     ModelRunAssembly,
@@ -317,13 +316,6 @@ class OrchestratorRepository(Protocol):
     def ensure_forecast_cycle(self, *, source_id: str, cycle_time: datetime) -> dict[str, Any]:
         raise NotImplementedError
 
-    def create_hydro_run(
-        self,
-        context: ForecastRunContext,
-        manifest: dict[str, Any],
-    ) -> dict[str, Any]:
-        raise NotImplementedError
-
     def create_hydro_run_from_basin(
         self,
         basin: Mapping[str, Any],
@@ -539,23 +531,17 @@ _log_stream_for_stage = chain_runtime_utils._log_stream_for_stage
 _source_id_from_cycle_id = chain_runtime_utils._source_id_from_cycle_id
 _cycle_time_from_cycle_id = chain_runtime_utils._cycle_time_from_cycle_id
 _stage_status_message = chain_runtime_utils._stage_status_message
-_resolve_forecast_horizon_hours = chain_runtime_utils._resolve_forecast_horizon_hours
-_ifs_max_lead_hours_for_cycle = chain_runtime_utils._ifs_max_lead_hours_for_cycle
-_elapsed_hours = chain_runtime_utils._elapsed_hours
 _optional_str = chain_runtime_utils._optional_str
 _first_optional_int = chain_runtime_utils._first_optional_int
 _basin_max_lead_hours = chain_runtime_utils._basin_max_lead_hours
 _basin_has_prefilled_initial_state = chain_runtime_utils._basin_has_prefilled_initial_state
 _apply_initial_state_selection_to_basin = chain_runtime_utils._apply_initial_state_selection_to_basin
-_initial_state_lineage = chain_runtime_utils._initial_state_lineage
 _coerce_array_task_id = chain_runtime_utils._coerce_array_task_id
 _parse_gateway_time = chain_runtime_utils._parse_gateway_time
 _ensure_utc = chain_runtime_utils._ensure_utc
 _format_time = chain_runtime_utils._format_time
 _format_time_or_none = chain_runtime_utils._format_time_or_none
 _utcnow = chain_runtime_utils._utcnow
-_template_export_lines = chain_runtime_utils._template_export_lines
-_python_runtime_export_lines = chain_runtime_utils._python_runtime_export_lines
 _response_json_or_text = chain_runtime_utils._response_json_or_text
 _error_code_from_response = chain_runtime_utils._error_code_from_response
 

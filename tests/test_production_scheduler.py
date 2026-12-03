@@ -43292,7 +43292,7 @@ def test_cycle_completion_verdict_keeps_legacy_id_only_rows_completing(
 ) -> None:
     """0718/0719 geometry: per-basin ``hydro_run`` rows record the id and nothing else.
 
-    ``create_hydro_run`` writes ``init_state_id`` alone
+    ``create_hydro_run_from_basin`` writes ``init_state_id`` alone
     (``file_orchestration_journal.py:1203/1234``), while the strict resolution
     always names four fields.  Comparing per PRESENT field is what keeps those
     cycles complete; demanding all four would gap every historical cycle.
@@ -61198,7 +61198,7 @@ def _publish_empty_canonical_readiness_index(generated_at: str) -> None:
 def _run_manifest_paths() -> list[Path]:
     """Every run manifest in the object store -- the chain's own submission artifact.
 
-    Written by ``chain_forecast_orchestrator_runtime._write_run_manifest``, never
+    Written by ``chain_manifests.prepare_forecast_runtime_manifests``, never
     by the scheduler, so a refused candidate must leave this set untouched.
     """
 

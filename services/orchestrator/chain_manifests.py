@@ -46,7 +46,6 @@ from services.orchestrator.chain_manifest_contracts import (
 )
 from services.orchestrator.chain_types import (
     CycleOrchestrationContext,
-    ForecastRunContext,
     ModelRunAssembly,
     OrchestratorError,
     StageDefinition,
@@ -65,7 +64,6 @@ __all__ = (
     "PRODUCTION_CONTRACT_SCHEMA_VERSION",
     "STATE_CHECKPOINT_HOURS_UNREACHABLE",
     "build_cycle_stage_manifest",
-    "build_forecast_run_manifest",
     "build_forecast_runtime_manifest",
     "build_model_run_assembly",
     "build_reindexed_manifest",
@@ -76,7 +74,6 @@ __all__ = (
     "serialize_manifest_index",
     "validate_forecast_runtime_manifest",
     "write_cycle_manifest_index",
-    "write_run_manifest",
     "_assembly_from_entry",
     "_assembly_payload_from_runtime_manifest",
     "_assembly_quality_states",
@@ -458,7 +455,7 @@ def _require_reachable_state_checkpoint_hours(
     write frequency (an unrequested runtime behaviour change smuggled in as
     validation).
 
-    Both forecast manifest production sites call this.
+    The forecast runtime manifest builder calls this.
     """
 
     unreachable = [hour for hour in checkpoint_hours if (hour * 60) % update_ic_step_minutes != 0]
@@ -674,95 +671,6 @@ def reindexed_manifest_entries(
             entry["run_manifest_uri"] = assembly.outputs["run_manifest_uri"]
             entry["log_uri"] = assembly.outputs["log_uri"]
     return entries
-
-
-def build_forecast_run_manifest(
-    context: ForecastRunContext,
-    *,
-    forecast_state_checkpoint_hours: Callable[[Any], list[int]] | None = None,
-) -> dict[str, Any]:
-    forecast_state_checkpoint_hours = forecast_state_checkpoint_hours or _forecast_state_checkpoint_hours
-    manifest = {
-        "run_id": context.run_id,
-        "run_type": "forecast",
-        "scenario_id": context.scenario_id,
-        "source_id": context.source_id,
-        "cycle_time": _format_time(context.cycle_time),
-        "start_time": _format_time(context.start_time),
-        "end_time": _format_time(context.end_time),
-        "forecast_horizon_hours": context.forecast_horizon_hours,
-        "model": {
-            "model_id": context.model_id,
-            "basin_version_id": context.basin_version_id,
-            "river_network_version_id": context.river_network_version_id,
-            "model_package_uri": context.model_package_uri,
-            "segment_count": context.segment_count,
-            "output_segment_count": (
-                context.output_segment_count if context.output_segment_count is not None else context.segment_count
-            ),
-        },
-        "forcing": _runtime_forcing_metadata(
-            {
-                "forcing_version_id": context.forcing_version_id,
-                "forcing_uri": context.forcing_package_uri,
-                "forcing_package_uri": context.forcing_package_uri,
-                "package_manifest_uri": context.forcing_package_manifest_uri,
-                "package_manifest_checksum": context.forcing_package_manifest_checksum,
-            }
-        ),
-        "initial_state": {
-            "state_id": context.init_state_id,
-            "ic_file_uri": context.init_state_uri,
-            "valid_time": _format_time_or_none(context.init_state_valid_time),
-            "checksum": context.init_state_checksum,
-            "quality": context.init_state_quality,
-        },
-        "runtime": {
-            "output_interval_minutes": 60,
-            "init_mode": 3 if context.init_state_id else 1,
-        },
-        "outputs": {
-            "run_manifest_uri": context.run_manifest_uri,
-            "output_uri": context.output_uri,
-            "log_uri": context.log_uri,
-            "output_segment_count": (
-                context.output_segment_count if context.output_segment_count is not None else context.segment_count
-            ),
-            "gis_segment_count": context.segment_count,
-        },
-    }
-    if context.init_state_lineage:
-        manifest["initial_state"]["lineage"] = dict(context.init_state_lineage)
-    checkpoint_hours = forecast_state_checkpoint_hours(context.forecast_horizon_hours)
-    if checkpoint_hours:
-        update_ic_step_minutes = min(checkpoint_hours) * 60
-        _require_reachable_state_checkpoint_hours(
-            checkpoint_hours,
-            update_ic_step_minutes,
-            run_id=context.run_id,
-            forecast_horizon_hours=context.forecast_horizon_hours,
-        )
-        manifest["runtime"]["state_checkpoint_hours"] = checkpoint_hours
-        manifest["runtime"]["update_ic_step_minutes"] = update_ic_step_minutes
-    return manifest
-
-
-def write_run_manifest(
-    orchestrator: ChainManifestOrchestrator,
-    context: ForecastRunContext,
-    manifest: dict[str, Any],
-) -> None:
-    content = json.dumps(manifest, indent=2, sort_keys=True).encode("utf-8")
-    orchestrator.object_store.write_bytes_atomic(context.run_manifest_uri, content)
-    workspace_manifest = orchestrator._workspace_path("runs", context.run_id, "input", "manifest.json")
-    try:
-        orchestrator._safe_workspace_write_bytes(workspace_manifest, content)
-    except (OSError, SafeFilesystemError) as exc:
-        raise OrchestratorError(
-            "RUNTIME_MANIFEST_WRITE_FAILED",
-            f"Failed to write run manifest safely: {exc}",
-            {"manifest_path": str(workspace_manifest), "run_id": context.run_id},
-        ) from exc
 
 
 def build_reindexed_manifest(

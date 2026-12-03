@@ -448,7 +448,7 @@ class _RegistryCatalogMixin:
         # basin_id/basin_name (nullable), and the frontend builds basinVersionToBasinId
         # from model rows; without basin_id the map stays empty and single-run hydro
         # MVT popups (whose feature properties don't self-describe basin_id) fall back
-        # to null → "请选择流域" placeholder.
+        # to null → the curve window reports that the basin could not be determined.
         # Filter clauses must be requalified — `basin_version_id` and `active_flag`
         # exist on BOTH `core.basin_version` and `core.model_instance`, so the
         # unqualified WHERE form raises 'column reference is ambiguous' once the

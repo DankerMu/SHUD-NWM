@@ -3250,7 +3250,7 @@ def test_list_models_exposes_basin_id_and_basin_name_from_join(
     # frontend `basinVersionToBasinId` map keys off model.basin_id. If list_models
     # only SELECTs from core.model_instance (which has basin_version_id but NOT
     # basin_id), the map is built empty and single-run hydro popups fall back to
-    # "请选择流域". Guard: rows from the JOINed query carry basin_id + basin_name,
+    # reporting that the basin could not be determined. Guard: rows from the JOINed query carry basin_id + basin_name,
     # and `_model_public_projection` must preserve them on the wire.
     join_row = {
         "model_id": "basins_qhh_shud",

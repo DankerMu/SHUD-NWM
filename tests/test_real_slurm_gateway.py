@@ -2258,6 +2258,35 @@ def test_standalone_gateway_injects_grib_runtime_env_for_download_tools(
     assert f"export LD_LIBRARY_PATH={quoted}/lib:${{LD_LIBRARY_PATH:-}}" in rendered
 
 
+def test_standalone_gateway_omits_grib_runtime_env_when_unset(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("NHMS_GRIB_ENV_ROOT", raising=False)
+    gateway = _production_gateway(tmp_path)
+
+    rendered = gateway.render_template("convert_canonical", _production_manifest(tmp_path, "convert_canonical"))
+
+    assert "export LD_LIBRARY_PATH=" not in rendered
+
+
+def test_standalone_gateway_quotes_grib_runtime_env_with_special_chars(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = "/scratch/with space/$(touch pwn)/grib"
+    monkeypatch.setenv("NHMS_GRIB_ENV_ROOT", root)
+    gateway = _production_gateway(tmp_path)
+
+    rendered = gateway.render_template("convert_canonical", _production_manifest(tmp_path, "convert_canonical"))
+
+    quoted = shlex.quote(root)
+    assert f"export PATH={quoted}/bin:$PATH" in rendered
+    assert f"export LD_LIBRARY_PATH={quoted}/lib:${{LD_LIBRARY_PATH:-}}" in rendered
+    # The command substitution only ever appears inside the single-quoted root.
+    assert "$(touch pwn)" not in rendered.replace(quoted, "")
+
+
 def test_safe_slurm_env_reaches_rendered_array_template_and_secret_is_rejected(tmp_path: Path) -> None:
     gateway = RealSlurmGateway(
         SlurmGatewaySettings(

@@ -2722,39 +2722,6 @@ class FileOrchestrationJournalRepository(
             )
         return _public_scheduler_row(record)
 
-    def create_hydro_run(self, context: Any, manifest: dict[str, Any]) -> dict[str, Any]:
-        init_state = manifest.get("initial_state") if isinstance(manifest.get("initial_state"), Mapping) else {}
-        model = manifest.get("model") if isinstance(manifest.get("model"), Mapping) else {}
-        row = {
-            "run_id": str(context.run_id),
-            "candidate_id": manifest.get("candidate_id"),
-            "run_type": manifest.get("run_type", "forecast"),
-            "scenario_id": manifest["scenario_id"],
-            "model_id": str(context.model_id),
-            "basin_id": model.get("basin_id") or getattr(context, "basin_id", None),
-            "array_task_id": manifest.get("array_task_id", getattr(context, "array_task_id", None)),
-            "basin_version_id": str(context.basin_version_id),
-            "forcing_version_id": str(context.forcing_version_id),
-            "init_state_id": getattr(context, "init_state_id", None) or init_state.get("state_id"),
-            # #1164: the initial-state decision must be auditable from the journal
-            # row itself, not only from the run manifest object.  A packaged-IC
-            # bootstrap has no ``init_state_id`` at all, so absence of an id is no
-            # longer sufficient to conclude "cold start".
-            "quality": init_state.get("quality"),
-            "source_id": _normalize_file_source_id(context.source_id, field="source_id"),
-            "cycle_time": _format_utc(context.cycle_time),
-            "start_time": _format_utc(context.start_time),
-            "end_time": _format_utc(context.end_time),
-            "status": "created",
-            "submission_attempt": max(int(manifest.get("submission_attempt") or 1), 1),
-            "run_manifest_uri": context.run_manifest_uri,
-            "output_uri": context.output_uri,
-            "log_uri": context.log_uri,
-            "created_at": _format_utc(_utcnow()),
-            "updated_at": _format_utc(_utcnow()),
-        }
-        return self._write_hydro_run(row, retriable_only=True)
-
     def create_hydro_run_from_basin(self, basin: Mapping[str, Any], manifest: dict[str, Any]) -> dict[str, Any]:
         model = _mapping_value(manifest, "model")
         forcing = _optional_mapping_value(manifest, "forcing")
@@ -2772,8 +2739,10 @@ class FileOrchestrationJournalRepository(
             "basin_version_id": str(model["basin_version_id"]),
             "forcing_version_id": forcing.get("forcing_version_id"),
             "init_state_id": initial_state.get("state_id") or basin.get("init_state_id"),
-            # #1164: see ``create_hydro_run`` — the quality face travels with the
-            # row so a packaged-IC bootstrap is distinguishable from a cold start.
+            # #1164: the initial-state decision must be auditable from the journal
+            # row itself, not only from the run manifest object.  A packaged-IC
+            # bootstrap has no ``init_state_id`` at all, so absence of an id is no
+            # longer sufficient to conclude "cold start".
             "quality": initial_state.get("quality") or basin.get("init_state_quality"),
             "source_id": _normalize_file_source_id(
                 manifest.get("source_id") or basin.get("source_id"),
@@ -2857,8 +2826,9 @@ class FileOrchestrationJournalRepository(
                 # non-null values.
                 #
                 # The surviving true reason for tolerating ``None``: *some*
-                # writer paths do not persist these fields (``create_hydro_run``
-                # with a manifest/run context that carries none of them), so an
+                # rows do not carry these fields: ``append_historical_hydro_run``
+                # imports DB rows whose migration SELECT has neither, and rows the
+                # single-model writer retired in #3508 left on disk may lack them, so an
                 # absent value still means "not stored", not "different job" —
                 # same semantics as the sacct comment gate in ``reconcile``. A
                 # present-but-different value stays fatal.
