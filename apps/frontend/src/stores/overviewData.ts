@@ -6,7 +6,12 @@
 // 故三者只能同处一个模块，否则会成环。显式列表而非 `export *`：内部 helper 不得进入公共面。
 
 export { overviewSnapshotMatchesQuery, overviewSnapshotMetadataMatchesQuery } from '@/stores/overviewDataRequestScope'
-export { clearOverviewDataCache, useOverviewDataStore } from '@/stores/overviewDataStore'
+export {
+  BASIN_LIST_MAX_PAGES,
+  BASIN_LIST_PAGE_LENGTH,
+  clearOverviewDataCache,
+  useOverviewDataStore,
+} from '@/stores/overviewDataStore'
 export {
   m11SourceCycleKey,
   type DischargeCycles,

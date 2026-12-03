@@ -5,7 +5,7 @@ import { RouterProvider, createMemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest'
 
 import { OverviewPage } from '@/pages/OverviewPage'
-import { useOverviewDataStore } from '@/stores/overviewData'
+import { BASIN_LIST_MAX_PAGES, BASIN_LIST_PAGE_LENGTH, useOverviewDataStore } from '@/stores/overviewData'
 import { installMaplibreStubMap, maplibreMapStubProps } from '@/test/maplibreStub'
 import { CYCLES_PATH, DEFAULT_CYCLE, basin, mockApi, resetOverviewDataTestState, success } from '@/test/overviewDataFixture'
 
@@ -144,6 +144,45 @@ describe('OverviewPage floating notices keep the map usable', () => {
     expect(notice.textContent).toBe(useOverviewDataStore.getState().bootstrapError)
     expectMapAndControlsRendered()
   })
+
+  it('states the basin page-cap failure in m11-overview-empty with the station overlay off (#3505)', async () => {
+    // 比上限多一个满页、再接一个短页：取到 BASIN_LIST_MAX_PAGES 页即以暂不可用失败；
+    // 去掉上限时取数有界地成功。下面先等两种结局都会到达的落定信号（加载结束、overview 已写入、
+    // 加载提示消失），再同步断言错误文案：去掉上限时本例以断言失败变红，而不是等待超时。
+    const calls = mockApi({
+      '/api/v1/basins': (options) => {
+        const offset = Number(options.params?.query?.offset ?? 0)
+        const rowCount = offset <= BASIN_LIST_MAX_PAGES * BASIN_LIST_PAGE_LENGTH ? BASIN_LIST_PAGE_LENGTH : 1
+        return success(
+          Array.from({ length: rowCount }, (_, i) => ({
+            ...basin,
+            basin_id: `basin-${offset + i}`,
+            basin_name: `Basin ${offset + i}`,
+          })),
+        )
+      },
+    })
+    renderDefaultOverview()
+
+    await waitFor(
+      () => {
+        const state = useOverviewDataStore.getState()
+        expect(state.overview).not.toBeNull()
+        expect(state.mapBootstrapLoading).toBe(false)
+        expect(state.enrichmentLoading).toBe(false)
+        expect(screen.queryByTestId('m11-overview-loading')).toBeNull()
+      },
+      { timeout: 10_000 },
+    )
+    expect(useOverviewDataStore.getState().bootstrapError).toBe('basins: 暂不可用')
+    expect(screen.getByTestId('m11-overview-empty').textContent).toBe('basins: 暂不可用')
+    expect(screen.queryByTestId('m11-met-station-status')).toBeNull()
+    expect(useOverviewDataStore.getState().overview?.basins ?? []).toHaveLength(0)
+    const offsets = calls.filter((call) => call.path === '/api/v1/basins').map((call) => Number(call.query?.offset))
+    expect(offsets.length).toBeGreaterThan(0)
+    expect(offsets.every((offset) => offset < BASIN_LIST_MAX_PAGES * BASIN_LIST_PAGE_LENGTH)).toBe(true)
+    expectMapAndControlsRendered()
+  }, 15_000)
 
   it('shows a business-layer map source error in m11-map-source-error and keeps the layers and controls', async () => {
     mockApi({})

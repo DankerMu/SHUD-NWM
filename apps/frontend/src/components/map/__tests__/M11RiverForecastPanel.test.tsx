@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -590,12 +590,16 @@ describe('M11RiverForecastPanel', () => {
     expect(scenarios).toEqual(['forecast_gfs_deterministic'])
   })
 
-  it('shows honest empty state and resolves no product when basinId=null', () => {
+  it('states that the segment basin could not be resolved and requests nothing when basinId=null', async () => {
     render(<M11RiverForecastPanel basinId={null} segment={segment} />)
 
-    expect(screen.getByTestId('m11-river-panel-empty')).toHaveTextContent('请选择流域')
+    expect(screen.getByTestId('m11-river-panel-empty').textContent).toBe('未能确定该河段所属流域，暂无预报数据')
     expect(screen.queryByTestId('mock-forecast-echarts')).not.toBeInTheDocument()
+    // 让挂载后的 effect 有机会跑完，再断言零请求。
+    await act(async () => {})
+    expect(screen.getByTestId('m11-river-panel-empty').textContent).toBe('未能确定该河段所属流域，暂无预报数据')
     expect(vi.mocked(fetchHydroMetLatestProduct)).not.toHaveBeenCalled()
+    expect(vi.mocked(client.GET)).not.toHaveBeenCalled()
   })
 })
 

@@ -1,6 +1,7 @@
-import { render, screen } from '@testing-library/react'
+import { act, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { client } from '@/api/client'
 import { M11StationForcingPopup } from '@/components/map/M11StationForcingPopup'
 import { fetchHydroMetLatestProduct } from '@/stores/hydroMetBootstrap'
 
@@ -68,12 +69,18 @@ describe('M11StationForcingPopup', () => {
     expect(screen.queryByTestId('mock-station-echarts')).not.toBeInTheDocument()
   })
 
-  it('shows honest empty state and never resolves a product when basinId=null', () => {
-    render(<M11StationForcingPopup basinId={null} initialSource={null} station={station} />)
+  it('states that the station basin could not be resolved and requests nothing when basinId=null', async () => {
+    // 源已解析（GFS）：缺流域是唯一的原因。
+    render(<M11StationForcingPopup basinId={null} initialSource="GFS" station={station} />)
 
-    expect(screen.getByTestId('m11-station-popup-no-product')).toHaveTextContent('请选择流域')
+    expect(screen.getByTestId('m11-station-popup-no-product').textContent).toBe('未能确定该站点所属流域，暂无数据')
     expect(screen.queryByTestId('mock-station-echarts')).not.toBeInTheDocument()
+    // 让挂载后的 effect 有机会跑完，再断言零请求。
+    await act(async () => {})
+    expect(screen.getByTestId('m11-station-popup-no-product').textContent).toBe('未能确定该站点所属流域，暂无数据')
+    expect(screen.queryByTestId('m11-station-popup-loading')).not.toBeInTheDocument()
     expect(vi.mocked(fetchHydroMetLatestProduct)).not.toHaveBeenCalled()
+    expect(vi.mocked(client.GET)).not.toHaveBeenCalled()
   })
 
   it('rejects the selected variable when any point is malformed/NaN for both sources', async () => {
