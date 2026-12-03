@@ -410,40 +410,42 @@ describe('overview data store discharge loading', () => {
     expect(useOverviewDataStore.getState().precipIndexByCycle).toEqual({ [key]: { status: expected } })
   })
 
-  it('never spells best or compare into a cycles, valid-times or precip request', async () => {
-    // fixture 决策 8：只用解析出的具体 gfs/ifs 拼 URL，解析不出就一条都不发。
-    const bestCalls = mockApi()
+  it.each([
+    { source: 'gfs' as const, apiSource: 'GFS', validTimesRequests: 0 },
+    { source: 'ifs' as const, apiSource: 'IFS', validTimesRequests: 1 },
+  ])('spells exactly source=$source into every cycles, valid-times, precip and runs request', async ({ source, apiSource, validTimesRequests }) => {
+    // fixture 决策 8 / #3504：URL 只用活动源 gfs / ifs 拼，源域里没有别的值可拼。非空守卫在前：
+    // 默认源 GFS 的默认对按设计零 valid-times 请求（metadata 路径），IFS 是非默认源、发一条。
+    const calls = mockApi()
 
-    await useOverviewDataStore.getState().loadOverview({ ...query, source: 'best', cycle: null })
+    await useOverviewDataStore.getState().loadOverview({ ...query, source, cycle: null })
 
-    expect(bestCalls.find((call) => call.path === CYCLES_PATH)?.query).toEqual({ source: 'gfs' })
-    expect(bestCalls.find((call) => call.path === PRECIP_INDEX_PATH)?.pathParams).toEqual({
-      source: 'gfs',
-      cycle: DEFAULT_CYCLE,
-    })
+    const sourcesOf = (path: string, pick: (call: (typeof calls)[number]) => unknown) =>
+      calls.filter((call) => call.path === path).map(pick)
+    const cycles = sourcesOf(CYCLES_PATH, (call) => call.query?.source)
+    const validTimes = sourcesOf(VALID_TIMES_PATH, (call) => call.query?.source)
+    const precip = sourcesOf(PRECIP_INDEX_PATH, (call) => call.pathParams?.source)
+    const runs = sourcesOf('/api/v1/runs', (call) => call.query?.source)
+    const pipeline = sourcesOf('/api/v1/pipeline/status', (call) => call.query?.source)
 
-    clearOverviewDataCache()
-    useOverviewDataStore.setState({ cyclesBySource: {}, validTimesByCycle: {}, precipIndexByCycle: {} })
-    const compareCalls = mockApi()
-
-    await useOverviewDataStore.getState().loadOverview({ ...query, source: 'compare', cycle: null })
-
-    expect(
-      compareCalls.filter((call) => [CYCLES_PATH, VALID_TIMES_PATH, PRECIP_INDEX_PATH].includes(call.path)),
-    ).toHaveLength(0)
-    expect(useOverviewDataStore.getState().cyclesBySource).toEqual({})
+    expect(cycles).toEqual([source])
+    expect(validTimes).toEqual(Array(validTimesRequests).fill(source))
+    expect(precip).toEqual([source])
+    expect(runs.length).toBeGreaterThan(0)
+    expect(new Set(runs)).toEqual(new Set([apiSource]))
+    expect(pipeline).toEqual([apiSource])
+    expect(Object.keys(useOverviewDataStore.getState().cyclesBySource)).toEqual([source])
   })
 
   it('keeps the untouched default query on GFS and still asks for pipeline status', async () => {
-    // AC4 附加 (a)：默认 source 由 best 翻成 gfs 后，`pipelineRequestParams` 的 cycle 回退必须
-    // 推广到所有非 compare 源，否则默认全国总览不再发 /api/v1/pipeline/status（摘要卡片空掉）。
+    // AC4 附加 (a)：`pipelineRequestParams` 的 cycle 回退对每个源生效，否则默认全国总览
+    // 不再发 /api/v1/pipeline/status（摘要卡片空掉）。
     const calls = mockApi()
 
     const snapshot = await useOverviewDataStore.getState().loadOverview(defaultM11QueryState)
 
     // 同一条回退：默认态下 sourceSelection 仍带具体周期（时间轴的分析/预报分界线读它）。
     expect(snapshot.summary.sourceSelection.cycleTime).toBe('2026-05-18T00:00:00Z')
-    expect(snapshot.summary.sourceSelection.provenanceLabel).toContain('cycle 2026-05-18T00:00:00Z')
 
     const pipelineCalls = calls.filter((call) => call.path === '/api/v1/pipeline/status')
     expect(pipelineCalls).toHaveLength(1)

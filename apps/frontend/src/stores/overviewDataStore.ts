@@ -34,7 +34,6 @@ import {
 import type { M11QueryState } from '@/lib/m11/queryState'
 import { isDisplayReadonlyRuntimeConfig, useMonitoringStore } from '@/stores/monitoring'
 import {
-  nationalConcreteSource,
   nationalDischargeActivePair,
   nationalDischargeDefaultSource,
   nationalDischargeSourceUnresolved,
@@ -44,14 +43,11 @@ import { buildNetworkSegmentCounts } from '@/stores/overviewDataNetworkSegmentCo
 import {
   bootstrapFailureWord,
   buildOverviewRequestPlan,
-  concreteQueryForSurfaces,
   latestPublishedRun,
   mergeRunPages,
   pipelineRequestParams,
-  runsForSourceSelection,
   safeM11ErrorMessage,
   settledValue,
-  shouldUseSingleRunSurfaces,
   sourceForApi,
 } from '@/stores/overviewDataRequestPlan'
 import {
@@ -433,9 +429,8 @@ export const useOverviewDataStore = create<OverviewDataState>((set, get) => ({
       //     → `fail-closed` 终态。什么都没有加载失败，故**不得**复用 error 文案。
       // 阶段 3 被跳过（bootstrap 失败 → 请求永远不会发出）只**升级**记录缺席那一态：
       // 已到达的记录自己就是终态事实，跳过与否都不改变它。
-      const concreteSource = nationalConcreteSource(query.source)
       const sourceUnresolved = nationalDischargeSourceUnresolved(query, inputs.layers, cyclesBySource)
-      const sourceCyclesRecord = concreteSource !== null ? cyclesBySource[concreteSource] : undefined
+      const sourceCyclesRecord = cyclesBySource[query.source]
       const unresolvedSourceRecord = (): ActiveCycleValidTimesOverride => {
         switch (sourceCyclesRecord?.status) {
           case 'error':
@@ -475,7 +470,7 @@ export const useOverviewDataStore = create<OverviewDataState>((set, get) => ({
             ? { discharge: missingRecord }
             : undefined
       return normalizeLayerStates({
-        // 时次一律取本代**当前** query（阶段 2 的具体源 query 只换 `validTime`、保留具体源）：
+        // 时次一律取本代**当前** query（阶段 2 存下的 query 只换 `validTime`、其余原样）：
         // 迟到的 enrichment 重算与重派生都据此落在最新的时间轴位置上。
         query: { ...inputs.query, validTime: currentQuery.validTime },
         layers: inputs.layers,
@@ -660,19 +655,17 @@ export const useOverviewDataStore = create<OverviewDataState>((set, get) => ({
       const basins = settledValue(basinsResult, partialErrors, 'basins', recordShapeError) ?? []
       const models = settledValue(modelsResult, partialErrors, 'models', recordShapeError)?.items ?? []
       const runs = settledValue(runsResult, partialErrors, 'runs', recordShapeError)
-      const latestRun = latestPublishedRun(runs, query)
-      const useSingleRunSurfaces = shouldUseSingleRunSurfaces(query)
-      const [layersResult] = await Promise.allSettled([fetchLayers(useSingleRunSurfaces ? latestRun?.run_id : null)])
+      const latestRun = latestPublishedRun(runs)
+      const [layersResult] = await Promise.allSettled([fetchLayers(latestRun?.run_id)])
       const scopedLayers = settledValue(layersResult, partialErrors, 'layers', recordShapeError) ?? []
       const queue = settledValue(queueResult, partialErrors, 'queue', recordShapeError)
       const requestPlan = buildOverviewRequestPlan(
         query,
         basins.length,
-        Boolean(latestRun && useSingleRunSurfaces),
+        Boolean(latestRun),
         Boolean(pipelineRequestParams(query, latestRun)),
       )
 
-      const concreteSurfaceQuery = concreteQueryForSurfaces(query, latestRun)
       const [pipelineResult, ...versionResults] = await Promise.allSettled([
         fetchPipelineStatus(query, latestRun),
         ...(requestPlan.shouldFetchVersions ? basins.map((basin) => fetchBasinVersions(basin.basin_id)) : []),
@@ -726,13 +719,13 @@ export const useOverviewDataStore = create<OverviewDataState>((set, get) => ({
       // 列表先到 → 这里读得到；列表后到 → enrichment 在本快照之上原地重算。
       // 所有读 `validTime` 的值（layer 状态、summary、requestScope、bootstrap）都必须在这个同步块里
       // 算（design D1）：await 期间可能来过 validTime-only 调用，提前算好的值会带着旧时次落进快照。
-      layerStateInputs = { query: concreteSurfaceQuery, layers, resolvedRun: useSingleRunSurfaces ? latestRun : null }
+      layerStateInputs = { query, layers, resolvedRun: latestRun }
       summaryInputs = {
         basins: overviewBasins,
         pipeline,
         queue,
-        latestRun: useSingleRunSurfaces ? latestRun : null,
-        runs: runsForSourceSelection(query, runs?.items ?? [], latestRun),
+        latestRun,
+        runs: runs?.items ?? [],
         partialErrors,
       }
       const layerStates = buildLayerStates(layerStateInputs)
@@ -768,9 +761,7 @@ export const useOverviewDataStore = create<OverviewDataState>((set, get) => ({
         markLayerTimeEnrichmentSkipped()
         return
       }
-      const source = nationalConcreteSource(query.source)
-      // `best` 已归一为 gfs；`compare` 解析不出具体源 → 这三类请求一条都不发。
-      if (!source) return
+      const source = query.source
 
       const cyclesTask = fetchDischargeCycles(source).then(
         (cycles) => writeCycles(source, { status: 'available', cycles }),

@@ -1,17 +1,7 @@
 import { toSecondsPrecisionInstant } from '@/lib/m11/instants'
-import { resolveNationalScaleSource, type ApiLayer } from '@/lib/m11/overviewDataContracts'
+import type { ApiLayer } from '@/lib/m11/overviewDataContracts'
 import type { M11QueryState } from '@/lib/m11/queryState'
 import type { DischargeCyclesState } from '@/stores/overviewDataTypes'
-
-/**
- * 全国尺度的具体源：`best` 归一为 `gfs`（selection 层的全国口径），`compare` 解析不出具体源。
- * store 绝不发出 `cycles?source=best|compare`、`valid-times?source=best|compare`、
- * `/api/v1/precip/best|compare/...`——解析不出就一条都不发（fixture 决策 8）。
- */
-export function nationalConcreteSource(source: M11QueryState['source']): 'gfs' | 'ifs' | null {
-  const resolved = resolveNationalScaleSource(source)
-  return resolved === 'gfs' || resolved === 'ifs' ? resolved : null
-}
 
 export type NationalDischargePair = { source: 'gfs' | 'ifs'; cycle: string; isDefault: boolean }
 
@@ -51,8 +41,7 @@ export function nationalDischargeActivePair(
   layers: ApiLayer[],
   cyclesBySource: Record<string, DischargeCyclesState>,
 ): NationalDischargePair | null {
-  const source = nationalConcreteSource(query.source)
-  if (!source) return null
+  const source = query.source
   const metadata = layers.find((layer) => layer.layer_id === 'discharge')?.metadata ?? null
   const isDefaultSource = nationalDischargeDefaultSource(layers) === source
   const defaultCycle = isDefaultSource
@@ -75,7 +64,6 @@ export function nationalDischargeSourceUnresolved(
   layers: ApiLayer[],
   cyclesBySource: Record<string, DischargeCyclesState>,
 ): boolean {
-  const source = nationalConcreteSource(query.source)
-  if (!source || source === nationalDischargeDefaultSource(layers)) return false
+  if (query.source === nationalDischargeDefaultSource(layers)) return false
   return nationalDischargeActivePair(query, layers, cyclesBySource) === null
 }

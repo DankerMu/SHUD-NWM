@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
   M11_PRECIP_NOTICE_CYCLE_NOT_MIRRORED,
-  M11_PRECIP_NOTICE_NO_CONCRETE_SOURCE,
+  M11_PRECIP_NOTICE_INDEX_ERROR,
 } from '@/components/map/m11PrecipOverlay'
 import { defaultM11QueryState, parseM11QueryState, serializeM11QueryState } from '@/lib/m11/queryState'
 import { OverviewPage } from '@/pages/OverviewPage'
@@ -111,15 +111,14 @@ function expectPrecipFacesAgree() {
     expect(hiddenReason).not.toBeNull()
   }
   // (iii) 开关说「目录未就绪」（= 三值里的 `'unknown'`，即 `layers` 为空）⇒ 栅格与图例段都不得在，
-  // 且隐藏原因只能落在阶梯的**两臂**里（fixture 决策 1 round-3 规则）：第 2 臂 `no_concrete_source`
-  // （`compare` / 具体源未解出——它在阶梯里**先**命中，`compare` 同时也没有活动对、键也缺席），
-  // 否则第 3 臂 `index_pending`（`layers` 为空 ⇒ discharge 图层为 null ⇒ 周期解不出，由同一个空数组
-  // 推出）。两臂之外不可达。落到 `'disabled'` 就是把未知折进「用户关了」/「目录确认无条目」两个
+  // 且隐藏原因只能是第 3 臂 `index_pending`（fixture 决策 1 round-3 规则；`layers` 为空 ⇒ discharge
+  // 图层为 null ⇒ 周期解不出，由同一个空数组推出。原第 2 臂「源解析不出」随 #3504 删除，源恒为 gfs / ifs）。
+  // 此外不可达。落到 `'disabled'` 就是把未知折进「用户关了」/「目录确认无条目」两个
   // **终态**（IS-4/IS-5 那一格），`data-precip-hidden-reason` 这个 oracle 随即失去区分力。
   if (toggle.textContent?.includes('目录未就绪')) {
     expect(url).toBeNull()
     expect(legendPrecip).toBeNull()
-    expect(['index_pending', 'no_concrete_source']).toContain(hiddenReason)
+    expect(hiddenReason).toBe('index_pending')
   }
 }
 
@@ -318,58 +317,6 @@ describe('OverviewPage precipitation overlay mount seam', () => {
       expect(toggle.textContent).not.toContain('目录未就绪')
     })
     await waitFor(() => expect(surface().getAttribute('data-precip-url')).toBe(EXPECTED_URL))
-    expectPrecipFacesAgree()
-  })
-
-  it('pins the no_concrete_source arm when ?source=compare meets a catalog still in flight', async () => {
-    // 上一条的姊妹格（fixture 挂载接缝【round-3 补】最后一句）：目录在途时开关的「目录未就绪」
-    // 是**同一句**，但解析器阶梯第 2 臂（`compare` ⇒ 具体源解不出）比第 3 臂**先**命中，于是
-    // `data-precip-hidden-reason` 是 `no_concrete_source` 而不是 `index_pending`。不单独钉这一格，
-    // 三面同源 helper 的 (iii) 就只有一条 `index_pending` 见证者，放宽成集合后没人证明另一臂真能到达。
-    let releaseLayers: () => void = () => undefined
-    const layersGate = new Promise<void>((resolve) => {
-      releaseLayers = resolve
-    })
-    let layersCalls = 0
-    mockApi({
-      '/api/v1/layers': async () => {
-        layersCalls += 1
-        await layersGate
-        return success([layer, precipLayer])
-      },
-    })
-    renderOverview({ source: 'compare' })
-
-    // 前置条件：确实停在目录在途窗口里（请求已发、bootstrap 未落定、快照一份都没有）。
-    await waitFor(() => expect(useOverviewDataStore.getState().mapBootstrapLoading).toBe(true))
-    expect(layersCalls).toBeGreaterThan(0)
-    expect(useOverviewDataStore.getState().overview).toBeNull()
-
-    const pendingToggle = precipToggle()
-    expect(pendingToggle.disabled).toBe(true)
-    expect(pendingToggle.getAttribute('aria-pressed')).toBe('false')
-    expect(pendingToggle.textContent).toContain('目录未就绪')
-    expect(pendingToggle.textContent).not.toContain('未实现')
-    expect(surface().getAttribute('data-precip-hidden-reason')).toBe('no_concrete_source')
-    expect(surface().hasAttribute('data-precip-url')).toBe(false)
-    expectPrecipFacesAgree()
-
-    releaseLayers()
-    await settled()
-
-    // 目录落地后「未知」这一面必须自愈（开关可用），而「源解析不出」这一面是**持久**事实：
-    // 隐藏原因仍是 `no_concrete_source`，提示 A 出现在互斥链尾（此格 basins 非空、无硬失败）。
-    await waitFor(() => {
-      const toggle = precipToggle()
-      expect(toggle.disabled).toBe(false)
-      expect(toggle.textContent).not.toContain('目录未就绪')
-    })
-    expect(useOverviewDataStore.getState().overview?.layers.some((entry) => entry.layerId === 'precip')).toBe(true)
-    await waitFor(() =>
-      expect(screen.getByTestId('m11-precip-notice').textContent).toBe(M11_PRECIP_NOTICE_NO_CONCRETE_SOURCE),
-    )
-    expect(surface().getAttribute('data-precip-hidden-reason')).toBe('no_concrete_source')
-    expect(surface().hasAttribute('data-precip-url')).toBe(false)
     expectPrecipFacesAgree()
   })
 
@@ -584,25 +531,25 @@ describe('OverviewPage precipitation overlay mount seam', () => {
   })
 
   it('never lets a persistent precipitation notice bury the bootstrap-failure state', async () => {
-    // `?source=compare` 的提示 A 与运行时状态无关，整会话恒亮：它排在 `emptyBasinReason` 前面
-    // 时，会把「总览数据加载失败」永久顶掉（`overview-data-contracts` spec 要求 bootstrap
-    // 失败必须如实呈现，而不是无限 spinner 或别的图层的提示）。
+    // bootstrap 失败 ⇒ layer-time enrichment 整段跳过 ⇒ precip index 永远不会到达，提示 B 在本轮
+    // 恒亮：它排在 `emptyBasinReason` 前面时，会把「总览数据加载失败」永久顶掉
+    // （`overview-data-contracts` spec 要求 bootstrap 失败必须如实呈现，而不是无限 spinner 或别的图层的提示）。
     mockApi({
       ...catalogWithPrecip(),
       '/api/v1/basins': () => {
         throw new Error('basins down')
       },
     })
-    renderOverview({ source: 'compare' })
+    renderOverview()
     await settled()
 
     await waitFor(() => expect(useOverviewDataStore.getState().bootstrapError).not.toBeNull())
     const bootstrapError = useOverviewDataStore.getState().bootstrapError
-    // 前置条件：降水提示这一支确实"想说话"（compare 解析不出具体源 → 提示 A）。
-    expect(surface().getAttribute('data-precip-hidden-reason')).toBe('no_concrete_source')
+    // 前置条件：降水提示这一支确实"想说话"（enrichment 被跳过、键缺席 → 提示 B）。
+    await waitFor(() => expect(surface().getAttribute('data-precip-hidden-reason')).toBe('index_error'))
     expect(screen.getByTestId('m11-overview-empty').textContent).toBe(bootstrapError)
     expect(screen.queryByTestId('m11-precip-notice')).toBeNull()
-    expect(screen.queryByText(M11_PRECIP_NOTICE_NO_CONCRETE_SOURCE)).toBeNull()
+    expect(screen.queryByText(M11_PRECIP_NOTICE_INDEX_ERROR)).toBeNull()
     expectPrecipFacesAgree()
   })
 

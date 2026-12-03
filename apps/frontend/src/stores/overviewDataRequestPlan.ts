@@ -36,10 +36,9 @@ export function bootstrapFailureWord(result: PromiseSettledResult<unknown>): str
   return result.status === 'rejected' && isDataShapeError(result.reason) ? '数据异常' : '暂不可用'
 }
 
-export function latestPublishedRun(runs: ApiHydroRunPage | null, query: M11QueryState | undefined): ApiHydroRun | null {
+export function latestPublishedRun(runs: ApiHydroRunPage | null): ApiHydroRun | null {
   const items = runs?.items ?? []
-  const candidates = query?.source === 'best' ? items.filter((run) => concreteSourceFromRun(run)) : items
-  return [...candidates].sort((a, b) => {
+  return [...items].sort((a, b) => {
     const bCycleTime = Date.parse(b.cycle_time ?? '')
     const aCycleTime = Date.parse(a.cycle_time ?? '')
     const cycleOrder = (Number.isFinite(bCycleTime) ? bCycleTime : 0) - (Number.isFinite(aCycleTime) ? aCycleTime : 0)
@@ -77,42 +76,15 @@ export function mergeRunPages(
   }
 }
 
-export function shouldUseSingleRunSurfaces(query: M11QueryState) {
-  return query.source !== 'compare'
-}
-
-export function sourceForApi(source: M11QueryState['source']) {
-  if (source === 'ifs') return 'IFS'
-  if (source === 'best') return undefined
-  if (source === 'compare') return undefined
-  return 'GFS'
-}
-
-function concreteSourceFromRun(run: ApiHydroRun | null | undefined): 'gfs' | 'ifs' | null {
-  const value = `${run?.source_id ?? ''} ${run?.scenario_id ?? ''}`.toLowerCase()
-  if (value.includes('ifs')) return 'ifs'
-  if (value.includes('gfs')) return 'gfs'
-  return null
-}
-
-export function concreteQueryForSurfaces(query: M11QueryState, run: ApiHydroRun | null): M11QueryState {
-  if (query.source !== 'best') return query
-  const source = concreteSourceFromRun(run)
-  return source ? { ...query, source } : query
-}
-
-export function runsForSourceSelection(query: M11QueryState, runs: ApiHydroRun[], latestRun: ApiHydroRun | null): ApiHydroRun[] {
-  return query.source === 'best' ? (latestRun ? [latestRun] : []) : runs
+export function sourceForApi(source: M11QueryState['source']): 'GFS' | 'IFS' {
+  return source === 'ifs' ? 'IFS' : 'GFS'
 }
 
 export function pipelineRequestParams(query: M11QueryState, run: ApiHydroRun | null = null): { source: string; cycle: string } | null {
-  if (query.source === 'compare') return null
-  const concreteQuery = concreteQueryForSurfaces(query, run)
-  const source = sourceForApi(concreteQuery.source)
-  // 回退到 run 的周期对所有非 compare 源生效：默认源由 `best` 翻成 `gfs` 后，若仍只在 best 分支
-  // 回退，默认全国总览的 cycle 恒为 null，`/api/v1/pipeline/status` 会静默不再发出（摘要卡片空掉）。
+  // 回退到 run 的周期对每个源生效：否则默认全国总览的 cycle 恒为 null，
+  // `/api/v1/pipeline/status` 会静默不再发出（摘要卡片空掉）。周期仍解不出（无 URL 周期、无 run）→ null。
   const cycle = query.cycle ?? run?.cycle_time ?? null
-  return source && cycle ? { source, cycle } : null
+  return cycle ? { source: sourceForApi(query.source), cycle } : null
 }
 
 export function buildOverviewRequestPlan(

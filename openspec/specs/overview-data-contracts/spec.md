@@ -62,11 +62,6 @@ The system SHALL distinguish current data, stale data, unavailable data, and par
 - **THEN** the view model MUST expose an unavailable reason or quality note
 - **AND** UI components MUST show a scoped empty/disabled/error state instead of fabricating values
 
-#### Scenario: Compare detail surfaces need aggregation
-- **WHEN** an overview query requests `source=compare`
-- **THEN** selected-segment comparison surfaces MUST NOT be populated from a single run
-- **AND** until a GFS+IFS aggregation/composition endpoint exists, those surfaces MUST expose a scoped unavailable or aggregation-needed state while source availability may still reflect the run set
-
 ### Requirement: Map interactivity is decoupled from enrichment loading
 The system SHALL split the single `loading` flag in `useOverviewDataStore` into two independent flags so that map interactivity (MVT hit-layer registration) is not gated on non-essential enrichment requests. The flags are `mapBootstrapLoading` and `enrichmentLoading`.
 
@@ -94,7 +89,7 @@ The system SHALL split the single `loading` flag in `useOverviewDataStore` into 
 - **AND** the failure MUST surface as a scoped enrichment error or unavailable badge in the affected panel only
 
 #### Scenario: Bootstrap minimal request set
-- **WHEN** the default `gfs+discharge` overview is opened (the national default source is `gfs`; a restored `source=best` resolves to `gfs` at national scale per `map-layer-timeline-controls`)
+- **WHEN** the default `gfs+discharge` overview is opened (the national default source is `gfs`)
 - **THEN** the mapBootstrap critical path MUST consist of: `fetchBasins`, `fetchLayers(null)` (runless catalog), and resolution of the current layer's valid_time from `metadata.valid_times`
 - **AND** the bootstrap MUST NOT depend on `fetchRuns`, `fetchPipelineStatus`, `fetchQueueDepth`, `fetchBasinVersions`, `fetchLayerValidTimes`, the discharge cycles request, or the precipitation index request
 
@@ -226,7 +221,7 @@ This guarantees that the default `discharge` overview renders **every basin's ri
 
 #### Scenario: Consumers follow the new validTime
 - **WHEN** a validTime-only call has been made
-- **THEN** each layer state's `currentValidTime`, the snapshot `requestScope` (so `overviewSnapshotMatchesQuery` matches the new query) and the summary freshness and provenance reflect the new `validTime`
+- **THEN** each layer state's `currentValidTime`, the snapshot `requestScope` (so `overviewSnapshotMatchesQuery` matches the new query) and the summary freshness and `sourceSelection.validTime` reflect the new `validTime`
 - **AND** the store state equals what a fresh load of the new query would produce from the same responses
 
 #### Scenario: Identity change still reloads

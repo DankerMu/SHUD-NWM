@@ -53,5 +53,4 @@ export {
   decideAggregationEndpoint,
   normalizeOverviewBasins,
   normalizeOverviewSummary,
-  resolveNationalScaleSource,
 } from '@/lib/m11/overviewDataNormalizers'

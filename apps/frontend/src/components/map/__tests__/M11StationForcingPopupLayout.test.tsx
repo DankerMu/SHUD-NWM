@@ -55,9 +55,10 @@ describe('M11StationForcingPopup', () => {
     expect(vi.mocked(client.GET)).not.toHaveBeenCalled()
   })
 
-  it('keeps compare GFS+IFS resolved state on the existing dual-source station-series path', async () => {
+  it('loads both GFS and IFS station series when the selected source is IFS', async () => {
+    // `initialSource` 只是「已解析出具体源」的闸：选中的是 IFS 时代站窗口照样双源同轴加载。
     mockSeriesBySource()
-    render(<M11StationForcingPopup basinId="basins_qhh" initialSource="GFS+IFS" station={station} />)
+    render(<M11StationForcingPopup basinId="basins_qhh" initialSource="IFS" station={station} />)
 
     expect(await screen.findByTestId('m11-station-popup-loaded')).toBeInTheDocument()
     expect(fetchHydroMetLatestProduct).toHaveBeenCalledWith(expect.objectContaining({ source: 'GFS', basinId: 'basins_qhh' }))

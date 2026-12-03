@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest'
 
-import { createSourceScenarioSelection } from '@/lib/m11/overviewDataContracts'
 import {
   defaultM11QueryState,
   m11QueryHref,
@@ -65,7 +64,7 @@ describe('M11 query state helpers', () => {
   })
 
   it('omits empty or unsupported values on serialization', () => {
-    // `source` 用默认值（现为 gfs，#2012 前是 best）：本用例只钉「空/非法值不进 URL」。
+    // `source` 用默认值 gfs：本用例只钉「空/非法值不进 URL」。
     const state = {
       ...defaultM11QueryState,
       source: defaultM11QueryState.source,
@@ -78,16 +77,32 @@ describe('M11 query state helpers', () => {
     expect(serializeM11QueryState(state)).toBe('')
   })
 
-  it('flips which source value the canonical URL carries now that the default is gfs', () => {
+  it('omits the default gfs source from the canonical URL and keeps ifs', () => {
     // spec frontend-mvt-layer-consumption「Query state carries source, cycle, and precipitation
-    // toggle」：`defaultM11QueryState.source` 变 `'gfs'` 后序列化三翻。
+    // toggle」：默认源 gfs 不进 canonical URL，`source=gfs` 被 replace 掉；ifs 原样往返。
     expect(defaultM11QueryState.source).toBe('gfs')
     expect(serializeM11QueryState({ ...defaultM11QueryState, source: 'gfs' })).toBe('')
-    expect(serializeM11QueryState({ ...defaultM11QueryState, source: 'best' })).toBe('source=best')
     expect(needsM11QueryReplacement('source=gfs')).toBe(true)
-    expect(needsM11QueryReplacement('source=best')).toBe(false)
-    // `best` 仍是合法可解析值，parser 绝不把它改写成 gfs。
-    expect(parseM11QueryState('source=best').source).toBe('best')
+    expect(parseM11QueryState('source=gfs').source).toBe('gfs')
+    expect(parseM11QueryState('source=ifs').source).toBe('ifs')
+    expect(serializeM11QueryState(parseM11QueryState('source=ifs'))).toBe('source=ifs')
+    expect(needsM11QueryReplacement('source=ifs')).toBe(false)
+    // parser 先 trim 再小写：大写 / 带空白的 IFS 仍是 ifs（需要 replace 成规范拼写）。
+    expect(parseM11QueryState('source=%20IFS%20').source).toBe('ifs')
+    expect(needsM11QueryReplacement('source=%20IFS%20')).toBe(true)
+  })
+
+  it.each(['best', 'compare', 'xyz'])('falls back to gfs for the retired or unknown source=%s and normalises it away', (value) => {
+    // #3504：源域只剩 gfs | ifs。退役的 `best` / `compare` 与任何未知值同路：回落默认 gfs，
+    // canonical URL 不带 `source`，页面据 `needsM11QueryReplacement` replace 掉旧链接。
+    const parsed = parseM11QueryState(`source=${value}`)
+
+    expect(parsed).toEqual(defaultM11QueryState)
+    expect(parsed.source).toBe('gfs')
+    expect(serializeM11QueryState(parsed)).toBe('')
+    expect(serializeM11QueryState(parseM11QueryState(`source=${value}&metStations=1`))).toBe('metStations=1')
+    expect(needsM11QueryReplacement(`source=${value}`)).toBe(true)
+    expect(needsM11QueryReplacement(`?source=${value}&metStations=1`)).toBe(true)
   })
 
   it('exports the same short identifier allowlist for query identifiers', () => {
@@ -214,18 +229,6 @@ describe('M11 query state helpers', () => {
     // @ts-expect-error 'precip' 不是 M11Layer；本行由 `pnpm exec tsc -p tsconfig.app.json` 覆盖（include: src）。
     const rejected: M11Layer = 'precip'
     expect(rejected).toBe('precip')
-  })
-
-  it('resolves a restored source=best to gfs at national scale only', () => {
-    // spec map-layer-timeline-controls「a restored URL with `source=best` at national scale MUST
-    // resolve to `gfs`」——归一在 selection 层，不在 parser（否则 serialize 往返会改写用户 URL）。
-    const parsed = parseM11QueryState('source=best')
-    expect(parsed.source).toBe('best')
-
-    const national = createSourceScenarioSelection(parsed, ['GFS', 'IFS'], { scale: 'national' })
-    expect(national.requestedSource).toBe('gfs')
-    expect(national.resolvedSource).toBe('GFS')
-    expect(national.provenanceLabel).not.toContain('Best Available')
   })
 
   it('can explicitly clear river network identity when a handoff changes basin version', () => {

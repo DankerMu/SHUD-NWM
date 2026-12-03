@@ -249,20 +249,30 @@ describe('M11 overview data contracts', () => {
     expect(layers[0].disabledReason).toContain('No cycle covers every basin')
   })
 
-  it('keeps Best Available provenance on the basin-detail selection path', () => {
-    // fixture 决策 1 的**反向**用例：`best → gfs` 只在全国 selection 调用点，不得下沉进
-    // `createSourceScenarioSelection` 本体——默认臂（`normalizeLayerStates` 的图层 freshness）
-    // 原样透传 `query.source`。spec map-layer-timeline-controls 的「Best Available is retired」
-    // 已无 provenance 面，这里钉的是归一只在全国调用点发生，不是 spec 的 provenance 要求。
-    const basinScoped = createSourceScenarioSelection({ ...query, source: 'best' }, ['IFS'])
+  it.each([
+    { source: 'gfs' as const, resolved: 'GFS', other: 'IFS', scenario: 'forecast_gfs_deterministic' },
+    { source: 'ifs' as const, resolved: 'IFS', other: 'GFS', scenario: 'forecast_ifs_deterministic' },
+  ] as const)('resolves the $source selection against the sources the runs actually carry', ({ source, resolved, other, scenario }) => {
+    // 源选择只有 gfs / ifs（#3504）：请求源原样透传，场景 id 一对一；run 里有该源（或还没有 run）→ 解析为
+    // 该源；只有另一源的 run → `Unknown` + 不可用原因（代站曲线窗据此拒绝发 station-series）。
+    const sel = (available: Array<'GFS' | 'IFS'>) =>
+      createSourceScenarioSelection({ source, cycle: query.cycle, validTime: query.validTime }, available)
 
-    expect(basinScoped.requestedSource).toBe('best')
-    expect(basinScoped.resolvedSource).toBe('IFS')
-    expect(basinScoped.scenarioIds).toEqual(['forecast_ifs_deterministic'])
-    expect(basinScoped.provenanceLabel).toContain('Best Available (IFS)')
-
-    const nationalScoped = createSourceScenarioSelection({ ...query, source: 'best' }, ['IFS'], { scale: 'national' })
-    expect(nationalScoped.requestedSource).toBe('gfs')
+    for (const available of [[], [resolved], ['GFS', 'IFS']] as Array<Array<'GFS' | 'IFS'>>) {
+      expect(sel(available)).toEqual({
+        requestedSource: source,
+        resolvedSource: resolved,
+        scenarioIds: [scenario],
+        cycleTime: query.cycle,
+        validTime: query.validTime,
+        unavailableReason: null,
+      })
+    }
+    const missing = sel([other])
+    expect(missing.requestedSource).toBe(source)
+    expect(missing.resolvedSource).toBe('Unknown')
+    expect(missing.scenarioIds).toEqual([scenario])
+    expect(missing.unavailableReason).toBe('Requested source is not available in current payload.')
   })
 
   it('spells the discharge legend with a superscript exponent, never m3/s', () => {

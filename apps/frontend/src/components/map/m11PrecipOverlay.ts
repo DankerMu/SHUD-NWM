@@ -10,7 +10,6 @@ import { m11SourceCycleKey, type PrecipIndexState } from '@/stores/overviewData'
  * - `disabled`            入参 `precip === false`，即「用户关了开关」**或**「目录已确认无 `precip`
  *                         条目」这两个**终态**（见 `M11PrecipOverlayInput.precip`）：不注册
  *                         source、无提示、无图例段。目录**在途**不属此臂——它落第 3 臂
- * - `no_concrete_source`  `compare`，或 `best` 未解析出具体源：隐藏 + 提示 A
  * - `index_pending`       活动 `(source, cycle)` 未解出，或 store 里键缺席**且本轮 enrichment 未被跳过**
  *                         （请求真的在途）：隐藏，**无提示**
  * - `index_error`         store `{status:'error'}`（含 PRECIP_WINDOW_INCOMPLETE 404、网络错误），
@@ -21,7 +20,6 @@ import { m11SourceCycleKey, type PrecipIndexState } from '@/stores/overviewData'
  */
 export type M11PrecipHiddenReason =
   | 'disabled'
-  | 'no_concrete_source'
   | 'index_pending'
   | 'index_error'
   | 'cycle_not_mirrored'
@@ -51,12 +49,8 @@ export interface M11PrecipOverlayInput {
    * 互不相同的事实，`hiddenReason` 这个 oracle 失去区分力（IS-5）。
    */
   precip: boolean
-  /**
-   * 已解析的**具体**源。本函数**不**自行解析 `best`：全国调用点传
-   * `nationalConcreteSource(state.source)`。
-   * `null` = `compare` 或未解析出具体源 ⇒ 隐藏 + 提示 A（绝不拼 `/api/v1/precip/best|compare/…`）。
-   */
-  concreteSource: 'gfs' | 'ifs' | null
+  /** 活动源：全国调用点传 `state.source`（`gfs` / `ifs`，查询域里没有别的值）。 */
+  concreteSource: 'gfs' | 'ifs'
   /** 活动全国起报时次，唯一来源是 `resolveNationalOverlayCycle(dischargeLayerState)`。 */
   cycle: string | null
   /** 活动时次，唯一来源是同一个 discharge `LayerState.currentValidTime`（与流量层逐字同源）。 */
@@ -70,8 +64,6 @@ export interface M11PrecipOverlayInput {
   enrichmentSkipped: boolean
 }
 
-/** 提示 A：源解析不出具体的 GFS/IFS。 */
-export const M11_PRECIP_NOTICE_NO_CONCRETE_SOURCE = '当前数据源无法解析为具体的 GFS/IFS 源，降水叠加已隐藏'
 /** 提示 B：降水索引取回失败（含 PRECIP_WINDOW_INCOMPLETE 404、网络错误、畸形 bounds）。 */
 export const M11_PRECIP_NOTICE_INDEX_ERROR = '降水索引加载失败，降水叠加已隐藏'
 /** 提示 C：该周期无降水镜像（404 PRECIP_CYCLE_NOT_MIRRORED）。 */
@@ -103,8 +95,8 @@ function coordinatesFromBounds(bounds: number[]): M11PrecipCoordinates | null {
 /**
  * 求值阶梯（前一臂命中即短路，**枚举声明顺序不是规则，本函数的分支顺序才是**）：
  * 1. `precip === false` → `disabled`
- * 2. `concreteSource === null` → `no_concrete_source`（`compare` 同时也没有活动对、键也缺席，
- *    但本臂先命中，用户看到的是「源解析不出」而不是沉默）
+ * 2. （空号：原「源解析不出具体源」那一臂随 #3504 删除——源域只剩 `gfs` / `ifs`，恒为具体源；
+ *    保留编号是因为 fixture #2015 决策 1 及其引用按「第 3 臂」指 `index_pending`）
  * 3. 周期或时次未解出 → `index_pending`；store 键缺席时再分两态：`enrichmentSkipped` 为真
  *    （本轮 index 请求一条都不会发）→ `index_error`（提示 B），否则请求真的在途 →
  *    `index_pending`（隐藏、**无提示**：流量层的禁用/fail-closed 文案已经覆盖了在途这一态）
@@ -117,7 +109,6 @@ export function resolveM11PrecipOverlay(input: M11PrecipOverlayInput): M11Precip
   if (!input.precip) return hidden('disabled')
 
   const source = input.concreteSource
-  if (!source) return hidden('no_concrete_source', M11_PRECIP_NOTICE_NO_CONCRETE_SOURCE)
 
   // 秒精度是后端唯一认识的拼写：`LayerState` 时次是毫秒形、index 是秒形（#2012 决策 3 同一 helper）。
   // 解析不出（null / 非法拼写）= 活动身份未解出 = 与「键缺席」同一态，一律 fail-closed 到 pending。

@@ -3,7 +3,6 @@ import { describe, expect, it } from 'vitest'
 import {
   M11_PRECIP_NOTICE_CYCLE_NOT_MIRRORED,
   M11_PRECIP_NOTICE_INDEX_ERROR,
-  M11_PRECIP_NOTICE_NO_CONCRETE_SOURCE,
   M11_PRECIP_NOTICE_WINDOW_INCOMPLETE,
   resolveM11PrecipOverlay,
   type M11PrecipOverlayInput,
@@ -22,7 +21,7 @@ function indexState(overrides: Partial<PrecipIndex> = {}): PrecipIndexState {
 }
 
 function input(overrides: Partial<M11PrecipOverlayInput> = {}): M11PrecipOverlayInput {
-  const source = overrides.concreteSource === undefined ? 'gfs' : overrides.concreteSource
+  const source = overrides.concreteSource ?? 'gfs'
   const cycle = overrides.cycle === undefined ? CYCLE_SECONDS : overrides.cycle
   return {
     precip: true,
@@ -30,7 +29,7 @@ function input(overrides: Partial<M11PrecipOverlayInput> = {}): M11PrecipOverlay
     cycle,
     validTime: VALID_TIME_MS,
     precipIndexByCycle:
-      source && cycle ? { [m11SourceCycleKey(source, cycle)]: indexState() } : {},
+      cycle ? { [m11SourceCycleKey(source, cycle)]: indexState() } : {},
     enrichmentSkipped: false,
     ...overrides,
   }
@@ -101,17 +100,6 @@ describe('resolveM11PrecipOverlay hidden ladder', () => {
     expect(model.url).toBeNull()
     expect(model.coordinates).toBeNull()
     expect(model.notice).toBeNull()
-  })
-
-  it('reports no_concrete_source for compare even when the cycle is null and the key is absent', () => {
-    // 全国 `compare`：同时也没有活动对、键也缺席——但阶梯第 2 臂先命中，用户看到提示 A
-    // 而不是沉默的 index_pending。这是短路顺序（不是枚举声明顺序）的判别用例。
-    const model = resolveM11PrecipOverlay(
-      input({ concreteSource: null, cycle: null, precipIndexByCycle: {} }),
-    )
-    expect(model.hiddenReason).toBe('no_concrete_source')
-    expect(model.notice).toBe(M11_PRECIP_NOTICE_NO_CONCRETE_SOURCE)
-    expect(model.url).toBeNull()
   })
 
   it.each([
@@ -236,9 +224,8 @@ describe('resolveM11PrecipOverlay hidden ladder', () => {
 })
 
 describe('M11 precipitation notices', () => {
-  it('keeps the four hidden-reason notices pairwise distinct', () => {
+  it('keeps the three hidden-reason notices pairwise distinct', () => {
     const notices = [
-      M11_PRECIP_NOTICE_NO_CONCRETE_SOURCE,
       M11_PRECIP_NOTICE_INDEX_ERROR,
       M11_PRECIP_NOTICE_CYCLE_NOT_MIRRORED,
       M11_PRECIP_NOTICE_WINDOW_INCOMPLETE,
