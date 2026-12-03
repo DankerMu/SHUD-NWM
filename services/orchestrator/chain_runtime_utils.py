@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import os
-import shlex
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -11,16 +10,13 @@ import httpx
 from packages.common.contracts.time_normalization import format_cycle_time, parse_cycle_time
 from packages.common.contracts.time_normalization import format_iso_utc as _format_time
 from packages.common.contracts.time_normalization import utc_now as _utcnow  # noqa: F401 - re-exported to chain facade
-from packages.common.python_runtime import validated_target_python_runtime
 from packages.common.redaction import redact_payload
 from packages.common.source_identity import normalize_source_id
 from packages.common.status_vocab import PIPELINE_JOB_SUCCESS, PIPELINE_JOB_TERMINAL
 from services.orchestrator.chain_stages import STAGES
 from services.orchestrator.chain_types import (
     CycleOrchestrationContext,
-    ForcingContext,
     InitialStateSelection,
-    OrchestratorError,
     StageDefinition,
     StageRunResult,
 )
@@ -540,41 +536,6 @@ def _stage_status_message(stage: str, status: str, job: dict[str, Any]) -> str:
     return f"{stage} status changed to {status}"
 
 
-def _resolve_forecast_horizon_hours(
-    *,
-    source_id: str,
-    cycle_time: datetime,
-    configured_horizon_hours: int,
-    forcing: ForcingContext,
-    max_lead_hours: int | None,
-) -> int:
-    source_max_lead_hours = max_lead_hours or forcing.max_lead_hours
-    normalized_source_id = normalize_source_id(source_id)
-    if source_max_lead_hours is None and normalized_source_id == "IFS" and forcing.end_time is not None:
-        source_max_lead_hours = _elapsed_hours(cycle_time, forcing.end_time)
-    if source_max_lead_hours is None and normalized_source_id == "IFS":
-        source_max_lead_hours = _ifs_max_lead_hours_for_cycle(cycle_time)
-    if source_max_lead_hours is None:
-        return int(configured_horizon_hours)
-    return min(int(configured_horizon_hours), int(source_max_lead_hours))
-
-
-def _ifs_max_lead_hours_for_cycle(cycle_time: datetime) -> int | None:
-    hour = _ensure_utc(cycle_time).hour
-    if hour in {6, 18}:
-        return 144
-    if hour in {0, 12}:
-        return 168
-    return None
-
-
-def _elapsed_hours(start_time: datetime, end_time: datetime) -> int | None:
-    elapsed_seconds = (_ensure_utc(end_time) - _ensure_utc(start_time)).total_seconds()
-    if elapsed_seconds <= 0:
-        return None
-    return int(round(elapsed_seconds / 3600.0))
-
-
 def _optional_int(value: Any) -> int | None:
     if value in (None, ""):
         return None
@@ -675,106 +636,6 @@ def _ensure_utc(value: datetime) -> datetime:
 
 def _format_time_or_none(value: datetime | None) -> str | None:
     return _format_time(value) if value is not None else None
-
-
-def _template_export_lines(context: Mapping[str, Any]) -> list[str]:
-    export_fields = {
-        "WORKSPACE_ROOT": context.get("workspace_dir", ""),
-        "OBJECT_STORE_ROOT": context.get("object_store_root", context.get("workspace_dir", "")),
-        "OBJECT_STORE_PREFIX": context.get("object_store_prefix", ""),
-        "NHMS_PUBLISHED_ARTIFACT_ROOT": context.get("published_artifact_root", ""),
-        "NHMS_PUBLISHED_ARTIFACT_URI_PREFIX": context.get("published_artifact_uri_prefix", "published://"),
-        "NHMS_RUN_ID": context.get("run_id", ""),
-        "NHMS_MODEL_ID": context.get("model_id", ""),
-        "NHMS_SOURCE_ID": context.get("source_id", "GFS"),
-        "NHMS_CYCLE_ID": context.get("cycle_id", ""),
-        "NHMS_CYCLE_TIME": context.get("cycle_time", ""),
-        "NHMS_START_TIME": context.get("start_time", ""),
-        "NHMS_END_TIME": context.get("end_time", ""),
-        "NHMS_BASIN_VERSION_ID": context.get("basin_version_id", ""),
-        "NHMS_RIVER_NETWORK_VERSION_ID": context.get("river_network_version_id", ""),
-        "NHMS_FORCING_VERSION_ID": context.get("forcing_version_id", ""),
-        "NHMS_FORCING_PACKAGE_URI": context.get("forcing_package_uri", ""),
-        "NHMS_JOB_TYPE": context.get("job_type", ""),
-        "NHMS_RUN_MANIFEST_URI": context.get("run_manifest_uri", ""),
-        "NHMS_MANIFEST_INDEX": context.get("manifest_index_path", ""),
-        "NHMS_SCHEDULER_REGISTRY_MANIFEST": _first_nonempty(
-            os.getenv("NHMS_SLURM_SCHEDULER_REGISTRY_MANIFEST"),
-            context.get("scheduler_registry_manifest"),
-        ),
-        "NHMS_SCHEDULER_CANONICAL_READINESS_INDEX": _first_nonempty(
-            os.getenv("NHMS_SLURM_SCHEDULER_CANONICAL_READINESS_INDEX"),
-            context.get("scheduler_canonical_readiness_index"),
-        ),
-        "NHMS_SCHEDULER_STATE_INDEX": _first_nonempty(
-            os.getenv("NHMS_SLURM_SCHEDULER_STATE_INDEX"),
-            context.get("scheduler_state_index"),
-        ),
-        "NHMS_MAX_CONCURRENT": context.get("max_concurrent", ""),
-        "SHUD_THREADS": context.get("shud_threads", ""),
-        "OMP_NUM_THREADS": context.get("shud_threads", ""),
-    }
-    lines = [f"export {key}={shlex.quote(str(value or ''))}" for key, value in export_fields.items()]
-    lines.extend(_python_runtime_export_lines(context.get("target_python_runtime")))
-    grib_env_root = os.getenv("NHMS_GRIB_ENV_ROOT")
-    if grib_env_root:
-        # Compute nodes (cn01-24) lack cdo/libeccodes; inject the shared conda
-        # env's PATH/LD_LIBRARY_PATH so GRIB clip/read works on the node.
-        # Quote only the root segment; keep $PATH / ${LD_LIBRARY_PATH:-}
-        # outside the quotes so the shell expands them at runtime.
-        quoted_root = shlex.quote(grib_env_root)
-        lines.append(f"export PATH={quoted_root}/bin:$PATH")
-        lines.append(f"export LD_LIBRARY_PATH={quoted_root}/lib:${{LD_LIBRARY_PATH:-}}")
-    return lines
-
-
-def _first_nonempty(*values: Any) -> Any:
-    for value in values:
-        if value not in (None, ""):
-            return value
-    return ""
-
-
-def _python_runtime_export_lines(target_python_runtime: Any = None) -> list[str]:
-    if target_python_runtime not in (None, ""):
-        try:
-            runtime = validated_target_python_runtime(target_python_runtime, required=True)
-        except ValueError as error:
-            raise OrchestratorError(
-                "INVALID_TARGET_PYTHON_RUNTIME",
-                str(error),
-                {"field": "target_python_runtime"},
-            ) from error
-        assert runtime is not None
-        runtime_path = Path(runtime)
-        return [
-            f"export NHMS_TARGET_PYTHON_RUNTIME={shlex.quote(runtime)}",
-            f"export PATH={shlex.quote(str(runtime_path.parent))}:$PATH",
-        ]
-    explicit_bin = os.getenv("NHMS_PYTHON_VENV_BIN")
-    candidates: list[Path] = []
-    if explicit_bin:
-        candidates.append(Path(explicit_bin))
-    virtual_env = os.getenv("VIRTUAL_ENV")
-    if virtual_env:
-        candidates.append(Path(virtual_env) / "bin")
-    candidates.append(Path.cwd() / ".venv" / "bin")
-
-    seen: set[Path] = set()
-    for candidate in candidates:
-        try:
-            resolved = candidate.resolve(strict=True)
-        except (OSError, RuntimeError):
-            # RuntimeError: strict Path.resolve() raises it, errno-less, on a symlink
-            # loop up to 3.12 (3.13+ raises OSError ELOOP); a loop candidate is
-            # skipped exactly like any other unresolvable one (#2452).
-            continue
-        if resolved in seen or not resolved.is_dir():
-            continue
-        seen.add(resolved)
-        quoted = shlex.quote(str(resolved))
-        return [f"export PATH={quoted}:$PATH"]
-    return []
 
 
 def _response_json_or_text(response: httpx.Response) -> dict[str, Any] | str:

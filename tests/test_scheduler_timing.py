@@ -210,7 +210,6 @@ def _run_two_stage_synthetic_pass(
     collector: SchedulerPassTiming,
     *,
     stage_sleep_seconds: float = 0.1,
-    candidate_span_stage: str | None = None,
 ) -> None:
     """Reproduce the SUB-2/SUB-3 dispatch pattern for two stages.
 
@@ -229,17 +228,6 @@ def _run_two_stage_synthetic_pass(
                 # Mimic build_candidates + dispatch python-side (SUB-3 leaves
                 # dispatch_ms carrying full python-side time).
                 stage.set_basin_count(2)
-                if candidate_span_stage is not None:
-                    with collector.candidate_span(
-                        candidate_span_stage,
-                        model_id="model_a",
-                        basin="basin_a",
-                        source_id="gfs",
-                    ) as candidate_record:
-                        candidate_record["build_stage_manifest_ms"] = 0.5
-                        candidate_record["submit_sbatch_ms"] = 0.5
-                        candidate_record["poll_until_terminal_ms"] = 1000.0 * stage_sleep_seconds
-                        candidate_record["post_stage_hook_ms"] = 0.5
                 time.sleep(stage_sleep_seconds)
                 end_ms = collector._ms_from_pass_entry()
                 stage.add_slurm_wait_interval(start_ms, end_ms)
@@ -522,12 +510,10 @@ def test_level_pass_suppresses_stages_and_candidates() -> None:
                 "cycle_download", source_id="gfs", cycle_id="cyc"
             ) as stage:
                 stage.set_basin_count(1)
+                stage.set_entering_basins(
+                    [{"model_id": "model_a", "basin_id": "basin_a", "source_id": "gfs"}]
+                )
                 stage.add_slurm_wait_interval(1.0, 2.0)
-            # candidate_span at level=pass yields a throwaway dict too.
-            with collector.candidate_span(
-                "cycle_download", model_id="model_a", basin="basin_a", source_id="gfs"
-            ):
-                pass
 
     evidence = collector.finalize_evidence(status="submitted")
     assert evidence["stages"] == [], (
@@ -560,16 +546,15 @@ def test_level_stage_default_emits_stages_only() -> None:
             "cycle_download", source_id="gfs", cycle_id="cyc"
         ) as stage:
             stage.set_basin_count(1)
+            stage.set_entering_basins(
+                [{"model_id": "model_a", "basin_id": "basin_a", "source_id": "gfs"}]
+            )
         collector.record_restart_reconcile(
             python_time_ms=1.0,
             slurm_wait_ms=0.0,
             span_start_ms_from_pass_entry=0.0,
             span_end_ms_from_pass_entry=1.0,
         )
-        with collector.candidate_span(
-            "cycle_download", model_id="model_a", basin="basin_a", source_id="gfs"
-        ):
-            pass
 
     evidence = collector.finalize_evidence(status="submitted")
     assert len(evidence["stages"]) >= 1
@@ -598,13 +583,9 @@ def test_level_candidate_populates_all_layers() -> None:
                 "cycle_download", source_id="gfs", cycle_id="cyc"
             ) as stage:
                 stage.set_basin_count(1)
-                with collector.candidate_span(
-                    "cycle_download",
-                    model_id="model_a",
-                    basin="basin_a",
-                    source_id="gfs",
-                ) as candidate_record:
-                    candidate_record["submit_sbatch_ms"] = 1.0
+                stage.set_entering_basins(
+                    [{"model_id": "model_a", "basin_id": "basin_a", "source_id": "gfs"}]
+                )
 
     evidence = collector.finalize_evidence(status="submitted")
     assert len(evidence["candidates"]) == 1
@@ -874,13 +855,9 @@ def test_instrumentation_overhead_bounded() -> None:
                 "cycle_download", source_id="gfs", cycle_id="cyc"
             ) as stage_instrumented:
                 stage_instrumented.set_basin_count(1)
-                with collector_candidate.candidate_span(
-                    "cycle_download",
-                    model_id="model_a",
-                    basin="basin_a",
-                    source_id="gfs",
-                ) as candidate_record:
-                    candidate_record["submit_sbatch_ms"] = 1.0
+                stage_instrumented.set_entering_basins(
+                    [{"model_id": "model_a", "basin_id": "basin_a", "source_id": "gfs"}]
+                )
         collector_candidate.finalize_evidence(status="submitted")
     instrumented_wall_s = time.perf_counter() - instrumented_start
 

@@ -143,7 +143,7 @@ class ProductionScheduler:
         self._db_free_state_index_repository: _scheduler.FileStateSnapshotIndexRepository | None = None
         # SUB-2 (#860): populated by ``run_once`` with the per-pass
         # ``SchedulerPassTiming`` so SUB-3 / SUB-4 can call ``stage_span`` /
-        # ``candidate_span`` via ``SchedulerExecutionContext.timing``.
+        # ``attribute_per_basin_fields`` via ``SchedulerExecutionContext.timing``.
         self._scheduler_pass_timing: _scheduler.Any | None = None
         # Issue #1081 §8.1: registry cutover declaration is loaded once per
         # scheduler pass and cached — D8.1 requires planning-time binding so a
@@ -426,13 +426,11 @@ class ProductionScheduler:
                 object_store_prefix=_scheduler.os.getenv("OBJECT_STORE_PREFIX", config.object_store_prefix),
                 slurm_gateway_url=config.slurm_gateway_url,
                 slurm_gateway_timeout_seconds=config.slurm_gateway_timeout_seconds,
-                templates_dir=config.templates_dir,
                 poll_interval_seconds=config.poll_interval_seconds,
                 job_timeout_seconds=config.job_timeout_seconds,
                 source_id=config.source_id,
                 forecast_horizon_hours=config.forecast_horizon_hours,
                 scenario_id=config.scenario_id if config.scenario_id_explicit else None,
-                era5_area=config.era5_area,
                 state_soft_stale_threshold_days=config.state_soft_stale_threshold_days,
                 state_hard_stale_threshold_days=config.state_hard_stale_threshold_days,
                 require_forecast_warm_start=config.require_forecast_warm_start,
@@ -451,13 +449,11 @@ class ProductionScheduler:
                 object_store_prefix=config.object_store_prefix,
                 slurm_gateway_url=config.slurm_gateway_url,
                 slurm_gateway_timeout_seconds=config.slurm_gateway_timeout_seconds,
-                templates_dir=config.templates_dir,
                 poll_interval_seconds=config.poll_interval_seconds,
                 job_timeout_seconds=config.job_timeout_seconds,
                 source_id=source_id,
                 forecast_horizon_hours=config.forecast_horizon_hours,
                 scenario_id=_scheduler.scenario_for_source(source_id),
-                era5_area=config.era5_area,
                 state_soft_stale_threshold_days=config.state_soft_stale_threshold_days,
                 state_hard_stale_threshold_days=config.state_hard_stale_threshold_days,
                 require_forecast_warm_start=config.require_forecast_warm_start,

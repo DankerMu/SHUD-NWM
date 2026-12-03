@@ -41,30 +41,10 @@ class ForecastOrchestratorRuntimeMixin:
             published_log_relative_path_fn=_chain.published_log_relative_path,
         )
 
-    def _build_run_context(
-        self,
-        source_id: str,
-        cycle_time: _chain.datetime,
-        model: _chain.ModelContext,
-        forcing: _chain.ForcingContext,
-        initial_state: _chain.InitialStateSelection | None = None,
-        max_lead_hours: int | None = None,
-    ) -> _chain.ForecastRunContext:
-        from services.orchestrator import chain_forecast_state
-
-        return chain_forecast_state._build_run_context(
-            self, source_id, cycle_time, model, forcing, initial_state, max_lead_hours
-        )
-
     def _forecast_scenario_id(self, source_id: str) -> str:
         from services.orchestrator import chain_forecast_state
 
         return chain_forecast_state._forecast_scenario_id(self, source_id)
-
-    def _build_run_manifest(self, context: _chain.ForecastRunContext) -> dict[str, _chain.Any]:
-        from services.orchestrator import chain_forecast_state
-
-        return chain_forecast_state._build_run_manifest(self, context)
 
     def _state_passes_qc(self, state: _chain.StateSnapshot) -> bool:
         from services.orchestrator import chain_forecast_state
@@ -208,11 +188,6 @@ class ForecastOrchestratorRuntimeMixin:
             lineage_cycle_id=lineage_cycle_id,
             lineage_lead_hours=lineage_lead_hours,
         )
-
-    def _write_run_manifest(
-        self, context: _chain.ForecastRunContext, manifest: dict[str, _chain.Any]
-    ) -> None:
-        _chain.chain_manifests.write_run_manifest(self, context, manifest)
 
     def _workspace_path(self, *parts: str) -> _chain.Path:
         return _chain.chain_workspace.workspace_path(self, *parts)

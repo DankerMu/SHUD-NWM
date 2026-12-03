@@ -9,14 +9,12 @@ from services.orchestrator.chain import (
     M3_STAGES,
     ForcingContext,
     ModelContext,
-    OrchestratorConfig,
 )
 from services.slurm_gateway.config import DEFAULT_JOB_TYPE_TEMPLATES, SlurmGatewaySettings
 
 
 class FakeSlurmClient:
-    def __init__(self, *, fail_stage: str | None = None) -> None:
-        self.fail_stage = fail_stage
+    def __init__(self) -> None:
         self.submissions: list[dict[str, Any]] = []
         self.jobs: dict[str, dict[str, Any]] = {}
         self.poll_counts: dict[str, int] = {}
@@ -57,13 +55,9 @@ class FakeSlurmClient:
             job["status"] = "running"
             job["started_at"] = _fmt(submitted_at + timedelta(minutes=1))
         else:
-            failed = self.fail_stage == job["stage"]
-            job["status"] = "failed" if failed else "succeeded"
+            job["status"] = "succeeded"
             job["finished_at"] = _fmt(submitted_at + timedelta(minutes=2))
-            job["exit_code"] = 1 if failed else 0
-            if failed:
-                job["error_code"] = "FORCED_FAILURE"
-                job["error_message"] = "forced test failure"
+            job["exit_code"] = 0
         return dict(job)
 
     def fetch_logs(self, job_id: str) -> dict[str, Any]:
@@ -72,8 +66,7 @@ class FakeSlurmClient:
 
 
 class FakeOrchestratorRepository:
-    def __init__(self, *, active: bool = False) -> None:
-        self.active = active
+    def __init__(self) -> None:
         self.model = ModelContext(
             model_id="demo_model",
             basin_id="yangtze",
@@ -91,16 +84,18 @@ class FakeOrchestratorRepository:
         self.cycle_statuses: list[str] = []
         self.hydro_statuses: list[str] = []
         self.created_runs: list[Any] = []
+        # Calls that only happen once a cycle is past the warm-start guard. Recorded,
+        # not asserted on, so a no-mutation check can see them and fail on its own.
+        self.active_pipeline_checks: list[tuple[str, datetime, str]] = []
+        self.ensured_cycles: list[tuple[str, datetime]] = []
 
     def has_active_orchestration(self, *, source_id: str, cycle_time: datetime) -> bool:
         del source_id, cycle_time
         return False
 
     def has_active_pipeline(self, *, source_id: str, cycle_time: datetime, model_id: str) -> bool:
-        assert source_id == "gfs"
-        assert cycle_time == _dt("2026-05-01T00:00:00Z")
-        assert model_id == "demo_model"
-        return self.active
+        self.active_pipeline_checks.append((source_id, cycle_time, model_id))
+        return False
 
     def load_model_context(self, model_id: str) -> ModelContext:
         assert model_id == "demo_model"
@@ -113,13 +108,13 @@ class FakeOrchestratorRepository:
         return self.forcing
 
     def ensure_forecast_cycle(self, *, source_id: str, cycle_time: datetime) -> dict[str, Any]:
-        assert source_id == "gfs"
-        return {"cycle_id": "gfs_2026050100", "cycle_time": cycle_time}
+        self.ensured_cycles.append((source_id, cycle_time))
+        return {"cycle_id": f"{source_id}_{cycle_time:%Y%m%d%H}", "cycle_time": cycle_time}
 
-    def create_hydro_run(self, context: Any, manifest: dict[str, Any]) -> dict[str, Any]:
-        self.created_runs.append((context, manifest))
+    def create_hydro_run_from_basin(self, basin: Any, manifest: dict[str, Any]) -> dict[str, Any]:
+        self.created_runs.append((basin, manifest))
         self.hydro_statuses.append("created")
-        return {"run_id": context.run_id, "status": "created"}
+        return {"run_id": manifest["run_id"], "status": "created"}
 
     def update_hydro_run_status(
         self,
@@ -130,7 +125,6 @@ class FakeOrchestratorRepository:
         error_code: str | None = None,
         error_message: str | None = None,
     ) -> dict[str, Any]:
-        assert run_id == "fcst_gfs_2026050100_demo_model"
         self.hydro_statuses.append(status)
         return {
             "run_id": run_id,
@@ -202,8 +196,7 @@ class FakeOrchestratorRepository:
         error_code: str | None = None,
         error_message: str | None = None,
     ) -> dict[str, Any]:
-        assert source_id == "gfs"
-        assert cycle_time == _dt("2026-05-01T00:00:00Z")
+        del source_id, cycle_time
         self.cycle_statuses.append(status)
         return {"status": status, "error_code": error_code, "error_message": error_message}
 
@@ -231,7 +224,6 @@ def test_sbatch_templates_cover_production_stage_mappings() -> None:
     assert all(job_type in DEFAULT_JOB_TYPE_TEMPLATES for job_type in production_job_types)
     assert set(DEFAULT_JOB_TYPE_TEMPLATES.values()).issubset(set(names))
     assert SlurmGatewaySettings().job_type_templates == DEFAULT_JOB_TYPE_TEMPLATES
-    assert OrchestratorConfig(workspace_root=".", object_store_root=".").templates_dir == template_dir.resolve()
     for path in (template_dir / name for name in production_templates):
         content = path.read_text(encoding="utf-8")
         assert content.startswith("#!/usr/bin/env bash")

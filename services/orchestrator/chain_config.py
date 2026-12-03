@@ -72,14 +72,12 @@ class OrchestratorConfig:
     object_store_prefix: str = ""
     slurm_gateway_url: str = "http://localhost:8000"
     slurm_gateway_timeout_seconds: float = DEFAULT_GATEWAY_TIMEOUT_SECONDS
-    templates_dir: Path | str | None = None
     poll_interval_seconds: float = 30.0
     job_timeout_seconds: float = 3600.0
     source_id: str = "gfs"
     forecast_horizon_hours: int = 168
     scenario_id: str | None = None
     scenario_id_explicit: bool = field(init=False, default=False, repr=False, compare=False)
-    era5_area: str = "55,70,15,140"
     state_soft_stale_threshold_days: int = 7
     state_hard_stale_threshold_days: int = 30
     require_forecast_warm_start: bool = False
@@ -111,11 +109,6 @@ class OrchestratorConfig:
         if self.scenario_id is None:
             object.__setattr__(self, "scenario_id", scenario_for_source(self.source_id))
         object.__setattr__(self, "terminal_stage", _normalize_terminal_stage(self.terminal_stage))
-        if self.templates_dir is None:
-            repo_root = Path(__file__).resolve().parents[2]
-            object.__setattr__(self, "templates_dir", repo_root / "infra" / "sbatch")
-        else:
-            object.__setattr__(self, "templates_dir", Path(self.templates_dir).expanduser().resolve())
         object.__setattr__(
             self,
             "slurm_job_type_templates",
@@ -158,7 +151,6 @@ class OrchestratorConfig:
             job_timeout_seconds=float(os.getenv("ORCHESTRATOR_JOB_TIMEOUT_SECONDS", "3600")),
             source_id=os.getenv("FORECAST_SOURCE_ID", "gfs"),
             forecast_horizon_hours=int(os.getenv("FORECAST_HORIZON_HOURS", "168")),
-            era5_area=os.getenv("ERA5_AREA", "55,70,15,140"),
             state_soft_stale_threshold_days=int(os.getenv("STATE_SOFT_STALE_THRESHOLD_DAYS", "7")),
             state_hard_stale_threshold_days=int(os.getenv("STATE_HARD_STALE_THRESHOLD_DAYS", "30")),
             require_forecast_warm_start=_env_flag("NHMS_REQUIRE_FORECAST_WARM_START", default=False),

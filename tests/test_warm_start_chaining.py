@@ -23,7 +23,7 @@ from typing import Any
 import pytest
 
 from packages.common.object_store import LocalObjectStore, sha256_bytes
-from packages.common.state_lineage import WARM_START_LINEAGE_MISMATCH
+from packages.common.state_lineage import WARM_START_LINEAGE_MISMATCH, WARM_START_SUCCESSOR_CHECKPOINT_MISSING
 from packages.common.state_manager import StateSnapshot
 from services.orchestrator.chain import (
     ForecastOrchestrator,
@@ -2030,6 +2030,96 @@ def test_strict_cycle_malformed_prefilled_metadata_blocks_before_side_effects(
     _assert_no_cycle_mutation(tmp_path, repository, client)
 
 
+def test_strict_cycle_without_state_manager_blocks_before_side_effects(tmp_path: Path) -> None:
+    """A strict warm-start cycle with no state manager is refused by ``orchestrate_cycle``.
+
+    The cohort-level guard in ``chain_forecast_cycle.apply_cohort_warm_start`` raises
+    before any basin is looked at; its details carry no ``model_id``, which is how it
+    differs from the selector's own guard with the same code and message.
+    """
+
+    t_next = "2026-05-01T12:00:00Z"
+    repository = FakeOrchestratorRepository()
+    client = FakeSlurmClient()
+    object_root = tmp_path / "object-store"
+    orchestrator = ForecastOrchestrator(
+        config=OrchestratorConfig(
+            workspace_root=tmp_path / "workspace",
+            object_store_root=object_root,
+            object_store_prefix="s3://nhms",
+            poll_interval_seconds=0,
+            job_timeout_seconds=120,  # #1613
+            require_forecast_warm_start=True,
+        ),
+        repository=repository,
+        state_manager=None,
+        slurm_client=client,
+        object_store=LocalObjectStore(object_root, "s3://nhms"),
+    )
+
+    with pytest.raises(OrchestratorError) as exc_info:
+        orchestrator.orchestrate_cycle("gfs", _dt(t_next), [_strict_basin(model_package_checksum="package-sha")])
+
+    assert exc_info.value.error_code == WARM_START_SUCCESSOR_CHECKPOINT_MISSING
+    assert exc_info.value.message == "Strict forecast warm-start requires a state manager."
+    assert exc_info.value.details == {"source_id": "gfs", "cycle_time": t_next}
+    _assert_no_cycle_mutation(tmp_path, repository, client)
+
+
+def test_strict_cycle_without_exact_successor_checkpoint_blocks_before_side_effects(tmp_path: Path) -> None:
+    """A strict cycle whose basin has no prefilled state and no exact successor is refused.
+
+    The state manager holds only the previous cycle's snapshot (valid at 00Z, not at
+    the 12Z init), and the basin carries no ``state_evidence``, so neither the
+    packaged-IC nor the cold-seed branch applies: the strict selector's
+    exact-checkpoint lookup comes back empty and raises.
+    """
+
+    t_next = "2026-05-01T12:00:00Z"
+    earlier_state = StateSnapshot(
+        state_id="state_demo_model_2026050100",
+        model_id="demo_model",
+        run_id="fcst_gfs_2026043012_demo_model",
+        valid_time=_dt("2026-05-01T00:00:00Z"),
+        state_uri="states/gfs/demo_model/2026050100/state.cfg.ic",
+        checksum="csum-earlier",
+        usable_flag=True,
+        source_id="gfs",
+        cycle_id="gfs_2026043012",
+        lead_hours=12,
+        model_package_version="models/demo_model/package/",
+        model_package_checksum="package-sha",
+    )
+    repository = FakeOrchestratorRepository()
+    client = FakeSlurmClient()
+    object_root = tmp_path / "object-store"
+    orchestrator = ForecastOrchestrator(
+        config=OrchestratorConfig(
+            workspace_root=tmp_path / "workspace",
+            object_store_root=object_root,
+            object_store_prefix="s3://nhms",
+            poll_interval_seconds=0,
+            job_timeout_seconds=120,  # #1613
+            require_forecast_warm_start=True,
+        ),
+        repository=repository,
+        state_manager=FakeStateManager([earlier_state]),
+        slurm_client=client,
+        object_store=LocalObjectStore(object_root, "s3://nhms"),
+    )
+    basin = _strict_basin(model_package_checksum="package-sha")
+    assert "state_evidence" not in basin
+
+    with pytest.raises(OrchestratorError) as exc_info:
+        orchestrator.orchestrate_cycle("gfs", _dt(t_next), [basin])
+
+    assert exc_info.value.error_code == WARM_START_SUCCESSOR_CHECKPOINT_MISSING
+    assert exc_info.value.message == "Exact successor checkpoint is required for strict forecast warm-start."
+    assert exc_info.value.details["model_id"] == "demo_model"
+    assert exc_info.value.details["cycle_time"] == t_next
+    _assert_no_cycle_mutation(tmp_path, repository, client)
+
+
 def _strict_basin(
     *,
     package_checksum: str | None = None,
@@ -2084,6 +2174,8 @@ def _assert_no_cycle_mutation(
     *,
     run_id: str = "fcst_gfs_2026050112_demo_model",
 ) -> None:
+    assert repository.active_pipeline_checks == []
+    assert repository.ensured_cycles == []
     assert repository.created_runs == []
     assert repository.hydro_statuses == []
     assert repository.cycle_statuses == []

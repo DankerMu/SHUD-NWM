@@ -2,7 +2,7 @@
 # start-display-api.sh — reproducible hand-launch of the node-27 display-api uvicorn.
 # Issue #597 (carried follow-up of PR #596 root-cause): the prior ad-hoc launcher
 # at /tmp/start_display.sh did not source infra/env/display.env, so restarts
-# silently dropped DATABASE_URL and surfaced as "请选择流域" popups in the
+# silently dropped DATABASE_URL and popups could not determine the basin in the
 # frontend. This script is the single-command restart wrapper that always
 # sources display.env, gracefully replaces the prior uvicorn, relaunches
 # detached, and runs a basin_id smoke check before exiting.

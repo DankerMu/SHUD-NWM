@@ -130,17 +130,15 @@ AND hydro_run status 更新为 `"parsed"`
 
 #### Scenario: 06/18 周期 end_time 动态设置
 
-WHEN 编排器为 IFS 06/18 周期构建 run context
+WHEN 编排器为 IFS 06/18 周期的 basin 组装 forecast runtime manifest（调度器的 source horizon 元数据给出该周期 `max_lead_hours` = 144）
 THEN hydro_run.end_time = cycle_time + 144h（而非固定 168h）
-AND run_manifest 中 forecast_horizon_hours = 144
+AND runtime manifest 中 forecast_horizon_hours = 144
 
 #### Scenario: 06/18 周期结果时间范围
 
 WHEN 解析 IFS 06/18 周期的预报结果
 THEN river_timeseries 时间范围为 start_time 到 start_time + 144h（共 49 个时间步）
 AND 不包含 144h-168h 的数据点
-
----
 
 ### Requirement: IFS 自动触发
 

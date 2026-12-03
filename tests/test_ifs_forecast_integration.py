@@ -10,12 +10,12 @@ import pytest
 
 from packages.common.object_store import LocalObjectStore, sha256_bytes
 from services.orchestrator.chain import (
-    ForcingContext,
+    CycleOrchestrationContext,
     ForecastOrchestrator,
-    ModelContext,
     OrchestratorConfig,
     scenario_for_source,
 )
+from services.orchestrator.file_orchestration_journal import FileOrchestrationJournalRepository
 from workers.forcing_producer import (
     CanonicalProduct,
     ForcingProducer,
@@ -34,20 +34,61 @@ def test_scenario_for_source_maps_forecast_sources() -> None:
     assert scenario_for_source("custom") == "forecast_custom_deterministic"
 
 
-def test_build_run_context_uses_ifs_run_id_and_144h_horizon_for_06z(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "horizon_fields",
+    [
+        pytest.param({"max_lead_hours": 144}, id="max_lead_hours_fallback"),
+        # The shape the scheduler hands over (scheduler_candidate_manifest): both keys.
+        pytest.param({"forecast_horizon_hours": 144, "max_lead_hours": 144}, id="production_both_keys"),
+    ],
+)
+def test_ifs_06z_basin_max_lead_hours_sets_runtime_manifest_and_hydro_run_end_time(
+    tmp_path: Path, horizon_fields: dict[str, int]
+) -> None:
+    """ifs-forecast-integration "06/18 cycle end_time": the cycle path, not a run context.
+
+    A basin of an IFS 06z cycle whose horizon is 144 h -- as the scheduler hands it
+    over (``forecast_horizon_hours`` and ``max_lead_hours``), or through the
+    ``max_lead_hours`` fallback alone -- gets a 144 h runtime manifest instead of
+    the configured 168 h default, and the hydro run row the file journal creates
+    from that manifest carries the same ``end_time``.
+    """
+
     orchestrator = _build_context_orchestrator(tmp_path, source_id="IFS")
+    assert orchestrator.config.forecast_horizon_hours == 168
     cycle_time = _dt("2026-05-07T06:00:00Z")
-    model = _model()
-    forcing = ForcingContext("forc_ifs_2026050706_demo_model", "forcing/ifs/2026050706/basin_v1/demo_model/")
+    basin = {
+        "model_id": "demo_model",
+        "basin_id": "basin",
+        "basin_version_id": "basin_v1",
+        "river_network_version_id": "rivnet_v1",
+        "segment_count": 1,
+        "model_package_uri": "models/demo_model/package/",
+        **horizon_fields,
+    }
+    basins = orchestrator._normalize_cycle_basins([basin], "IFS", cycle_time)
+    assert basins[0].get("forecast_horizon_hours") == horizon_fields.get("forecast_horizon_hours")
+    context = CycleOrchestrationContext(
+        source_id="IFS",
+        cycle_time=cycle_time,
+        cycle_id=basins[0]["cycle_id"],
+        run_id="cycle_run",
+        all_basins=basins,
+        active_basins=list(basins),
+    )
 
-    context = orchestrator._build_run_context("IFS", cycle_time, model, forcing)
-    manifest = orchestrator._build_run_manifest(context)
+    manifest = orchestrator._build_forecast_runtime_manifest(context, basins[0])
 
-    assert context.run_id == "fcst_ifs_2026050706_demo_model"
-    assert context.end_time == cycle_time + timedelta(hours=144)
-    assert context.forecast_horizon_hours == 144
-    assert manifest["scenario_id"] == "forecast_ifs_deterministic"
+    assert manifest["run_id"] == "fcst_ifs_2026050706_demo_model"
     assert manifest["forecast_horizon_hours"] == 144
+    assert manifest["end_time"] == "2026-05-13T06:00:00Z"
+
+    journal = FileOrchestrationJournalRepository(tmp_path / "journal")
+    journal.ensure_forecast_cycle(source_id="IFS", cycle_time=cycle_time)
+    row = journal.create_hydro_run_from_basin(basins[0], manifest)
+
+    assert row["run_id"] == "fcst_ifs_2026050706_demo_model"
+    assert _dt(row["end_time"]) == cycle_time + timedelta(hours=144)
 
 
 def test_ifs_forcing_uses_surface_pressure_shortwave_and_precip_conversion(tmp_path: Path) -> None:
@@ -146,23 +187,15 @@ def test_ifs_max_lead_filter_runs_before_completeness_validation(tmp_path: Path)
     assert result.timestep_count == 3
 
 
-def test_gfs_and_ifs_contexts_produce_independent_runs(tmp_path: Path) -> None:
-    cycle_time = _dt("2026-05-07T00:00:00Z")
-    model = _model()
-    forcing = ForcingContext(None, None)
+def test_gfs_and_ifs_orchestrators_use_their_source_default_scenario_ids(tmp_path: Path) -> None:
     gfs_orchestrator = _build_context_orchestrator(tmp_path / "gfs", source_id="GFS")
     ifs_orchestrator = _build_context_orchestrator(tmp_path / "ifs", source_id="IFS")
 
-    gfs_context = gfs_orchestrator._build_run_context("GFS", cycle_time, model, forcing)
-    ifs_context = ifs_orchestrator._build_run_context("IFS", cycle_time, model, forcing)
-
-    assert gfs_context.run_id == "fcst_gfs_2026050700_demo_model"
-    assert ifs_context.run_id == "fcst_ifs_2026050700_demo_model"
-    assert gfs_orchestrator._build_run_manifest(gfs_context)["scenario_id"] == "forecast_gfs_deterministic"
-    assert ifs_orchestrator._build_run_manifest(ifs_context)["scenario_id"] == "forecast_ifs_deterministic"
+    assert gfs_orchestrator._forecast_scenario_id("GFS") == "forecast_gfs_deterministic"
+    assert ifs_orchestrator._forecast_scenario_id("IFS") == "forecast_ifs_deterministic"
 
 
-def test_explicit_scenario_id_override_is_preserved_for_ifs_context(tmp_path: Path) -> None:
+def test_explicit_scenario_id_override_is_preserved_for_ifs_source(tmp_path: Path) -> None:
     object_root = tmp_path / "object-store"
     config = OrchestratorConfig(
         workspace_root=tmp_path / "workspace",
@@ -179,14 +212,7 @@ def test_explicit_scenario_id_override_is_preserved_for_ifs_context(tmp_path: Pa
         slurm_client=ImmediateSlurmClient(),
     )
 
-    context = orchestrator._build_run_context(
-        "IFS",
-        _dt("2026-05-07T00:00:00Z"),
-        _model(),
-        ForcingContext(None, None),
-    )
-
-    assert orchestrator._build_run_manifest(context)["scenario_id"] == "custom_forecast_scenario"
+    assert orchestrator._forecast_scenario_id("IFS") == "custom_forecast_scenario"
 
 
 class FakeForcingRepository:
@@ -407,17 +433,6 @@ def _row_value(rows: Sequence[ForcingTimeseriesRow], variable: str, valid_time: 
     matches = [row.value for row in rows if row.variable == variable and row.valid_time == valid_time]
     assert len(matches) == 1
     return matches[0]
-
-
-def _model() -> ModelContext:
-    return ModelContext(
-        model_id="demo_model",
-        basin_id="basin",
-        basin_version_id="basin_v1",
-        river_network_version_id="rivnet_v1",
-        segment_count=1,
-        model_package_uri="models/demo_model/package/",
-    )
 
 
 def _dt(value: str) -> datetime:

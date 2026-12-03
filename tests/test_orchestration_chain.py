@@ -4,7 +4,6 @@ import dataclasses
 import inspect
 import json
 import logging
-import shlex
 import shutil
 import subprocess
 import sys
@@ -35,7 +34,6 @@ from services.orchestrator.chain import (
     CycleOrchestrationContext,
     DisplayLogPublication,
     ForecastOrchestrator,
-    ForecastRunContext,
     OrchestratorConfig,
     OrchestratorError,
     StageDefinition,
@@ -898,7 +896,6 @@ def test_chain_type_exports_preserve_legacy_identity_and_dataclass_contracts() -
         "ModelContext",
         "ForcingContext",
         "InitialStateSelection",
-        "ForecastRunContext",
         "StageRunResult",
         "PipelineResult",
         "ArrayTaskResult",
@@ -989,40 +986,6 @@ def test_chain_type_exports_preserve_legacy_identity_and_dataclass_contracts() -
                 ("model_package_version", None),
                 ("model_package_checksum", None),
                 ("rejection_code", None),
-            ],
-        ),
-        "ForecastRunContext": (
-            True,
-            True,
-            [
-                ("run_id", "required"),
-                ("source_id", "required"),
-                ("scenario_id", "required"),
-                ("cycle_id", "required"),
-                ("cycle_time", "required"),
-                ("model_id", "required"),
-                ("basin_id", "required"),
-                ("basin_version_id", "required"),
-                ("river_network_version_id", "required"),
-                ("segment_count", "required"),
-                ("model_package_uri", "required"),
-                ("forcing_version_id", "required"),
-                ("forcing_package_uri", "required"),
-                ("start_time", "required"),
-                ("end_time", "required"),
-                ("forecast_horizon_hours", "required"),
-                ("run_manifest_uri", "required"),
-                ("output_uri", "required"),
-                ("log_uri", "required"),
-                ("forcing_package_manifest_uri", None),
-                ("forcing_package_manifest_checksum", None),
-                ("init_state_id", None),
-                ("init_state_uri", None),
-                ("init_state_valid_time", None),
-                ("init_state_checksum", None),
-                ("init_state_quality", "cold_start_no_state"),
-                ("init_state_lineage", None),
-                ("output_segment_count", None),
             ],
         ),
         "StageRunResult": (
@@ -1222,7 +1185,6 @@ def test_chain_stage_catalog_type_compat_reexports_match_owner_modules() -> None
         "DisplayLogPublication",
         "DisplayLogPublicationAttempt",
         "ForcingContext",
-        "ForecastRunContext",
         "InitialStateSelection",
         "ModelContext",
         "ModelRunAssembly",
@@ -3179,6 +3141,84 @@ def test_forecast_stage_writes_runtime_manifests_and_manifest_index_paths(tmp_pa
         str(tmp_path / "workspace" / "runs" / "run_0" / "input" / "manifest.json"),
         str(tmp_path / "workspace" / "runs" / "run_1" / "input" / "manifest.json"),
     ]
+
+
+def _file_journal_forecast_staging(
+    tmp_path: Path,
+    repository: Any,
+    *,
+    count: int,
+    retry_attempt: int | None = None,
+) -> tuple[ForecastOrchestrator, CycleOrchestrationContext]:
+    """An orchestrator on a real file journal and a forecast context of ``count`` NEW runs."""
+
+    cycle_time = _dt("2026-05-01T00:00:00Z")
+    orchestrator = _orchestrator(tmp_path, repository, FakeCycleSlurmClient())
+    raw_basins = _basins(count)
+    for index, basin in enumerate(raw_basins):
+        basin["run_id"] = f"fcst_gfs_2026050100_model_{index}"
+        basin["model_package_uri"] = f"s3://nhms/models/model_{index}.tar"
+    basins = orchestrator._normalize_cycle_basins(raw_basins, "gfs", cycle_time)
+    context = CycleOrchestrationContext(
+        source_id="gfs",
+        cycle_time=cycle_time,
+        cycle_id="gfs_2026050100",
+        run_id="cycle_gfs_2026050100",
+        all_basins=basins,
+        active_basins=list(basins),
+        retry_attempt=retry_attempt,
+    )
+    for basin in basins:
+        assert repository._hydro_run_for(str(basin["run_id"])) is None
+    return orchestrator, context
+
+
+def test_forecast_staging_creates_one_created_run_per_basin_with_the_submission_attempt(tmp_path: Path) -> None:
+    """slurm-job-chain "Staging creates the runs", observed right after staging."""
+
+    from services.orchestrator.file_orchestration_journal import FileOrchestrationJournalRepository
+
+    repository = FileOrchestrationJournalRepository(tmp_path / "journal")
+    orchestrator, context = _file_journal_forecast_staging(tmp_path, repository, count=3, retry_attempt=2)
+
+    orchestrator._prepare_forecast_runtime_manifests(M3_STAGES[2], context)
+
+    rows = [repository._hydro_run_for(str(basin["run_id"])) or {} for basin in context.active_basins]
+    assert [row.get("status") for row in rows] == ["created", "created", "created"]
+    manifests = [
+        json.loads(Path(basin["manifest_path"]).read_text(encoding="utf-8")) for basin in context.active_basins
+    ]
+    assert [manifest["submission_attempt"] for manifest in manifests] == [2, 2, 2]
+    assert [row.get("submission_attempt") for row in rows] == [2, 2, 2]
+
+
+def test_forecast_staging_failure_fails_the_runs_this_call_created(tmp_path: Path) -> None:
+    """slurm-job-chain "A failure part-way through staging fails the runs already created".
+
+    Both runs are new here: a pre-existing row is a different case (#3514).
+    """
+
+    from services.orchestrator.file_orchestration_journal import FileOrchestrationJournalRepository
+
+    class _SecondCreateFails(FileOrchestrationJournalRepository):
+        create_calls = 0
+
+        def create_hydro_run_from_basin(self, basin: Mapping[str, Any], manifest: dict[str, Any]) -> dict[str, Any]:
+            self.create_calls += 1
+            if self.create_calls == 2:
+                raise RuntimeError("journal write failed without an error code")
+            return super().create_hydro_run_from_basin(basin, manifest)
+
+    repository = _SecondCreateFails(tmp_path / "journal")
+    orchestrator, context = _file_journal_forecast_staging(tmp_path, repository, count=2)
+
+    with pytest.raises(RuntimeError, match="without an error code"):
+        orchestrator._prepare_forecast_runtime_manifests(M3_STAGES[2], context)
+
+    first = repository._hydro_run_for("fcst_gfs_2026050100_model_0") or {}
+    assert first.get("status") == "failed"
+    assert first.get("error_code") == "RUNTIME_MANIFEST_STAGING_FAILED"
+    assert repository._hydro_run_for("fcst_gfs_2026050100_model_1") is None
 
 
 def test_forecast_runtime_manifest_write_rejects_symlink_target_without_submission(tmp_path: Path) -> None:
@@ -8983,10 +9023,11 @@ def test_real_http_proven_pre_submit_rejection_commits_master_hydro_and_event_ba
     cohort = repository.get_pipeline_job(result.pipeline_job_id)
     assert cohort["submit_outcome"] == "rejected"
     assert cohort["status"] == "submission_failed"
-    assert all(
-        (repository._hydro_run_for(str(basin["run_id"])) or {})["status"] == "failed"
-        for basin in basins
-    )
+    hydro_rows = [repository._hydro_run_for(str(basin["run_id"])) or {} for basin in basins]
+    assert [row["status"] for row in hydro_rows] == ["failed", "failed"]
+    # The batch stamps the rejection's own code on every cohort run.
+    assert [row["error_code"] for row in hydro_rows] == [cohort["error_code"], cohort["error_code"]]
+    assert cohort["error_code"] == "VALIDATION_ERROR"
     events = repository._cycle_rows(source_id="gfs", cycle_time=cycle_time, model_id=None).pipeline_events
     assert sum(event.get("event_type") == "submission" for event in events) == 1
 
@@ -9285,97 +9326,6 @@ def test_file_journal_forcing_gateway_failure_stays_ambiguous_and_unbound(
         sacct_query=lambda _job_id: pytest.fail("unbound forcing ambiguity is not reconcile-inflight"),
     ) == []
     assert all(job.get("restart_stage") != "state_save_qc" for job in jobs)
-
-
-def test_template_export_lines_injects_grib_env_when_set(monkeypatch):
-    from services.orchestrator.chain import _template_export_lines
-
-    root = "/scratch/frd_muziyao/nhms-grib"
-    monkeypatch.setenv("NHMS_GRIB_ENV_ROOT", root)
-    lines = _template_export_lines({"workspace_dir": "/work"})
-
-    # $PATH / ${LD_LIBRARY_PATH:-} must survive literally (not swallowed by quotes).
-    # shlex.quote leaves a no-special-char path unquoted, so build the expected
-    # lines the same way the implementation does.
-    quoted = shlex.quote(root)
-    assert f"export PATH={quoted}/bin:$PATH" in lines
-    assert f"export LD_LIBRARY_PATH={quoted}/lib:${{LD_LIBRARY_PATH:-}}" in lines
-    # Injection lines come after the existing export_fields lines.
-    assert lines.index(f"export PATH={quoted}/bin:$PATH") > 0
-
-
-def test_template_export_lines_omits_grib_env_when_unset(monkeypatch, tmp_path: Path):
-    from services.orchestrator.chain import _template_export_lines
-
-    monkeypatch.delenv("NHMS_GRIB_ENV_ROOT", raising=False)
-    # Environment-independent: point the runtime venv-bin at an existing tmp dir
-    # via the explicit override, so the assertion holds with or without cwd/.venv.
-    venv_bin = tmp_path / ".venv" / "bin"
-    venv_bin.mkdir(parents=True)
-    monkeypatch.setenv("NHMS_PYTHON_VENV_BIN", str(venv_bin))
-    lines = _template_export_lines({"workspace_dir": "/work"})
-
-    expected_venv = shlex.quote(str(venv_bin.resolve()))
-    assert f"export PATH={expected_venv}:$PATH" in lines
-    assert not any(line.startswith("export LD_LIBRARY_PATH=") for line in lines)
-
-
-@pytest.mark.parametrize("unusable", ("missing", "symlink_loop"))
-def test_template_export_lines_skip_an_unresolvable_venv_bin_candidate(
-    monkeypatch,
-    tmp_path: Path,
-    unusable: str,
-):
-    # #2452: the candidate resolve is strict, and strict Path.resolve() raises an
-    # errno-less RuntimeError on a symlink loop up to 3.12 (OSError ELOOP on 3.13+).
-    # A loop candidate must be skipped exactly like a missing one, on every
-    # interpreter, instead of aborting sbatch export-line generation.
-    from services.orchestrator.chain import _template_export_lines
-
-    monkeypatch.delenv("NHMS_GRIB_ENV_ROOT", raising=False)
-    bad_bin = tmp_path / "bad-bin"
-    if unusable == "symlink_loop":
-        bad_bin.symlink_to(bad_bin)
-    venv_bin = tmp_path / "venv" / "bin"
-    venv_bin.mkdir(parents=True)
-    monkeypatch.setenv("NHMS_PYTHON_VENV_BIN", str(bad_bin))
-    monkeypatch.setenv("VIRTUAL_ENV", str(venv_bin.parent))
-
-    lines = _template_export_lines({"workspace_dir": "/work"})
-
-    assert f"export PATH={shlex.quote(str(venv_bin.resolve(strict=True)))}:$PATH" in lines
-    assert not any(str(bad_bin) in line for line in lines)
-
-
-def test_template_export_lines_includes_published_artifact_root(monkeypatch):
-    from services.orchestrator.chain import _template_export_lines
-
-    monkeypatch.delenv("NHMS_GRIB_ENV_ROOT", raising=False)
-    lines = _template_export_lines(
-        {
-            "workspace_dir": "/work",
-            "published_artifact_root": "/ghdc/data/nwm/published",
-            "published_artifact_uri_prefix": "published://",
-        }
-    )
-
-    assert "export NHMS_PUBLISHED_ARTIFACT_ROOT=/ghdc/data/nwm/published" in lines
-    assert "export NHMS_PUBLISHED_ARTIFACT_URI_PREFIX=published://" in lines
-
-
-def test_template_export_lines_quotes_grib_env_with_special_chars(monkeypatch):
-    from services.orchestrator.chain import _template_export_lines
-
-    root = "/scratch/with space/$(touch pwn)/grib"
-    monkeypatch.setenv("NHMS_GRIB_ENV_ROOT", root)
-    lines = _template_export_lines({"workspace_dir": "/work"})
-
-    quoted = shlex.quote(root)
-    assert f"export PATH={quoted}/bin:$PATH" in lines
-    assert f"export LD_LIBRARY_PATH={quoted}/lib:${{LD_LIBRARY_PATH:-}}" in lines
-    # The dangerous substitution must be inside single quotes (neutralized).
-    path_line = next(line for line in lines if line.startswith("export PATH="))
-    assert "$(touch pwn)" not in path_line.replace(quoted, "")
 
 
 def test_chain_stage_execution_module_imports_without_loading_chain_runtime() -> None:
@@ -9855,7 +9805,6 @@ def test_chain_persistence_repository_compat_repository_retention_classification
         "load_model_context",
         "find_forcing_context",
         "ensure_forecast_cycle",
-        "create_hydro_run",
         "create_hydro_run_from_basin",
         "update_hydro_run_status",
         "upsert_pipeline_job",
@@ -10197,8 +10146,6 @@ def test_chain_manifest_compat_forwarders_match_owner_modules(monkeypatch) -> No
         "_build_forecast_runtime_manifest",
         "_validate_forecast_runtime_manifest",
         "_reindexed_manifest_entries",
-        "_build_run_manifest",
-        "_write_run_manifest",
     )
     dependency_bindings = {
         "build_model_run_assembly": (
@@ -10228,9 +10175,6 @@ def test_chain_manifest_compat_forwarders_match_owner_modules(monkeypatch) -> No
             ("reindex_builder", "build_reindexed_manifest"),
             ("assembly_builder", "build_model_run_assembly"),
         ),
-        "ForecastOrchestrator._build_run_manifest": (
-            ("forecast_state_checkpoint_hours", "_forecast_state_checkpoint_hours"),
-        ),
     }
 
     for alias_name in chain_alias_names:
@@ -10253,7 +10197,6 @@ def test_chain_manifest_compat_forwarders_match_owner_modules(monkeypatch) -> No
         ),
         "ForecastOrchestrator._build_forecast_runtime_manifest": chain_manifests.build_forecast_runtime_manifest,
         "ForecastOrchestrator._reindexed_manifest_entries": chain_manifests.reindexed_manifest_entries,
-        "ForecastOrchestrator._build_run_manifest": chain_manifests.build_forecast_run_manifest,
     }
     for binding_owner, bindings in dependency_bindings.items():
         owner_parameters = inspect.signature(owner_callable_by_binding[binding_owner]).parameters
@@ -10420,7 +10363,6 @@ def test_chain_manifest_legacy_methods_delegate(monkeypatch) -> None:
     orchestrator = object.__new__(ForecastOrchestrator)
     stage = object()
     cycle_context = object()
-    run_context = object()
     basin = {"run_id": "run-1"}
     basins = [basin]
     tasks = [{"task_id": 0}]
@@ -10430,7 +10372,6 @@ def test_chain_manifest_legacy_methods_delegate(monkeypatch) -> None:
     index_path = Path("runs/cycle/input/forecast_manifest_index.json")
     runtime_manifest = {"run_id": "run-1"}
     reindexed_entries = [{"task_id": 0, "run_id": "run-1"}]
-    run_manifest = {"run_type": "forecast"}
     calls: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
 
     def capture(name: str, result: Any = None) -> Any:
@@ -10470,16 +10411,6 @@ def test_chain_manifest_legacy_methods_delegate(monkeypatch) -> None:
         "reindexed_manifest_entries",
         capture("reindexed_manifest_entries", reindexed_entries),
     )
-    monkeypatch.setattr(
-        chain_manifests,
-        "build_forecast_run_manifest",
-        capture("build_forecast_run_manifest", run_manifest),
-    )
-    monkeypatch.setattr(
-        chain_manifests,
-        "write_run_manifest",
-        capture("write_run_manifest"),
-    )
     legacy_top_level_helpers = (
         "FORCING_CAUSALITY_CAUSAL",
         "_assembly_payload_from_runtime_manifest",
@@ -10517,8 +10448,6 @@ def test_chain_manifest_legacy_methods_delegate(monkeypatch) -> None:
         "_build_forecast_runtime_manifest",
         "_validate_forecast_runtime_manifest",
         "_reindexed_manifest_entries",
-        "_build_run_manifest",
-        "_write_run_manifest",
     ):
         assert callable(getattr(ForecastOrchestrator, method_name))
 
@@ -10528,8 +10457,6 @@ def test_chain_manifest_legacy_methods_delegate(monkeypatch) -> None:
     assert orchestrator._build_forecast_runtime_manifest(cycle_context, basin) == runtime_manifest
     assert orchestrator._validate_forecast_runtime_manifest(manifest_path, manifest, task_index=3) is None
     assert orchestrator._reindexed_manifest_entries(basins) == reindexed_entries
-    assert orchestrator._build_run_manifest(run_context) == run_manifest
-    assert orchestrator._write_run_manifest(run_context, manifest) is None
 
     assert [name for name, _args, _kwargs in calls] == [
         "build_cycle_stage_manifest",
@@ -10538,8 +10465,6 @@ def test_chain_manifest_legacy_methods_delegate(monkeypatch) -> None:
         "build_forecast_runtime_manifest",
         "validate_forecast_runtime_manifest",
         "reindexed_manifest_entries",
-        "build_forecast_run_manifest",
-        "write_run_manifest",
     ]
     orchestrator_first_delegates = {
         "build_cycle_stage_manifest",
@@ -10548,7 +10473,6 @@ def test_chain_manifest_legacy_methods_delegate(monkeypatch) -> None:
         "build_forecast_runtime_manifest",
         "validate_forecast_runtime_manifest",
         "reindexed_manifest_entries",
-        "write_run_manifest",
     }
     assert all(
         args[0] is orchestrator
@@ -10583,18 +10507,12 @@ def test_chain_manifest_legacy_methods_delegate(monkeypatch) -> None:
         "reindex_builder": chain_runtime.build_reindexed_manifest,
         "assembly_builder": chain_runtime.build_model_run_assembly,
     }
-    assert call_by_name["build_forecast_run_manifest"][0] == (run_context,)
-    assert call_by_name["build_forecast_run_manifest"][1] == {
-        "forecast_state_checkpoint_hours": chain_runtime._forecast_state_checkpoint_hours,
-    }
-    assert call_by_name["write_run_manifest"][0][1:] == (run_context, manifest)
 
     binding_owner_to_call_name = {
         "ForecastOrchestrator._build_cycle_stage_manifest": "build_cycle_stage_manifest",
         "ForecastOrchestrator._prepare_forecast_runtime_manifests": "prepare_forecast_runtime_manifests",
         "ForecastOrchestrator._build_forecast_runtime_manifest": "build_forecast_runtime_manifest",
         "ForecastOrchestrator._reindexed_manifest_entries": "reindexed_manifest_entries",
-        "ForecastOrchestrator._build_run_manifest": "build_forecast_run_manifest",
     }
     dependency_bindings = {
         "build_model_run_assembly": (
@@ -10623,9 +10541,6 @@ def test_chain_manifest_legacy_methods_delegate(monkeypatch) -> None:
         "ForecastOrchestrator._reindexed_manifest_entries": (
             ("reindex_builder", "build_reindexed_manifest"),
             ("assembly_builder", "build_model_run_assembly"),
-        ),
-        "ForecastOrchestrator._build_run_manifest": (
-            ("forecast_state_checkpoint_hours", "_forecast_state_checkpoint_hours"),
         ),
     }
     for binding_owner, call_name in binding_owner_to_call_name.items():
@@ -10749,35 +10664,7 @@ def test_chain_manifest_legacy_builders_use_monkeypatched_helper_aliases(
     assert assembly.outputs["output_segment_count"] == 5
     assert assembly.identity["segment_count"] == 5
 
-    run_context = ForecastRunContext(
-        run_id="run-1",
-        source_id="gfs",
-        scenario_id="forecast_gfs_deterministic",
-        cycle_id="gfs-2024010100",
-        cycle_time=cycle_time,
-        model_id="model-1",
-        basin_id="basin-1",
-        basin_version_id="basin-v1",
-        river_network_version_id="river-v1",
-        segment_count=9,
-        model_package_uri="s3://models/model-1/",
-        forcing_version_id="forcing-v1",
-        forcing_package_uri="s3://forcing/gfs/",
-        start_time=cycle_time,
-        end_time=cycle_time + timedelta(hours=168),
-        forecast_horizon_hours=168,
-        run_manifest_uri="s3://runs/run-1/input/manifest.json",
-        output_uri="s3://runs/run-1/output/",
-        log_uri="s3://runs/run-1/logs/",
-        forcing_package_manifest_uri="s3://forcing/gfs/forcing_package.json",
-        forcing_package_manifest_checksum="sha256:forcing-package",
-    )
     forecast_orchestrator = object.__new__(ForecastOrchestrator)
-    run_manifest = forecast_orchestrator._build_run_manifest(run_context)
-    assert run_manifest["forcing"]["package_manifest_uri"] == "s3://forcing/gfs/forcing_package.json"
-    assert run_manifest["forcing"]["package_manifest_checksum"] == "sha256:forcing-package"
-    assert run_manifest["runtime"]["state_checkpoint_hours"] == [77]
-    assert run_manifest["runtime"]["update_ic_step_minutes"] == 77 * 60
 
     cycle_context = CycleOrchestrationContext(
         source_id="gfs",
@@ -10863,34 +10750,6 @@ _CHECKPOINT_ALIGNMENT_HORIZON_HOURS = 72
 filter cannot drop the 19h lead the ``"0,5"`` minimal counter-example depends on."""
 
 
-def _build_forecast_run_manifest_for_alignment(tmp_path: Path) -> dict[str, Any]:
-    cycle_time = datetime(2024, 1, 1, tzinfo=UTC)
-    run_context = ForecastRunContext(
-        run_id="run-1",
-        source_id="gfs",
-        scenario_id="forecast_gfs_deterministic",
-        cycle_id="gfs-2024010100",
-        cycle_time=cycle_time,
-        model_id="model-1",
-        basin_id="basin-1",
-        basin_version_id="basin-v1",
-        river_network_version_id="river-v1",
-        segment_count=9,
-        model_package_uri="s3://models/model-1/",
-        forcing_version_id="forcing-v1",
-        forcing_package_uri="s3://forcing/gfs/",
-        start_time=cycle_time,
-        end_time=cycle_time + timedelta(hours=_CHECKPOINT_ALIGNMENT_HORIZON_HOURS),
-        forecast_horizon_hours=_CHECKPOINT_ALIGNMENT_HORIZON_HOURS,
-        run_manifest_uri="s3://runs/run-1/input/manifest.json",
-        output_uri="s3://runs/run-1/output/",
-        log_uri="s3://runs/run-1/logs/",
-        forcing_package_manifest_uri="s3://forcing/gfs/forcing_package.json",
-        forcing_package_manifest_checksum="sha256:forcing-package",
-    )
-    return object.__new__(ForecastOrchestrator)._build_run_manifest(run_context)
-
-
 def _build_forecast_runtime_manifest_for_alignment(tmp_path: Path) -> dict[str, Any]:
     cycle_time = datetime(2024, 1, 1, tzinfo=UTC)
     basin = {
@@ -10928,7 +10787,6 @@ def _build_forecast_runtime_manifest_for_alignment(tmp_path: Path) -> dict[str, 
 @pytest.mark.parametrize(
     ("site", "builder"),
     [
-        ("run", _build_forecast_run_manifest_for_alignment),
         ("runtime", _build_forecast_runtime_manifest_for_alignment),
     ],
 )
@@ -10949,8 +10807,8 @@ def test_forecast_manifest_assembly_rejects_unreachable_state_checkpoint_hours(
     manifest silently and the run died much later with
     ``STATE_CHECKPOINTS_MISSING``, indistinguishable from a broken solver.
 
-    Both production sites are driven independently: ``chain_manifests.py:486`` and
-    ``:643`` are sibling copies and covering only one leaves a live path.
+    The forecast runtime manifest builder is the one production site left; its
+    legacy single-model sibling was deleted in #3508.
     """
 
     monkeypatch.setenv("NHMS_SCHEDULER_ALLOWED_CYCLE_HOURS_UTC", allowed_cycle_hours)
@@ -10962,7 +10820,7 @@ def test_forecast_manifest_assembly_rejects_unreachable_state_checkpoint_hours(
     assert exc_info.value.error_code == "STATE_CHECKPOINT_HOURS_UNREACHABLE"
     assert exc_info.value.details["unreachable_hours"] == unreachable_hours
     assert exc_info.value.details["update_ic_step_minutes"] == 300
-    assert site in {"run", "runtime"}
+    assert site == "runtime"
 
 
 @pytest.mark.parametrize(
@@ -10974,34 +10832,37 @@ def test_forecast_manifest_assembly_rejects_unreachable_state_checkpoint_hours(
     #               "hour must EQUAL min(checkpoint_hours)" one, because on a
     #               single-element set the two predicates coincide.  This row is the
     #               one that dies under the over-strict gate.
+    # None       -> variable unset: the "0,12" default, [12] / 720.
     ("allowed_cycle_hours", "expected_hours"),
-    [("0,12", [12]), ("0,6,12,18", [6]), ("0,6,18", [6, 12])],
+    [("0,12", [12]), ("0,6,12,18", [6]), ("0,6,18", [6, 12]), (None, [12])],
 )
 @pytest.mark.parametrize(
     ("site", "builder"),
     [
-        ("run", _build_forecast_run_manifest_for_alignment),
         ("runtime", _build_forecast_runtime_manifest_for_alignment),
     ],
 )
 def test_forecast_manifest_assembly_keeps_aligned_cycle_configurations_unchanged(
     tmp_path: Path,
     monkeypatch,
-    allowed_cycle_hours: str,
+    allowed_cycle_hours: str | None,
     expected_hours: list[int],
     site: str,
     builder,
 ) -> None:
     """#1317 zero-regression: the default ``0,12`` and evenly spaced configs are untouched."""
 
-    monkeypatch.setenv("NHMS_SCHEDULER_ALLOWED_CYCLE_HOURS_UTC", allowed_cycle_hours)
+    if allowed_cycle_hours is None:
+        monkeypatch.delenv("NHMS_SCHEDULER_ALLOWED_CYCLE_HOURS_UTC", raising=False)
+    else:
+        monkeypatch.setenv("NHMS_SCHEDULER_ALLOWED_CYCLE_HOURS_UTC", allowed_cycle_hours)
     _patch_forecast_assembly_helpers(monkeypatch)
 
     manifest = builder(tmp_path)
 
     assert manifest["runtime"]["state_checkpoint_hours"] == expected_hours
     assert manifest["runtime"]["update_ic_step_minutes"] == min(expected_hours) * 60
-    assert site in {"run", "runtime"}
+    assert site == "runtime"
 
 
 # --- M24 §3A: two-phase reserve -> bind through the real chain submit path ----
@@ -11578,6 +11439,10 @@ def test_round10_forecast_unknown_submit_status_is_ambiguous_and_unbound(
     assert details["origin_error_message"] == "Slurm submit response did not contain a recognized status."
     assert "error_code" not in details
     assert [submission["stage"] for submission in client.submissions] == ["forecast"]
+    # An ambiguous submit writes no hydro run status: staging's `created` stands.
+    assert [
+        (repository._hydro_run_for(str(basin["run_id"])) or {}).get("status") for basin in basins
+    ] == ["created", "created"]
 
 
 def _submission_ambiguous_details(repository: Any, pipeline_job_id: str) -> dict[str, Any]:
@@ -11646,6 +11511,11 @@ def test_forecast_ambiguous_submit_keeps_row_codeless_and_records_cause_on_event
     assert "gateway read timed out" in details["origin_error_message"]
     assert "secret-value" not in details["origin_error_message"]
     assert "error_code" not in details
+    # An ambiguous submit writes no hydro run status: staging's `created` stands.
+    assert [
+        (repository._hydro_run_for(str(basin["run_id"])) or {}).get("status")
+        for basin in _accepted_submit_forecast_basins()
+    ] == ["created", "created"]
 
     # The identity-blocked release copies the row: it must stay code-less and
     # therefore outside automatic retry (no duplicate forecast submission).
@@ -16045,6 +15915,18 @@ def _forecast_cycle_row(repository: Any, cycle_time: datetime) -> dict[str, Any]
     return dict(row)
 
 
+def _journal_hydro_run_statuses(journal_root: Path) -> list[tuple[str, str]]:
+    """Every ``(run_id, status)`` hydro_run record the file journal appended, in file order."""
+
+    statuses: list[tuple[str, str]] = []
+    for path in sorted(journal_root.rglob("*.jsonl")):
+        for line in path.read_text(encoding="utf-8").splitlines():
+            record = json.loads(line)
+            if record.get("record_type") == "hydro_run":
+                statuses.append((str(record["run_id"]), str(record["payload"]["status"])))
+    return statuses
+
+
 def test_partially_failed_cohort_keeps_partial_advance_across_two_passes(tmp_path: Path) -> None:
     """#1312 C-P1 (design D5/D6): the mark must not touch a partial cohort.
 
@@ -16122,6 +16004,12 @@ def test_partially_failed_cohort_keeps_partial_advance_across_two_passes(tmp_pat
     after_first = repository.get_pipeline_job(master_id)
     assert after_first["status"] == "partially_failed"
     assert _forecast_cycle_row(repository, cycle_time)["status"] == "parsed_partial"
+    # slurm-job-chain "Statuses the cycle path never writes": every hydro_run status the
+    # journal recorded from staging to the terminal array is created / failed / succeeded.
+    hydro_statuses = _journal_hydro_run_statuses(repository.root)
+    assert {status for _run_id, status in hydro_statuses} <= {"created", "failed", "succeeded"}
+    run_0, run_1 = (str(basin["run_id"]) for basin in basins)
+    assert hydro_statuses == [(run_0, "created"), (run_1, "created"), (run_0, "succeeded"), (run_1, "failed")]
     assert _forecast_cycle_row(repository, cycle_time).get("error_code") is None
 
     second = orchestrator.orchestrate_cycle("gfs", cycle, [dict(basin) for basin in basins])

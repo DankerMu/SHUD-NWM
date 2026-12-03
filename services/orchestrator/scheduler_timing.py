@@ -3,8 +3,8 @@
 Every production scheduler pass of the compute role constructs one
 :class:`SchedulerPassTiming` instance at ``run_once`` entry.  The collector
 records ``time.monotonic()`` deltas for wall-clock durations and
-``time.process_time()`` deltas for CPU accounting, exposes three nested
-context managers (``pass_span`` / ``stage_span`` / ``candidate_span``),
+``time.process_time()`` deltas for CPU accounting, exposes two nested
+context managers (``pass_span`` / ``stage_span``, which also writes candidate records),
 serialises a level-gated ``timing:`` block for the pass evidence JSON, and
 emits one-line JSON records to stdout on pass / stage boundaries; readers follow whatever
 stdout is connected to, for the compute role's unit a file (``StandardOutput=append:``), not the journal.
@@ -451,44 +451,6 @@ class SchedulerPassTiming:
                 }
             )
 
-    @contextmanager
-    def candidate_span(
-        self,
-        stage_name: str,
-        *,
-        model_id: str | None = None,
-        basin: str | None = None,
-        source_id: str | None = None,
-    ) -> Iterator[dict[str, Any]]:
-        """Open a candidate record; no-op below level ``candidate``.
-
-        Never emits stdout (candidate volume would flood the stdout stream).
-        """
-
-        if self._level != "candidate":
-            # Return a throwaway dict so callers can write to it without
-            # branching; it is not retained anywhere.
-            yield {}
-            return
-        candidate_start_ms = self._ms_from_pass_entry()
-        record: dict[str, Any] = {
-            "schema_version": SCHEDULER_PASS_TIMING_SCHEMA_VERSION,
-            "model_id": model_id,
-            "basin": basin,
-            "source_id": source_id,
-            "stage_name": stage_name,
-            "candidate_started_ms_from_pass_entry": candidate_start_ms,
-            "candidate_finished_ms_from_pass_entry": 0.0,
-            "total_wall_ms": 0.0,
-        }
-        try:
-            yield record
-        finally:
-            candidate_finished_ms = self._ms_from_pass_entry()
-            record["candidate_finished_ms_from_pass_entry"] = candidate_finished_ms
-            record["total_wall_ms"] = max(0.0, candidate_finished_ms - candidate_start_ms)
-            self._candidates.append(record)
-
     # -- per-basin / per-cohort sub-phase attribution ----------------
 
     def attribute_per_basin_fields(
@@ -513,11 +475,10 @@ class SchedulerPassTiming:
         written by :meth:`stage_span` when each stage of ``orchestrate_cycle``
         closes.
 
-        With ``cycle_id`` given, only records of that cycle are updated (plus
-        records that carry no ``cycle_id``, which the ``candidate_span`` path
-        writes): one pass can hold the same ``(basin, source_id)`` in cohorts
-        of two cycles (``max_cycles_per_source > 1``), and one cohort's
-        fan-out must not overwrite the other's.
+        With ``cycle_id`` given, only records of that cycle are updated: one
+        pass can hold the same ``(basin, source_id)`` in cohorts of two cycles
+        (``max_cycles_per_source > 1``), and one cohort's fan-out must not
+        overwrite the other's.
 
         No-op below ``candidate`` level (no candidate records exist).
         Idempotent within a pass (last writer wins; SUB-4 issues exactly
@@ -529,7 +490,7 @@ class SchedulerPassTiming:
         for record in self._candidates:
             if record.get("basin") != basin or record.get("source_id") != source_id:
                 continue
-            if cycle_id is None or record.get("cycle_id", cycle_id) == cycle_id:
+            if cycle_id is None or record.get("cycle_id") == cycle_id:
                 for key, value in fields.items():
                     record[key] = float(value)
 
