@@ -34,7 +34,8 @@ M26 初验时 node-27 实测：`/api/v1/layers` 返回 `[]`、river-network 瓦�
   `/api/v1/tiles/river-network-national/{z}/{x}/{y}.pbf`）：低缩放按持久化
   `stream_type`/`Type` 先筛选再简化，负责视觉常显且不注册为点击层。
   历史 `/geo/national-basin-river.geojson` 已退出浏览器关键路径，避免 45 MB
-  解码和未来新增流域造成静态包线性增长。
+  解码和未来新增流域造成静态包线性增长；该文件、其生成脚本与 API 的 `/geo` 静态挂载已随
+  #3526 删除。
 - 流量 / 水位 / 洪频走 **live PostGIS MVT overlay**（`hydro-national` 等端点）做上色与点击。
   output segment 应继承 `river.shp.Type`，全国低 zoom MVT 用真实河级优先筛选，
   `Type` 缺失的历史 segment 才使用流量分位回退；点击 feature 必须携带完整的
@@ -605,4 +606,3 @@ river-network/<bv> z6/49/24           http=413  353 bytes      (低 zoom 整流�
 - 图层目录：`/api/v1/layers`（`map.tile_layer` 注册 + 代码 metadata）
 - 端点：`apps/api/routes/hydro_display.py`（river-network / hydro-national tile 路由）、`apps/api/routes/hydro_display_postgis.py`（PostGIS MVT 取瓦片）、`apps/api/routes/hydro_display_catalog.py::_require_live_postgis_mvt`
 - 预算门：`services/tiles/mvt.py`（`MVT_MAX_BYTES`、percent_rank/simplify 分级）
-- 静态河网 geojson：`scripts/geo/build_national_river_geo.py`（产物 `national-basin-river.geojson` 没有读取方，去留见 #3526；读取静态流域边界的 `useNationalBasinGeo` 已于 #3510 删除）

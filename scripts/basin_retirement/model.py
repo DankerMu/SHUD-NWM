@@ -54,7 +54,6 @@ NOTHING_WRITTEN = "Nothing was written."
 # Printed after a retirement and carried in every report: the parts of a retirement this tool leaves alone.
 NOT_DONE_BY_THIS_TOOL = (
     "The Basins directory of the basin is not moved: move it to Basins-retired/ by hand, on both trees.",
-    "The static geojson of the frontend is not filtered: the basin's features stay in it until it is rebuilt.",
     "The AUTOPIPE_EXCLUDE_BASINS entry must stay for as long as run directories of the basin exist in the "
     "object store: without it the next autopipe round registers the basin again.",
 )

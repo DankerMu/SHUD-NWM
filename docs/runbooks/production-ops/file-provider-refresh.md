@@ -1054,7 +1054,7 @@ curl -fsS http://127.0.0.1:8080/api/v1/layers \
 
 历史记录（domain 文件退役前）：2026-07-19 的 domain authority 是 18 个业务流域，包含 6 个新增流域
 `dth_ls`、`dth_zj`、`hhe`、`huai_main`、`jialingjiang`、`lh_gl`，不包含 HHY。
-历史静态 river GeoJSON（59,702 features，约 45 MB 解码）已退出运行关键路径；
+历史静态 river GeoJSON（59,702 features，约 45 MB 解码）已退出运行关键路径，文件与生成脚本已随 #3526 删除；
 基础 river-network MVT 只负责全国底图常显，不参与点击。HHE 与其他业务流域的点击、流量上色
 统一来自 `hydro-national/q_down` live MVT；HHE model package 的 `river.shp.Type`
 必须回填到对应 output segment，低 zoom 优先按该真实河级筛选，历史缺失 `Type` 的

@@ -304,6 +304,68 @@ def test_static_route_facade_preserves_main_frontend_path_monkeypatch(
     assert static_response.headers["Cache-Control"] == "public, max-age=31536000, immutable"
 
 
+def test_assets_mount_answers_conditional_request_with_304_and_cache_header(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    dist = tmp_path / "dist"
+    assets = dist / "assets"
+    assets.mkdir(parents=True)
+    index = dist / "index.html"
+    index.write_text("<html>patched app</html>", encoding="utf-8")
+    (assets / "app.js").write_text("console.log('patched')", encoding="utf-8")
+    app = FastAPI()
+
+    monkeypatch.setattr(api_main, "FRONTEND_DIST_DIR", dist)
+    monkeypatch.setattr(api_main, "FRONTEND_INDEX", index)
+
+    api_main._register_static_and_health_routes(app)
+
+    with TestClient(app) as client:
+        first = client.get("/assets/app.js")
+        etag = first.headers.get("etag")
+        second = client.get("/assets/app.js", headers={"If-None-Match": etag or ""})
+
+    assert first.status_code == 200
+    assert etag
+    assert first.headers["Cache-Control"] == "public, max-age=31536000, immutable"
+    assert second.status_code == 304
+    assert second.content == b""
+    assert second.headers["etag"] == etag
+    assert second.headers["Cache-Control"] == "public, max-age=31536000, immutable"
+
+
+def test_repository_ships_no_static_geometry_for_the_frontend_build() -> None:
+    # #3526: the national river geojson is retired; nothing under public/geo is built into dist.
+    assert not (Path(__file__).resolve().parents[1] / "apps" / "frontend" / "public" / "geo").exists()
+
+
+def test_retired_geo_path_falls_back_to_spa_index_without_geo_dir(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    # #3526: the national river geojson and the /geo mount are retired; a dist
+    # without geo/ answers a request under /geo/ with the SPA entry document.
+    dist = tmp_path / "dist"
+    (dist / "assets").mkdir(parents=True)
+    index = dist / "index.html"
+    index.write_text("<html>patched app</html>", encoding="utf-8")
+    app = FastAPI()
+
+    monkeypatch.setattr(api_main, "FRONTEND_DIST_DIR", dist)
+    monkeypatch.setattr(api_main, "FRONTEND_INDEX", index)
+
+    api_main._register_static_and_health_routes(app)
+
+    with TestClient(app) as client:
+        response = client.get("/geo/national-basin-river.geojson")
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/html")
+    assert response.headers["Cache-Control"] == "no-cache"
+    assert response.text == "<html>patched app</html>"
+
+
 @pytest.mark.parametrize(
     ("env_var", "value", "expected_code"),
     [

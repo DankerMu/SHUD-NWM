@@ -96,7 +96,7 @@ def test_a_dry_run_runs_the_real_statements_and_keeps_nothing(space: Space) -> N
     assert space.database.active(HUAI) == ACTIVE
 
     assert "wait up to" in report["steps"]["verify"]["would"]
-    assert len(report["not_done_by_this_tool"]) == 3
+    assert len(report["not_done_by_this_tool"]) == 2
 
 
 def test_a_dry_run_lists_every_failed_precondition_and_goes_on_with_the_read_only_checks(space: Space) -> None:  # noqa: F811

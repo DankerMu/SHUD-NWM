@@ -305,7 +305,7 @@ def create_app(env: Mapping[str, str] | None = None) -> FastAPI:
 
     register_error_handlers(api)
     api.middleware("http")(protected_mutation_auth_guard)
-    # 传输层 gzip：河段 GeoJSON / 静态河网 / 前端 dist 资产以 MB 计，明文传输是显示端
+    # 传输层 gzip：河段 GeoJSON / 前端 dist 资产以 MB 计，明文传输是显示端
     # 首屏与全河段加载慢的主因之一（实测 842KB GeoJSON gzip 后 ~150KB）。
     api.add_middleware(GZipMiddleware, minimum_size=1024)
 
