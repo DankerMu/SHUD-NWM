@@ -79,6 +79,10 @@ def discover_models(scheduler: Any) -> tuple[list[Any], dict[str, Any]]:
         else:
             exclusions.append(model)
 
+    # A cohort's task ids are positions in this order (later steps keep it, bar the predecessor
+    # backfill prepend); resumed array rows map per-task results by task id, so this order must not
+    # depend on registry row order (#3522; pinned by tests/test_cohort_task_order_invariants.py::
+    # test_cohort_basins_follow_model_id_order_whatever_the_registry_row_order).
     runnable.sort(key=lambda item: item.model_id)
     selected: list[Any] = []
     filter_excluded = 0

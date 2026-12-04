@@ -166,7 +166,7 @@ receipt 字段：`evidence_root`（**实际扫描的** root，按上面那条自
     既不是范围收窄（没有任何运维指令），也不是读不到（值是明确的零）。可达且不需要任何运维操作：
     db-free 注册表清单允许 `models: []`（`services/orchestrator/scheduler_file_providers.py::_validate_registry_manifest`
     只校验 schema/新鲜度/校验和/上限，**没有下限**），清单非空但被
-    `services/orchestrator/scheduler_models.py:137-145` 全部排除（inactive / not_runnable /
+    `services/orchestrator/scheduler_models.py:141-149` 全部排除（inactive / not_runnable /
     not_shud_model / 元数据不全 / 重复身份）同样落到零模型，而 registry 仍是 `ready`。
     这类 pass 的证据里 `backfill.enabled` **仍是 `true`**（写侧记的是**配置**的腿，不是实际走的腿），
     所以只有这个计数说实话。处置：**查注册表清单**（它为什么筛空了），与 `scope_unknown` 同档上报，

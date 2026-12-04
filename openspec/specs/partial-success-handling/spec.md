@@ -2,7 +2,8 @@
 
 ## Purpose
 Define how a cycle proceeds when some basins fail inside an array stage: per-task result aggregation from `sacct`,
-partial cycle states, re-indexed manifests that carry only succeeded basins forward with their original task ids, a
+partial cycle states, re-indexed manifests that carry only succeeded basins forward (each entry's `task_id` is its new
+position and its `original_task_id` is kept), a
 cycle status reflecting the worst outcome, a per-basin breakdown in the pipeline status API, and publication limited
 to basins that completed every stage.
 

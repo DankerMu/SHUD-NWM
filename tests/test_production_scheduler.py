@@ -62598,7 +62598,7 @@ _SCOPE_DIMENSION_DISPOSITIONS: dict[str, str] = {
 class _ScopeDimensionRegistry(FakeRegistry):
     """``FakeRegistry`` plus the optional manifest-evidence hook production uses.
 
-    ``scheduler_models.py:117-120`` publishes ``model_discovery.registry`` only
+    ``scheduler_models.py:121-124`` publishes ``model_discovery.registry`` only
     when the injected registry exposes ``scheduler_registry_evidence``, which the
     real ``FileSchedulerModelRegistry`` does (``scheduler_file_providers.py:183``)
     and the plain double does not.  Without the hook the closure double would be
