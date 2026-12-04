@@ -1321,7 +1321,16 @@ def resume_cycle_stage(
     ):
         # A row already partially failed is aggregated exactly as before; only
         # its task order comes from the row, when its members are the current
-        # basins.  Without matching members it keeps this pass's order.
+        # basins.  Without matching members it keeps this pass's order (#3522): a
+        # row is read under its run id, deterministic per (member set, restart stage),
+        # so this is safe only while a split set never re-converges at this stage;
+        # a partial row splits its members (pinned by test_cohort_task_order_invariants.py::
+        # test_partially_ended_downstream_row_splits_its_members_under_new_run_ids).
+        # Unhandled: a full-member pass restarted here selects a subset retry row
+        # still partially failed; that needs the writing pass to have stopped right
+        # after the row went terminal (else it is marked permanently failed or masked
+        # by its own retry) AND both rows' per-task outcome events to be unreadable
+        # (else the members split); results are then mapped by position, wrongly.
         restored_basins = _resumed_basins_in_recorded_task_order(stage, context.active_basins, job)
         if restored_basins is not None:
             context.active_basins = restored_basins

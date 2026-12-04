@@ -1748,7 +1748,7 @@ def test_a_pass_that_selected_no_models_arms_the_flag_instead_of_answering_zero(
     Reachable with no operator instruction at all: the db-free registry manifest
     accepts ``models: []`` (``scheduler_file_providers.py:883-940`` has no lower
     bound) and a manifest whose rows are all excluded by
-    ``scheduler_models.py:137-145`` lands in the same place with the registry still
+    ``scheduler_models.py:141-149`` lands in the same place with the registry still
     ``ready`` -- and the evidence still records ``backfill.enabled: true``, because
     the writer records the CONFIGURED leg while ``scheduler_discovery.py:700`` also
     requires a non-empty model set to take it.  So every other scope key reads
