@@ -28,6 +28,7 @@ from services.orchestrator.chain_types import (
     TerminalJobObservation,
 )
 from services.orchestrator.forcing_submit_identity import (
+    basins_in_recorded_task_order,
     forcing_attempt_comment_for,
     is_forcing_array_stage,
     is_resolved_forcing_attempt,
@@ -1059,6 +1060,134 @@ def _durable_cohort_master(
     return durable if settled_cohort_master(durable) else None
 
 
+def _resumed_basins_in_recorded_task_order(
+    stage: StageDefinition,
+    basins: list[dict[str, Any]],
+    job: Mapping[str, Any],
+) -> list[dict[str, Any]] | None:
+    """The current basins in the task order the resumed row recorded (#3507).
+
+    A downstream row's members are derived at reservation from the source,
+    cycle and model, so only the model and the basin are compared there; a
+    forcing row keeps its own complete-identity rule.
+    """
+
+    if is_forcing_array_stage(stage):
+        return reordered_forcing_resume_basins(basins, job)
+    return basins_in_recorded_task_order(basins, job.get("cohort_members"), identity_fields=("basin_id",))
+
+
+def _publish_resumed_stage_log(
+    orchestrator: StageExecutionOrchestrator,
+    stage: StageDefinition,
+    context: CycleOrchestrationContext,
+    job: Mapping[str, Any],
+    deps: StageExecutionDependencies,
+) -> DisplayLogPublicationAttempt:
+    publication = orchestrator._display_log_publication_for_pipeline_job(job)
+    if publication is not None:
+        return orchestrator._try_publish_log_for_advertise(str(job["slurm_job_id"]), publication)
+    if not deps.published_artifact_root_configured():
+        legacy_log_uri = orchestrator.object_store.uri_for_key(f"runs/{context.run_id}/logs/{stage.stage}.log")
+        return orchestrator._try_publish_log_for_advertise(
+            str(job["slurm_job_id"]),
+            DisplayLogPublication(
+                candidate_uri=legacy_log_uri,
+                advertised_uri=legacy_log_uri,
+                should_persist_logs=True,
+            ),
+        )
+    raise OrchestratorError(
+        "PUBLISHED_LOG_URI_UNAVAILABLE",
+        "Cannot compute a published log URI for the recovered pipeline job.",
+        {"job_id": str(job["job_id"]), "stage": stage.stage},
+    )
+
+
+def _insert_runtime_status_change_event(
+    orchestrator: StageExecutionOrchestrator,
+    stage: StageDefinition,
+    pipeline_job_id: str,
+    *,
+    status_from: str | None,
+    status_to: str,
+    job: Mapping[str, Any],
+    log_uri: Any,
+    deps: StageExecutionDependencies,
+) -> None:
+    orchestrator.repository.insert_pipeline_event(
+        entity_type="pipeline_job",
+        entity_id=pipeline_job_id,
+        event_type="status_change",
+        status_from=status_from,
+        status_to=status_to,
+        message=deps.stage_status_message(stage.stage, status_to, dict(job)),
+        details=deps.safe_pipeline_event_details(
+            {
+                "stage": stage.stage,
+                "job_type": stage.job_type,
+                "slurm_job_id": job["job_id"],
+                "exit_code": job.get("exit_code"),
+                "error_code": job.get("error_code"),
+                "slurm": {
+                    "job_id": job["job_id"],
+                    "state": job.get("state") or job.get("status"),
+                    "exit_code": job.get("exit_code"),
+                    "log_uri": log_uri,
+                    "accounting": deps.slurm_accounting_from_payload(job),
+                    "resource_metrics": deps.resource_metrics_from_payload(job),
+                },
+            }
+        ),
+    )
+
+
+def _record_resumed_master_outcome(
+    orchestrator: StageExecutionOrchestrator,
+    stage: StageDefinition,
+    context: CycleOrchestrationContext,
+    job: Mapping[str, Any],
+    terminal: Mapping[str, Any],
+    status: str,
+    deps: StageExecutionDependencies,
+) -> tuple[dict[str, Any], DisplayLogPublicationAttempt]:
+    """Write a resumed array master this pass does not aggregate, as the gateway reported it (#3507).
+
+    The poll loop leaves an array master's terminal write to the aggregation;
+    a ``cancelled`` master, or a ``failed`` one whose task order the row cannot
+    vouch for, gets the poll loop's own non-array terminal write instead.
+    """
+
+    publication_attempt = _publish_resumed_stage_log(orchestrator, stage, context, job, deps)
+    log_uri = publication_attempt.advertised_uri
+    pipeline_job_id = str(job["job_id"])
+    previous_status, record = _update_runtime_pipeline_status(
+        orchestrator,
+        stage,
+        pipeline_job_id,
+        status,
+        current_status=str(job.get("status")),
+        started_at=deps.parse_gateway_time(terminal.get("started_at")),
+        finished_at=deps.parse_gateway_time(terminal.get("finished_at")),
+        exit_code=terminal.get("exit_code"),
+        error_code=terminal.get("error_code"),
+        error_message=terminal.get("error_message"),
+        log_uri=log_uri,
+    )
+    if str(record.get("status") or status) == status:
+        _insert_runtime_status_change_event(
+            orchestrator,
+            stage,
+            pipeline_job_id,
+            status_from=previous_status or str(job.get("status")),
+            status_to=status,
+            job=terminal,
+            log_uri=log_uri,
+            deps=deps,
+        )
+    return dict(record), publication_attempt
+
+
 def resume_cycle_stage(
     orchestrator: StageExecutionOrchestrator,
     stage: StageDefinition,
@@ -1069,6 +1198,7 @@ def resume_cycle_stage(
 ) -> tuple[StageRunResult, ArrayAggregation | None]:
     deps = _dependencies(orchestrator, deps)
     resume_context = context
+    basins_in_recorded_order = False
     if is_forcing_array_stage(stage) and (
         is_resolved_forcing_attempt(job)
         or (
@@ -1095,6 +1225,7 @@ def resume_cycle_stage(
                 None,
             )
         context.active_basins = restored_basins
+        basins_in_recorded_order = True
     if (
         is_forcing_array_stage(stage)
         and is_unresolved_forcing_attempt(job)
@@ -1153,8 +1284,59 @@ def resume_cycle_stage(
         poll_evidence = poll_isolation_evidence(terminal_observation)
         status = deps.status_from_gateway_job(terminal)
 
+    # #3507: a non-forecast array master resumed from its bound row is settled in
+    # the pass that observes it.  A ``failed`` master is aggregated per task, in
+    # the task order the row recorded; a ``cancelled`` master reached by this
+    # pass's poll is written ``cancelled`` and never aggregated or retried.
+    # Nothing carrying the poll-timeout code is settled here: the Slurm job may
+    # still be running, and the timeout handling already wrote the row.
+    row_status = str(job.get("status"))
+    poll_timed_out = terminal.get("error_code") == "SLURM_JOB_TIMEOUT"
+    settles_array_master = bool(
+        stage.is_array
+        and job.get("slurm_job_id")
+        and not is_forecast_cohort_stage(stage)
+        and row_status != "reconcile_unverified"
+        and not poll_timed_out
+    )
+    row_was_terminal = row_status in deps.terminal_job_statuses
+    aggregates_failed_master = False
+    records_master_outcome = False
+    if settles_array_master and status == "failed":
+        if not basins_in_recorded_order:
+            restored_basins = _resumed_basins_in_recorded_task_order(stage, context.active_basins, job)
+            if restored_basins is not None:
+                context.active_basins = restored_basins
+                basins_in_recorded_order = True
+        aggregates_failed_master = basins_in_recorded_order
+        records_master_outcome = not basins_in_recorded_order and not row_was_terminal
+    elif settles_array_master and status == "cancelled":
+        records_master_outcome = not row_was_terminal
+    elif (
+        stage.is_array
+        and job.get("slurm_job_id")
+        and not is_forecast_cohort_stage(stage)
+        and row_status == "partially_failed"
+        and not basins_in_recorded_order
+    ):
+        # A row already partially failed is aggregated exactly as before; only
+        # its task order comes from the row, when its members are the current
+        # basins.  Without matching members it keeps this pass's order.
+        restored_basins = _resumed_basins_in_recorded_task_order(stage, context.active_basins, job)
+        if restored_basins is not None:
+            context.active_basins = restored_basins
+    # The outcome this pass recorded, which the returned result reports.
+    recorded_outcome: Mapping[str, Any] | None = (
+        terminal if poll_timed_out and stage.is_array and not is_forecast_cohort_stage(stage) else None
+    )
+
     aggregation = None
-    if (
+    if records_master_outcome:
+        recorded_outcome, deferred_publish_attempt = _record_resumed_master_outcome(
+            orchestrator, stage, resume_context, job, terminal, status, deps
+        )
+        status = str(recorded_outcome.get("status") or status)
+    elif (
         stage.is_array
         and job.get("slurm_job_id")
         and status != "reconcile_unverified"
@@ -1170,6 +1352,7 @@ def resume_cycle_stage(
                 getattr(orchestrator.repository, "supports_accepted_submit_reconcile", False)
                 and is_forecast_cohort_stage(stage)
             )
+            or aggregates_failed_master
         )
     ):
         aggregation = orchestrator._aggregate_array_stage(
@@ -1214,42 +1397,20 @@ def resume_cycle_stage(
             or str(job.get("status")) not in deps.terminal_job_statuses
             or status != str(job.get("status"))
         ):
-            publication = orchestrator._display_log_publication_for_pipeline_job(job)
-            publication_attempt: DisplayLogPublicationAttempt | None = None
-            if publication is not None:
-                publication_attempt = orchestrator._try_publish_log_for_advertise(str(job["slurm_job_id"]), publication)
-                log_uri = publication_attempt.advertised_uri
-            elif not deps.published_artifact_root_configured():
-                legacy_log_uri = orchestrator.object_store.uri_for_key(
-                    f"runs/{resume_context.run_id}/logs/{stage.stage}.log"
-                )
-                publication_attempt = orchestrator._try_publish_log_for_advertise(
-                    str(job["slurm_job_id"]),
-                    DisplayLogPublication(
-                        candidate_uri=legacy_log_uri,
-                        advertised_uri=legacy_log_uri,
-                        should_persist_logs=True,
-                    ),
-                )
-                log_uri = publication_attempt.advertised_uri
-            else:
-                raise OrchestratorError(
-                    "PUBLISHED_LOG_URI_UNAVAILABLE",
-                    "Cannot compute a published log URI for the recovered pipeline job.",
-                    {"job_id": str(job["job_id"]), "stage": stage.stage},
-                )
+            publication_attempt = _publish_resumed_stage_log(orchestrator, stage, resume_context, job, deps)
             durable_outcome = orchestrator._record_cycle_stage_status_override(
                 stage,
                 resume_context,
                 str(job["job_id"]),
                 terminal,
                 aggregation,
-                log_uri,
+                publication_attempt.advertised_uri,
                 master_slurm_job_id=str(job["slurm_job_id"]),
             )
             status = str(durable_outcome.get("status") or status)
-            if publication_attempt is not None:
-                deferred_publish_attempt = publication_attempt
+            deferred_publish_attempt = publication_attempt
+            if aggregates_failed_master:
+                recorded_outcome = durable_outcome
         if status == "partially_failed":
             context.had_partial = True
             context.last_partial_status = orchestrator._partial_cycle_status(stage)
@@ -1261,7 +1422,12 @@ def resume_cycle_stage(
         result_log_uri = str(updated_job.get("log_uri") or "") or None
         if accepted_submit_projection:
             status = str(updated_job.get("status") or status)
-    effective_job = updated_job if accepted_submit_projection and updated_job is not None else job
+    if accepted_submit_projection and updated_job is not None:
+        effective_job = updated_job
+    elif recorded_outcome is not None:
+        effective_job = updated_job if updated_job is not None else recorded_outcome
+    else:
+        effective_job = job
 
     with cohort_sub_phase_span("post_stage_hook_ms"):
         orchestrator._after_cycle_stage_terminal(stage, context, status, terminal, aggregation)
@@ -1410,30 +1576,15 @@ def poll_cycle_stage_until_terminal(
                 return _observation(publication_attempt)
             continue
         try:
-            orchestrator.repository.insert_pipeline_event(
-                entity_type="pipeline_job",
-                entity_id=pipeline_job_id,
-                event_type="status_change",
+            _insert_runtime_status_change_event(
+                orchestrator,
+                stage,
+                pipeline_job_id,
                 status_from=previous_status or current_status,
                 status_to=new_status,
-                message=deps.stage_status_message(stage.stage, new_status, job),
-                details=deps.safe_pipeline_event_details(
-                    {
-                        "stage": stage.stage,
-                        "job_type": stage.job_type,
-                        "slurm_job_id": job["job_id"],
-                        "exit_code": job.get("exit_code"),
-                        "error_code": job.get("error_code"),
-                        "slurm": {
-                            "job_id": job["job_id"],
-                            "state": job.get("state") or job.get("status"),
-                            "exit_code": job.get("exit_code"),
-                            "log_uri": log_uri if new_status in deps.terminal_job_statuses else None,
-                            "accounting": deps.slurm_accounting_from_payload(job),
-                            "resource_metrics": deps.resource_metrics_from_payload(job),
-                        },
-                    }
-                ),
+                job=job,
+                log_uri=log_uri if new_status in deps.terminal_job_statuses else None,
+                deps=deps,
             )
         except Exception as error:  # noqa: BLE001 - the status write already landed; the event is evidence only.
             event_write_failures += 1

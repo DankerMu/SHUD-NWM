@@ -227,27 +227,56 @@ def reordered_forcing_resume_basins(
     if not forcing_submit_identity_is_complete(job):
         return None
     assert job is not None
+    return basins_in_recorded_task_order(
+        basins,
+        job.get("cohort_members"),
+        identity_fields=("candidate_id", "run_id", "basin_id", "scenario_id"),
+    )
+
+
+def basins_in_recorded_task_order(
+    basins: Sequence[Mapping[str, Any]],
+    cohort_members: Any,
+    *,
+    identity_fields: Sequence[str],
+) -> list[dict[str, Any]] | None:
+    """Return current basins in the task order a row recorded when it was submitted.
+
+    Shared by the forcing resume above and the resume of any other array row
+    that records ``cohort_members`` (#3507): task ids are positions in the
+    submitting pass's basin list.  ``None`` unless the members are a complete
+    task map (ids exactly ``0..n-1``) of exactly the current basins, each
+    agreeing on ``identity_fields``.
+    """
+
+    if not isinstance(cohort_members, Sequence) or isinstance(cohort_members, str | bytes | bytearray):
+        return None
+    members = ordered_cohort_members(cohort_members)
+    if not members or len(members) != len(cohort_members):
+        return None
     current: dict[str, dict[str, Any]] = {}
     for basin in basins:
         model_id = str(basin.get("model_id") or "")
         if not model_id or model_id in current:
             return None
         current[model_id] = dict(basin)
-    members = sorted(
-        ordered_cohort_members(job.get("cohort_members")),
-        key=lambda member: int(member["array_task_id"]),
-    )
+    members_by_task: dict[int, Mapping[str, Any]] = {}
+    for member in members:
+        task_id = member.get("array_task_id")
+        if type(task_id) is not int or task_id in members_by_task:
+            return None
+        members_by_task[task_id] = member
     member_models = {str(member.get("model_id") or "") for member in members}
-    if set(current) != member_models:
+    if set(members_by_task) != set(range(len(members))):
+        return None
+    if len(current) != len(members) or set(current) != member_models:
         return None
     restored: list[dict[str, Any]] = []
-    for member in members:
+    for task_id in range(len(members)):
+        member = members_by_task[task_id]
         basin = dict(current[str(member["model_id"])])
-        if any(
-            str(basin.get(field) or "") != str(member.get(field) or "")
-            for field in ("candidate_id", "run_id", "basin_id", "scenario_id")
-        ):
+        if any(str(basin.get(field) or "") != str(member.get(field) or "") for field in identity_fields):
             return None
-        basin["task_id"] = int(member["array_task_id"])
+        basin["task_id"] = task_id
         restored.append(basin)
     return restored
