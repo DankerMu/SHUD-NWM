@@ -8,9 +8,8 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 
-# (script, shapefile basename) — the container-depth rule must behave identically in both builders.
+# (script, shapefile basename) — the container-depth rule of the national river builder.
 GEO_SCRIPTS = [
-    ("scripts/geo/build_national_domain_geo.py", "domain.shp"),
     ("scripts/geo/build_national_river_geo.py", "river.shp"),
 ]
 
@@ -27,23 +26,6 @@ def _load_script(path: str) -> ModuleType:
 def _touch(path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("", encoding="utf-8")
-
-
-def test_national_domain_geo_discovers_nested_basins_root_layout(tmp_path: Path) -> None:
-    script = _load_script("scripts/geo/build_national_domain_geo.py")
-    _touch(tmp_path / "hetianhe" / "input" / "hetian9000-2" / "gis" / "domain.shp")
-    _touch(tmp_path / "zhaochen" / "BST" / "input" / "BST" / "gis" / "domain.shp")
-
-    discovered = script._discover_basin_gis_dirs(tmp_path)
-
-    assert discovered == [
-        ("hetianhe", tmp_path / "hetianhe" / "input" / "hetian9000-2" / "gis"),
-        ("zhaochen_bst", tmp_path / "zhaochen" / "BST" / "input" / "BST" / "gis"),
-    ]
-    assert script._named_basin_gis_dir(tmp_path, "hetianhe") == tmp_path / "hetianhe" / "input" / "hetian9000-2" / "gis"
-    assert script._named_basin_gis_dir(tmp_path, "zhaochen_bst") == (
-        tmp_path / "zhaochen" / "BST" / "input" / "BST" / "gis"
-    )
 
 
 def test_national_river_geo_discovers_nested_basins_root_layout(tmp_path: Path) -> None:

@@ -67,7 +67,6 @@ import { buildMvtTileUrlTemplate, isMvtLayerMetadata } from '@/lib/mvtLayerMetad
 
 export {
   buildM11RegisteredOverlay,
-  buildM11RenderedNationalRiverCollection,
   buildSelectedSegmentFeatureCollection,
   m11SelectedLayerUnavailableReason,
   m11VectorSourceKey,
@@ -87,10 +86,6 @@ let riverClickInstalledGeneration: number | null = null
 interface M11MapLibreSurfaceProps {
   state: M11QueryState
   layers: LayerState[]
-  /** 常态河网底图（来自 basin shp，WGS84，按 Type 分级）。null 则 honest 降级不画。 */
-  nationalRiverGeo?: FeatureCollection | null
-  /** 已被动态 mesh 河网层覆盖的流域 id：这些流域的静态河流从 national 底图剔除，规避双线。 */
-  meshRiverBasinIds?: string[]
   selectedSegmentId?: string | null
   selectedStationId?: string | null
   /**
@@ -124,7 +119,6 @@ interface M11MapLibreSurfaceProps {
 export function M11MapLibreSurface({
   state,
   layers,
-  nationalRiverGeo = null,
   selectedSegmentId = null,
   selectedStationId = null,
   selectedAnchor = null,
@@ -365,7 +359,7 @@ export function M11MapLibreSurface({
       data-overlay-source-layer={renderableOverlay?.source.type === 'vector' ? renderableOverlay.source.sourceLayer : ''}
       data-met-station-feature-count={showStationLayer ? stationFeatureCollection?.features.length ?? 0 : 0}
       data-national-river-feature-count="0"
-      data-national-river-source-type={nationalRiverVectorSource ? 'vector' : nationalRiverGeo ? 'legacy-geojson' : ''}
+      data-national-river-source-type={nationalRiverVectorSource ? 'vector' : ''}
       data-national-river-generation={
         layers.find((layer) => layer.layerId === 'river-network')?.metadata?.source_generation ?? ''
       }

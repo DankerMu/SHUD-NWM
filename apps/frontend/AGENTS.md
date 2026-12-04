@@ -36,8 +36,8 @@ receipt text.
 
 - `apps/frontend/src/pages/OverviewPage.tsx`, `apps/frontend/src/pages/m11/*`,
   and `apps/frontend/src/components/map/M11MapLibreSurface.tsx` own the M11
-  single-map presentation, controls, popups, static basin/river GeoJSON display,
-  and MapLibre source/layer composition.
+  single-map presentation, controls, popups, and MapLibre source/layer
+  composition.
 - Data fetching, API response normalization, and frontend runtime state should
   stay in `apps/frontend/src/stores/*`, `apps/frontend/src/api/*`, and focused
   hooks. Do not hard-code basin IDs, source IDs, run IDs, MVT tile URLs, or live
@@ -68,9 +68,9 @@ receipt text.
 - Local `pnpm test`, `pnpm build`, screenshots, and mocked route assertions do
   not satisfy node-27 live display receipts. Record missing live URLs or an
   unavailable node-27 display as `BLOCKED`, not as a mocked PASS.
-- Live MVT claims must distinguish current live PostGIS MVT, static river
-  GeoJSON display, 424 retry behavior, river-network low-zoom budget limits,
-  and the retired station-MVT route (#2773, PR #3071).
+- Live MVT claims must distinguish current live PostGIS MVT, 424 retry
+  behavior, river-network low-zoom budget limits, and the retired station-MVT
+  route (#2773, PR #3071).
 
 ## Display Readonly Boundary
 

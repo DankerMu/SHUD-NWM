@@ -95,7 +95,6 @@ export interface OverviewBasin {
   level: number
   riverCount: number | null
   activeModelCount: number
-  latestForecastTime: string | null
   basinVersions: BasinVersionOption[]
   selectedBasinVersionId: string | null
   unavailableReason: string | null

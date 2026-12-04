@@ -113,17 +113,14 @@ export function normalizeOverviewBasins(input: {
   versionsByBasinId?: Record<string, ApiBasinVersion[] | undefined>
   basinVersionUnavailableReason?: string | null
   models?: ApiModelInstance[]
-  runs?: ApiHydroRun[]
 }): OverviewBasin[] {
   const models = input.models ?? []
-  const runs = input.runs ?? []
 
   return input.basins.map((basin) => {
     const versions = input.versionsByBasinId?.[basin.basin_id] ?? []
     const versionOptions = normalizeBasinVersions(versions)
     const versionIds = new Set(versionOptions.map((version) => version.basinVersionId))
     const basinModels = models.filter((model) => model.basin_id === basin.basin_id || versionIds.has(model.basin_version_id))
-    const basinRuns = runs.filter((run) => versionIds.has(run.basin_version_id))
     const selectedVersion = versionOptions.find((version) => version.active) ?? versionOptions[0] ?? null
 
     return {
@@ -134,7 +131,6 @@ export function normalizeOverviewBasins(input: {
       level: basin.basin_group ? 2 : 1,
       riverCount: sumNullable(basinModels.map((model) => numberOrNull(model.segment_count))),
       activeModelCount: basinModels.filter((model) => model.active_flag).length,
-      latestForecastTime: latestIso(basinRuns.map((run) => run.cycle_time ?? run.updated_at ?? run.created_at)),
       basinVersions: versionOptions,
       selectedBasinVersionId: selectedVersion?.basinVersionId ?? null,
       unavailableReason:

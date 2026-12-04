@@ -634,7 +634,7 @@ export const useOverviewDataStore = create<OverviewDataState>((set, get) => ({
       if (isCurrentRequest()) {
         // 阶段 1 settle：写入 bootstrap 快照（OverviewPage surfaceSettling 解除）+ 同时初始化最小
         // overview 快照。
-        // basins 字段用 bootstrap 已取的真实 basins normalize（models/runs 留空 → 详细面板
+        // basins 字段用 bootstrap 已取的真实 basins normalize（models 留空 → 详细面板
         // 的依赖字段在 enrichment settle 时被 phase-2 写入覆盖）。这样首屏就有流域清单，
         // 不闪「暂无可用流域数据」误导提示；enrichment 阶段最终用同一份 basins 加 models/
         // versions 重 normalize 后覆盖本 placeholder。
@@ -645,7 +645,6 @@ export const useOverviewDataStore = create<OverviewDataState>((set, get) => ({
           basinVersionUnavailableReason:
             basins.length > 1 ? 'Basin version and bbox require the M11 aggregation endpoint.' : null,
           models: [],
-          runs: [],
         })
         const currentOverview = get().overview
         const placeholderOverview: OverviewDataSnapshot = currentOverview && overviewSnapshotMetadataMatchesQuery(currentOverview, query)
@@ -719,7 +718,6 @@ export const useOverviewDataStore = create<OverviewDataState>((set, get) => ({
         basinVersionUnavailableReason:
           basins.length > 0 && !requestPlan.shouldFetchVersions ? 'Basin version and bbox require the M11 aggregation endpoint.' : null,
         models: models as ApiModelInstance[],
-        runs: runs?.items ?? [],
       })
       const aggregationDecision = decideAggregationEndpoint(requestPlan)
       const basinVersionToBasinId: Record<string, string> = {}
