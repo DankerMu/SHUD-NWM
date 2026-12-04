@@ -316,7 +316,10 @@ cd /scratch/frd_muziyao/NWM && { setsid nohup .venv/bin/python -m scripts.node22
 `NHMS_SCHEDULER_CYCLE_LAG_HOURS` 自 #3225 起是 10，于是 `end_time_utc` 是 `now − 10h` 向下取整到
 cycle 边界、cycle 步长 12h。所以 cycle `C` 最早进入调度窗口的时刻是 `C + 10h`（raw 数据未齐时
 该 cycle 被推迟、实际更晚，但截止按最早算），这就是发布截止时间；evidence 读到的 lag 若不是 10，
-按实读值重算。克隆行的 `valid_time` 必须**等于** `C` 本身（不是 `C − lead`）——
+按实读值重算。**某个来源设了自己的 lag 时**（#3519，`NHMS_SCHEDULER_CYCLE_LAG_HOURS_<SOURCE>`，
+evidence 的 `cycle_window.cycle_lag_hours_by_source` 里有它），该来源在 `C + 它自己的 lag` 就能
+看到 `C`，而 `cycle_window.cycle_lag_hours` 记的仍是共享值：截止时间取**各来源 lag 里最小的那个**，
+只读共享值会把截止算晚。克隆行的 `valid_time` 必须**等于** `C` 本身（不是 `C − lead`）——
 判据见 `packages/common/state_manager.py` 里 expected-predecessor key 的注释。
 
 **manifest 只能直接发布，没有闸可走。** 生产两个 env 都设了

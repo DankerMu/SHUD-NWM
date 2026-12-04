@@ -73,6 +73,7 @@ from .scheduler import (
     ProductionSchedulerConfig,
     _scheduler_root_check,
 )
+from .scheduler_config.config import cycle_lag_hours_env_key
 
 # Evidence-root verdicts the cleanup hands on to the receipt read instead of
 # rejecting (#3302), and only for a path the same check places under the
@@ -374,6 +375,23 @@ def _env_optional_int(name: str) -> int | None:
         raise ValueError(f"{name} must be an integer") from error
 
 
+def _env_cycle_lag_hours_by_source(sources: Sequence[str]) -> dict[str, int]:
+    """#3519: ``NHMS_SCHEDULER_CYCLE_LAG_HOURS_<SOURCE>`` per configured source; blank or absent = not set."""
+
+    values: dict[str, int] = {}
+    for source in sources:
+        key = str(source).strip().upper()
+        name = cycle_lag_hours_env_key(key)
+        value = (os.getenv(name) or "").strip()
+        if not value or key in values:
+            continue
+        try:
+            values[key] = int(value)
+        except ValueError as error:
+            raise ValueError(f"{name} must be an integer") from error
+    return values
+
+
 def _env_float(name: str, default: float) -> float:
     value = os.getenv(name)
     if value in (None, ""):
@@ -464,6 +482,13 @@ def _plan_production(
         if cycle_lag_hours is not None
         else _env_int("NHMS_SCHEDULER_CYCLE_LAG_HOURS", 0)
     )
+    # #3519: a flag-given lag is the one value for every source, so the
+    # per-source keys are read only when neither lag flag is given.
+    resolved_cycle_lag_by_source = (
+        _env_cycle_lag_hours_by_source(resolved_sources)
+        if cycle_lag_hours is None and cycle_time in (None, "")
+        else {}
+    )
     if cycle_time not in (None, ""):
         if lookback_hours is not None or cycle_lag_hours is not None or max_cycles_per_source is not None:
             raise ValueError(
@@ -483,6 +508,7 @@ def _plan_production(
         "sources": resolved_sources,
         "lookback_hours": resolved_lookback,
         "cycle_lag_hours": resolved_cycle_lag,
+        "cycle_lag_hours_by_source": resolved_cycle_lag_by_source,
         "max_cycles_per_source": resolved_max_cycles,
         "model_ids": resolved_model_ids,
         "basin_ids": resolved_basin_ids,

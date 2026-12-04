@@ -584,3 +584,42 @@ def test_rounding_band_cycle_without_candidates_is_exempt(tmp_path: Path) -> Non
     # cycle would have been planned for deletion.
     unfloored = run(evidence_style_floor)
     assert _keys(unfloored.planned) == set(keys.values())
+
+
+def test_a_per_source_cycle_lag_leaves_the_window_floor_where_the_shared_lag_puts_it(tmp_path: Path) -> None:
+    """[helper] #3519: a source's own, smaller lag moves only its upper edge, never the floor.
+
+    Hand-computed on the 0/6/12/18 grid at 2026-06-03T09:00Z: shared lag 10 gives
+    floor(23:00Z on 06-02) = 18:00Z, minus lookback 24h = 2026-06-01T18:00Z.  The
+    gfs lag 8 alone would give floor(01:00Z) = 00:00Z, minus 24h = 06-02T00:00Z.
+    The floor must also be what discovery hands every source as ``start_time``.
+    """
+    started_at = datetime(2026, 6, 3, 9, tzinfo=UTC)
+
+    def scheduler_for(name: str, **kwargs):
+        return _db_free_retention_scheduler(
+            tmp_path / name / "journal",
+            adapters={"gfs": object(), "IFS": object()},
+            workspace_root=str(tmp_path / name / "ws"),
+            sources=("gfs", "IFS"),
+            allowed_cycle_hours_utc=(0, 6, 12, 18),
+            lookback_hours=24,
+            cycle_lag_hours=10,
+            **kwargs,
+        )
+
+    without_key = scheduler_for("shared")
+    with_key = scheduler_for("per-source", cycle_lag_hours_by_source={"gfs": 8})
+    starts: dict[str, datetime] = {}
+
+    def capture_window(adapter, *, source_id: str, start_time: datetime, end_time: datetime):
+        starts[source_id] = start_time
+        return []
+
+    with_key._discover_source_window = capture_window
+    with_key._discover_cycles(started_at, models=[])
+
+    expected = datetime(2026, 6, 1, 18, tzinfo=UTC)
+    assert _active_lower_bound(without_key, started_at) == (expected, "window_floor")
+    assert _active_lower_bound(with_key, started_at) == (expected, "window_floor")
+    assert starts == {"gfs": expected, "IFS": expected}

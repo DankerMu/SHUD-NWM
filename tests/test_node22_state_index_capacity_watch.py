@@ -662,3 +662,35 @@ def test_import_failure_receipt_has_null_retention_days_source(
 
     assert code == 4 and verdict["status"] == "refused"
     assert "retention_days_source" in verdict and verdict["retention_days_source"] is None
+
+
+def test_a_per_source_cycle_lag_key_does_not_move_the_derived_prune_window(
+    lanes: Lanes,
+    watch_root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#3519: ``NHMS_SCHEDULER_CYCLE_LAG_HOURS_<SOURCE>`` is inert for the watch and the repair.
+
+    Lags where the lag decides the window: shared 294 gives (336 + 294 + 48) // 24
+    + 1 = 29 days; the per-source 120 alone would give 22.  Both scripts must keep
+    deriving from the shared key, with and without the per-source key set.
+    """
+    entries = _prunable(lanes)
+    lanes.publish(entries, destination=entries[10:])
+    lanes.apply_env(monkeypatch)
+    monkeypatch.setenv(repair.CYCLE_LAG_HOURS_ENV, "294")
+    monkeypatch.delenv("NHMS_SCHEDULER_CYCLE_LAG_HOURS_GFS", raising=False)
+
+    def window(verdict: dict[str, Any]) -> tuple[Any, dict[str, tuple[Any, Any]]]:
+        assert "error" not in verdict, verdict
+        return verdict["retention_days_source"], {
+            name: (lane["retention_days"], lane["cycle_lag_hours"]) for name, lane in verdict["lanes"].items()
+        }
+
+    _code, without_key, _ = _run(capsys)
+    monkeypatch.setenv("NHMS_SCHEDULER_CYCLE_LAG_HOURS_GFS", "120")
+    _code, with_key, _ = _run(capsys)
+
+    assert window(without_key) == ("derived_from_cycle_lag", {"reference": (29, 294), "destination": (29, 294)})
+    assert window(with_key) == window(without_key)

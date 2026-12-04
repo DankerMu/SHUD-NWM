@@ -1085,7 +1085,7 @@ A scanned pass SHALL therefore be treated as **scope-complete** if and only if a
 
 `counts.selected_model_count` is not a narrowing dimension but an **emptiness** one, and it is judged for a different reason than the others. A pass whose model registry resolved to no runnable models discovers cycles, writes evidence, and terminates in an evaluating status having evaluated nothing at all; under the rule above it would carry empty operator filters, the full source set, a positive window and the default cycle hours, and so would be scope-complete and would clear the hidden-pass flag. Such a pass SHALL instead be reported under `non_evaluating_passes` with its own reason, distinct from both `scope_narrowed` and `scope_unknown`, and SHALL **arm** the hidden-pass flag. The distinction that decides this is the one the rest of this requirement already uses: a field that is present and narrowing is the operator's own instruction and leaves the flag alone, whereas a pass that made no observations is exactly the case arming exists for. **This verdict SHALL take precedence over `scope_narrowed`** when a pass is both narrowed and empty. An operator who narrows to a model set that resolves to nothing has not merely limited what was looked at — nothing was looked at — and the "leave the flag as you found it" rule exists for a pass that did observe its own smaller scope. Leaving the flag alone there would let a pass that observed nothing inherit a `cleared` flag from an older pass and endorse `exit 0`. The writer-side cause — that `backfill.enabled` records the configured intent rather than the leg discovery actually took when the model set is empty — is a separate defect on the writer and is out of scope here; this requirement governs only what the reader may conclude from `exit 0`.
 
-**A non-degenerate window is a documented boundary, not a defect.** For `lookback_hours > 0` and for any `cycle_lag_hours`, `exit 0` asserts only that nothing is pending *within that pass's own window* `[start_time_utc, end_time_utc]`. A cycle newer than the configured cycle lag is outside every window until the lag has elapsed. There is no in-repo authority for a "complete" window against which a narrower one could be judged — the production setting and the code default disagree — so no threshold is invented here; the boundary is stated instead. The production lookback and cycle lag are operator configuration; this requirement SHALL NOT restate their values, and the listing's help text SHALL name the window keys without quoting a production value for them.
+**A non-degenerate window is a documented boundary, not a defect.** For `lookback_hours > 0` and for any `cycle_lag_hours`, `exit 0` asserts only that nothing is pending *within that pass's own window* `[start_time_utc, end_time_utc]`. A cycle newer than the configured cycle lag is outside every window until the lag has elapsed; where a source has its own smaller lag (`cycle_window.cycle_lag_hours_by_source`), the recorded window stays the one the shared lag gives and that source is additionally examined up to its own later edge, so the recorded window can understate what the pass looked at and never overstates it. There is no in-repo authority for a "complete" window against which a narrower one could be judged — the production setting and the code default disagree — so no threshold is invented here; the boundary is stated instead. The production lookback and cycle lag are operator configuration; this requirement SHALL NOT restate their values, and the listing's help text SHALL name the window keys without quoting a production value for them.
 
 **The inactive-model boundary.** `exit 0` SHALL NOT be read as asserting anything about models the registry manifest marks inactive. The registry's own `model_count` counts every model row the manifest declares, while `active_model_count` counts what `list_models(active=True, …)` returned, and that filter runs before model discovery ever sees a row — so the difference between the two is structurally absent from the `exclusions` array, which can only explain drops that happen after discovery receives the row. This difference SHALL be documented rather than judged: requiring the two counts to be equal would amount to forbidding the manifest from ever retiring a model, and there is no in-repo authority for how many models a manifest ought to declare, so no threshold is invented here for the same reason none is invented for the discovery window. Measured on 2026-09-16 at the then-live evidence root on the retired node-22 host, the two counts were equal on every retained pass, so the boundary was then empty in production while remaining structurally real.
 
@@ -1910,3 +1910,58 @@ Cycle completion scoring SHALL obtain each model's public candidate state with t
 - **WHEN** computing readiness raises while a cycle is scored
 - **THEN** the error reaches the caller as before
 - **AND** the next request in the same scoring computes readiness again
+
+### Requirement: The cycle lag SHALL be configurable per source, bounded by the shared lag
+
+The scheduler's cycle lag decides when a cycle becomes visible: a pass that starts at time `t` sees, for a source, the cycles up to the source-cycle boundary at or before `t − lag`. The shared lag (`NHMS_SCHEDULER_CYCLE_LAG_HOURS`) applies to every source. A source MAY be given its own lag with `NHMS_SCHEDULER_CYCLE_LAG_HOURS_<SOURCE>`, where `<SOURCE>` is the configured source id in upper case; a source without its own key, or whose key is blank, uses the shared lag.
+
+- A per-source lag SHALL be a whole number of hours, not negative and not greater than the shared lag. Anything else SHALL stop the scheduler configuration with an error that names the key; it SHALL NOT be clamped or ignored.
+- A per-source lag moves only the upper edge of that source's discovery window. The lower edge of every source's window SHALL stay the one derived from the shared lag and the lookback, so a per-source lag never removes a cycle from a source's window.
+- Everything else that reads the cycle lag — the object-store retention floor, the file-journal retention window check, the state-index retention floor and the scripts that derive a prune window — SHALL keep using the shared lag. Because a per-source lag cannot exceed it, none of those bounds gets looser.
+- Per-source keys SHALL be read only when neither `--cycle-lag-hours` nor `--cycle-time` is given. A pass given either uses that one value for every source.
+- The pass evidence SHALL keep the shared lag where it records it today and SHALL add, when at least one source has its own lag, the lag used for each such source. The recorded window `[start_time_utc, end_time_utc]` SHALL stay the one the shared lag gives; a source with its own lag is examined past its end.
+- With no per-source key set, discovery and evidence SHALL be exactly what they were before this requirement.
+
+A cycle whose raw data is incomplete when it becomes visible is deferred, not submitted, as before; a smaller lag only lets a complete cycle start earlier. The earliest moment a cycle `C` can enter a source's window is `C` plus that source's lag, so an operator procedure that needs a deadline before any source can pick up `C` takes the smallest lag among the sources (the evidence's per-source map when present, the shared lag otherwise).
+
+#### Scenario: No per-source key
+
+- **WHEN** only the shared lag is configured
+- **THEN** every source's window, the selected cycles and the pass evidence are the same as before this requirement
+
+#### Scenario: One source with a smaller lag
+
+- **WHEN** the shared lag is 10 hours, GFS has a per-source lag of 8 hours, and a pass starts a little more than 8 hours after a cycle's nominal time
+- **THEN** that cycle is in the GFS window and not in the IFS window
+- **AND** the cycle 12 hours older is in both windows, and the lower edge of both windows is the one the shared lag gives
+
+#### Scenario: A per-source lag greater than the shared lag
+
+- **WHEN** a per-source lag is greater than the shared lag
+- **THEN** the scheduler configuration fails with an error naming that key, and no pass runs
+
+#### Scenario: A per-source lag that is not a whole non-negative number
+
+- **WHEN** a per-source key holds a negative number or text that is not an integer
+- **THEN** the scheduler configuration fails with an error naming that key
+
+#### Scenario: The lag given on the command line
+
+- **WHEN** a pass is started with `--cycle-lag-hours` or `--cycle-time` while a per-source key is set in the environment
+- **THEN** every source uses the command-line value and the per-source key is not read
+
+#### Scenario: Bounds that read the lag do not move
+
+- **WHEN** GFS has a per-source lag smaller than the shared lag
+- **THEN** the object-store retention floor computed for the pass is the same as without the per-source key
+
+#### Scenario: Evidence shows the per-source lag
+
+- **WHEN** a pass runs with a per-source lag for GFS
+- **THEN** its evidence records the shared lag as before and the GFS lag next to it
+- **AND** the recorded window start and end are the ones the shared lag gives
+
+#### Scenario: A visible cycle whose raw data is incomplete
+
+- **WHEN** a GFS cycle has entered the GFS window under its per-source lag and its raw data is not complete
+- **THEN** it is deferred and not submitted, and a later pass picks it up once the data is complete
