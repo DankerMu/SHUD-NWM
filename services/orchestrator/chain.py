@@ -313,7 +313,7 @@ class OrchestratorRepository(Protocol):
         self,
         basin: Mapping[str, Any],
         manifest: dict[str, Any],
-    ) -> dict[str, Any]:
+    ) -> tuple[dict[str, Any], bool]:
         raise NotImplementedError
 
     def update_hydro_run_status(

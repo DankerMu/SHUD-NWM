@@ -1145,7 +1145,7 @@ def test_file_orchestration_journal_lifecycle_writes_materialize_latest_and_repl
         cycle_time=cycle_time,
         status="forecast_running",
     )
-    run = repository.create_hydro_run_from_basin(
+    run, _ = repository.create_hydro_run_from_basin(
         {"source_id": "gfs"},
         {
             "run_id": "fcst_gfs_2026062800_model_a",
@@ -2213,7 +2213,7 @@ def test_file_orchestration_journal_status_error_messages_are_redacted_at_write_
         error_code="RAW_SECRET",
         error_message=secret_message,
     )
-    run = repository.create_hydro_run_from_basin(
+    run, _ = repository.create_hydro_run_from_basin(
         {"source_id": "gfs"},
         {
             "run_id": "fcst_gfs_2026062800_model_a",
@@ -2270,7 +2270,7 @@ def test_file_orchestration_journal_lifecycle_updates_cycle_cohort_run_ids(tmp_p
     cycle_time = _dt("2026-06-28T00:00:00Z")
     repository = FileOrchestrationJournalRepository(tmp_path / "journal")
 
-    run = repository.create_hydro_run_from_basin(
+    run, _ = repository.create_hydro_run_from_basin(
         {"source_id": "gfs"},
         {
             "run_id": "cycle_gfs_2026062800_convert_model_a",
@@ -10314,7 +10314,7 @@ def test_hydro_run_row_records_initial_state_quality(tmp_path: Path) -> None:
     repository = FileOrchestrationJournalRepository(tmp_path / "journal")
     repository.ensure_forecast_cycle(source_id="gfs", cycle_time=cycle_time)
 
-    run = repository.create_hydro_run_from_basin(
+    run, _ = repository.create_hydro_run_from_basin(
         {"source_id": "gfs"},
         {
             "run_id": "fcst_gfs_2026070500_model_a",
@@ -19081,3 +19081,84 @@ def test_a_cohort_master_written_before_the_recompute_stamp_upserts_and_counts_z
     assert forged.value.field == _RECOMPUTE_STAMP
     for model_id in ("model_0", "model_1"):
         assert _missing_output_recompute_count(reopened, _dt("2026-07-12T00:00:00Z"), model_id=model_id) == 0
+
+
+def _creation_manifest(cycle_time: datetime) -> dict[str, Any]:
+    return {
+        "run_id": "fcst_gfs_2026062800_model_a",
+        "run_type": "forecast",
+        "scenario_id": "scenario_a",
+        "source_id": "gfs",
+        "cycle_time": cycle_time.isoformat(),
+        "start_time": cycle_time.isoformat(),
+        "end_time": cycle_time.isoformat(),
+        "model": {"model_id": "model_a", "basin_version_id": "basin_version_a"},
+        "forcing": {"forcing_version_id": "forc_gfs_2026062800_model_a"},
+    }
+
+
+def test_hydro_run_creation_reports_a_new_row_as_created(tmp_path: Path) -> None:
+    """slurm-job-chain "Hydro run status on the cycle path" (#3514): no row -> a ``created`` row, ``created`` true."""
+
+    cycle_time = _dt("2026-06-28T00:00:00Z")
+    repository = FileOrchestrationJournalRepository(tmp_path / "journal")
+
+    row, created = repository.create_hydro_run_from_basin({"source_id": "gfs"}, _creation_manifest(cycle_time))
+
+    assert created is True
+    assert row["status"] == "created"
+    stored = FileOrchestrationJournalRepository(tmp_path / "journal")._hydro_run_for(row["run_id"])
+    assert stored is not None and stored["status"] == "created"
+
+
+@pytest.mark.parametrize("existing_status", ["created", "running", "succeeded"])
+def test_hydro_run_creation_over_a_non_retriable_row_reports_not_created_and_writes_nothing(
+    tmp_path: Path, existing_status: str
+) -> None:
+    """#3514: an existing row that is neither failed nor cancelled is returned unwritten, ``created`` false.
+
+    The existing ``created`` row is the case that tells "the journal wrote" from "the returned
+    row says created": deriving ``created`` from the returned row's status answers true there.
+    """
+
+    cycle_time = _dt("2026-06-28T00:00:00Z")
+    journal_root = tmp_path / "journal"
+    repository = FileOrchestrationJournalRepository(journal_root)
+    manifest = _creation_manifest(cycle_time)
+    first, first_created = repository.create_hydro_run_from_basin({"source_id": "gfs"}, manifest)
+    assert first_created is True
+    if existing_status != "created":
+        repository.update_hydro_run_status(first["run_id"], existing_status, slurm_job_id="4001")
+    before = FileOrchestrationJournalRepository(journal_root)._hydro_run_for(first["run_id"])
+    assert before is not None and before["status"] == existing_status
+    tree_before = _journal_tree_bytes(journal_root)
+
+    row, created = FileOrchestrationJournalRepository(journal_root).create_hydro_run_from_basin(
+        {"source_id": "gfs"}, {**manifest, "submission_attempt": 2}
+    )
+
+    assert created is False
+    assert row["status"] == existing_status
+    assert FileOrchestrationJournalRepository(journal_root)._hydro_run_for(first["run_id"]) == before
+    assert _journal_tree_bytes(journal_root) == tree_before
+
+
+def test_hydro_run_creation_over_a_failed_row_writes_a_new_created_row(tmp_path: Path) -> None:
+    """#3514: a ``failed`` row is retriable: creation replaces it with a new ``created`` row, ``created`` true."""
+
+    cycle_time = _dt("2026-06-28T00:00:00Z")
+    journal_root = tmp_path / "journal"
+    repository = FileOrchestrationJournalRepository(journal_root)
+    manifest = _creation_manifest(cycle_time)
+    first, _ = repository.create_hydro_run_from_basin({"source_id": "gfs"}, manifest)
+    repository.update_hydro_run_status(first["run_id"], "failed", error_code="SBATCH_SUBMISSION_FAILED")
+
+    row, created = FileOrchestrationJournalRepository(journal_root).create_hydro_run_from_basin(
+        {"source_id": "gfs"}, {**manifest, "submission_attempt": 2}
+    )
+
+    assert created is True
+    assert row["status"] == "created"
+    stored = FileOrchestrationJournalRepository(journal_root)._hydro_run_for(first["run_id"])
+    assert stored is not None
+    assert (stored["status"], stored["submission_attempt"], stored.get("error_code")) == ("created", 2, None)

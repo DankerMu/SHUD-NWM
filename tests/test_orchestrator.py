@@ -96,10 +96,10 @@ class FakeOrchestratorRepository:
         self.ensured_cycles.append((source_id, cycle_time))
         return {"cycle_id": f"{source_id}_{cycle_time:%Y%m%d%H}", "cycle_time": cycle_time}
 
-    def create_hydro_run_from_basin(self, basin: Any, manifest: dict[str, Any]) -> dict[str, Any]:
+    def create_hydro_run_from_basin(self, basin: Any, manifest: dict[str, Any]) -> tuple[dict[str, Any], bool]:
         self.created_runs.append((basin, manifest))
         self.hydro_statuses.append("created")
-        return {"run_id": manifest["run_id"], "status": "created"}
+        return {"run_id": manifest["run_id"], "status": "created"}, True
 
     def update_hydro_run_status(
         self,

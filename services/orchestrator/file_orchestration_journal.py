@@ -2681,7 +2681,14 @@ class FileOrchestrationJournalRepository(
             )
         return _public_scheduler_row(record)
 
-    def create_hydro_run_from_basin(self, basin: Mapping[str, Any], manifest: dict[str, Any]) -> dict[str, Any]:
+    def create_hydro_run_from_basin(
+        self, basin: Mapping[str, Any], manifest: dict[str, Any]
+    ) -> tuple[dict[str, Any], bool]:
+        """Return ``(row, created)``; ``created`` is false when an existing non-retriable row came back unwritten.
+
+        ``created`` is the write decision taken under the cycle lock, never the row's status:
+        an existing row can itself be ``created`` (#3514).
+        """
         model = _mapping_value(manifest, "model")
         forcing = _optional_mapping_value(manifest, "forcing")
         outputs = _optional_mapping_value(manifest, "outputs")
@@ -2719,7 +2726,7 @@ class FileOrchestrationJournalRepository(
             "updated_at": _format_utc(_utcnow()),
         }
         try:
-            return self._write_hydro_run(row, retriable_only=True)
+            return self._write_hydro_run(row, retriable_only=True), True
         except OrchestratorError as error:
             if error.error_code != "HYDRO_RUN_NOT_RETRIABLE":
                 raise
@@ -2729,7 +2736,7 @@ class FileOrchestrationJournalRepository(
                     "HYDRO_RUN_NOT_FOUND",
                     f"hydro_run not found after conflict: {row['run_id']}",
                 ) from error
-            return _public_scheduler_row(existing)
+            return _public_scheduler_row(existing), False
 
     def append_historical_hydro_run(self, record: Mapping[str, Any]) -> dict[str, Any] | None:
         source_id = _required_source_id(record, "source_id")
