@@ -487,11 +487,13 @@ class FakeCycleRepository:
             key=lambda job: str(job["submitted_at"]),
         )
 
-    def create_hydro_run_from_basin(self, basin: dict[str, Any], manifest: dict[str, Any]) -> dict[str, Any]:
+    def create_hydro_run_from_basin(
+        self, basin: dict[str, Any], manifest: dict[str, Any]
+    ) -> tuple[dict[str, Any], bool]:
         run_id = str(manifest["run_id"])
         existing = self.hydro_runs.get(run_id)
         if existing is not None and existing["status"] not in {"failed", "cancelled"}:
-            return dict(existing)
+            return dict(existing), False
         record = {
             "run_id": run_id,
             "status": "created",
@@ -503,7 +505,7 @@ class FakeCycleRepository:
             "basin": dict(basin),
         }
         self.hydro_runs[run_id] = record
-        return dict(record)
+        return dict(record), True
 
     def update_hydro_run_status(
         self,
@@ -3187,7 +3189,9 @@ def test_forecast_staging_failure_fails_the_runs_this_call_created(tmp_path: Pat
     class _SecondCreateFails(FileOrchestrationJournalRepository):
         create_calls = 0
 
-        def create_hydro_run_from_basin(self, basin: Mapping[str, Any], manifest: dict[str, Any]) -> dict[str, Any]:
+        def create_hydro_run_from_basin(
+            self, basin: Mapping[str, Any], manifest: dict[str, Any]
+        ) -> tuple[dict[str, Any], bool]:
             self.create_calls += 1
             if self.create_calls == 2:
                 raise RuntimeError("journal write failed without an error code")
@@ -5307,10 +5311,11 @@ def test_hydro_run_creation_is_idempotent_for_existing_created_status() -> None:
         },
     }
 
-    first = repository.create_hydro_run_from_basin(basin, manifest)
-    second = repository.create_hydro_run_from_basin(basin, manifest)
+    first, first_created = repository.create_hydro_run_from_basin(basin, manifest)
+    second, second_created = repository.create_hydro_run_from_basin(basin, manifest)
 
     assert first["run_id"] == second["run_id"] == "run_0"
+    assert (first_created, second_created) == (True, False)
     assert len(repository.hydro_runs) == 1
     assert repository.hydro_runs["run_0"]["status"] == "created"
 
@@ -17451,3 +17456,76 @@ def test_cohort_run_membership_exclusion_only_trusts_complete_recorded_members()
     assert excluded("hlj") == frozenset({"cycle_gfs_2026071200_full_cohort_aaa"})
     assert excluded("m0") == frozenset()
     assert excluded("m1") == frozenset()
+
+
+def test_forecast_staging_failure_while_attaching_fails_the_run_just_created(tmp_path: Path) -> None:
+    """slurm-job-chain "Staging failure": attaching to a basin raises after its run was created (#3514).
+
+    Called on ``prepare_forecast_runtime_manifests`` directly: through ``orchestrate_cycle`` the
+    rejection batch would release the run anyway and hide where the rollback list is appended.
+    """
+
+    from services.orchestrator import chain_manifests
+    from services.orchestrator.file_orchestration_journal import FileOrchestrationJournalRepository
+
+    def _attach_fails(manifest: Mapping[str, Any]) -> dict[str, Any]:
+        raise RuntimeError("assembly payload failed without an error code")
+
+    repository = FileOrchestrationJournalRepository(tmp_path / "journal")
+    orchestrator, context = _file_journal_forecast_staging(tmp_path, repository, count=2)
+
+    with pytest.raises(RuntimeError, match="without an error code"):
+        chain_manifests.prepare_forecast_runtime_manifests(
+            orchestrator, M3_STAGES[2], context, assembly_payload_from_runtime_manifest=_attach_fails
+        )
+
+    first = repository._hydro_run_for("fcst_gfs_2026050100_model_0") or {}
+    assert first.get("status") == "failed"
+    assert first.get("error_code") == "RUNTIME_MANIFEST_STAGING_FAILED"
+    assert repository._hydro_run_for("fcst_gfs_2026050100_model_1") is None
+
+
+def test_forecast_staging_failure_leaves_an_existing_created_run_unchanged(tmp_path: Path) -> None:
+    """slurm-job-chain "Staging failure" (#3514): an existing run creation returned unwritten is not rolled back.
+
+    The existing row is itself ``created``, so the rollback list must follow the journal's write
+    decision, not the returned row's status. Driven at the staging seam, independent of how such
+    a row is reached in production.
+    """
+
+    from services.orchestrator import chain_manifests
+    from services.orchestrator.file_orchestration_journal import FileOrchestrationJournalRepository
+
+    class _ModelOneCreateFails(FileOrchestrationJournalRepository):
+        def __init__(self, root: Path) -> None:
+            super().__init__(root)
+            self.created_flags: list[tuple[str, bool]] = []
+
+        def create_hydro_run_from_basin(
+            self, basin: Mapping[str, Any], manifest: dict[str, Any]
+        ) -> tuple[dict[str, Any], bool]:
+            model_id = str(manifest["model"]["model_id"])
+            if model_id == "model_1":
+                raise RuntimeError("journal write failed without an error code")
+            row, created = super().create_hydro_run_from_basin(basin, manifest)
+            self.created_flags.append((model_id, created))
+            return row, created
+
+    repository = _ModelOneCreateFails(tmp_path / "journal")
+    orchestrator, context = _file_journal_forecast_staging(tmp_path, repository, count=2)
+    # The same builder the staging loop calls, so the pre-existing row has the staged run id.
+    existing_manifest = orchestrator._build_forecast_runtime_manifest(context, dict(context.active_basins[0]))
+    assert existing_manifest["run_id"] == "fcst_gfs_2026050100_model_0"
+    repository.create_hydro_run_from_basin(dict(context.active_basins[0]), existing_manifest)
+    before = FileOrchestrationJournalRepository(tmp_path / "journal")._hydro_run_for("fcst_gfs_2026050100_model_0")
+    assert before is not None
+    assert (before["status"], before.get("error_code")) == ("created", None)
+
+    with pytest.raises(RuntimeError, match="without an error code"):
+        chain_manifests.prepare_forecast_runtime_manifests(orchestrator, M3_STAGES[2], context)
+
+    # Setup wrote the row; staging got it back unwritten, then creating model_1 raised.
+    assert repository.created_flags == [("model_0", True), ("model_0", False)]
+    reopened = FileOrchestrationJournalRepository(tmp_path / "journal")
+    assert reopened._hydro_run_for("fcst_gfs_2026050100_model_0") == before
+    assert reopened._hydro_run_for("fcst_gfs_2026050100_model_1") is None

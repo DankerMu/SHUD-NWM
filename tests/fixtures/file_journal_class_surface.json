@@ -161,7 +161,7 @@
     "FileOrchestrationJournalRepository.completed_pipeline_init_state_id function (self, *, source_id: 'str', cycle_time: 'datetime', model_id: 'str') -> 'str | None'",
     "FileOrchestrationJournalRepository.completed_pipeline_init_state_id_occurrences function (self, *, source_id: 'str', cycle_time: 'datetime', model_id: 'str', init_state_id: 'str') -> 'int'",
     "FileOrchestrationJournalRepository.completed_pipeline_init_state_identity function (self, *, source_id: 'str', cycle_time: 'datetime', model_id: 'str') -> 'dict[str, Any] | None'",
-    "FileOrchestrationJournalRepository.create_hydro_run_from_basin function (self, basin: 'Mapping[str, Any]', manifest: 'dict[str, Any]') -> 'dict[str, Any]'",
+    "FileOrchestrationJournalRepository.create_hydro_run_from_basin function (self, basin: 'Mapping[str, Any]', manifest: 'dict[str, Any]') -> 'tuple[dict[str, Any], bool]'",
     "FileOrchestrationJournalRepository.current_generation_scheduler_rollback_blocker function (self) -> 'dict[str, Any] | None'",
     "FileOrchestrationJournalRepository.defer_forecast_cohort_projection function (self, job_id: 'str', *, reconciliation_decision: 'str', reconciliation_reason_class: 'str | None', error_code: 'str', error_message: 'str', finished_at: 'datetime | None' = None, exit_code: 'int | None' = None, log_uri: 'str | None' = None) -> 'AcceptedSubmitCommitResult'",
     "FileOrchestrationJournalRepository.demote_operator_verified_reserved_job function (self, job_id: 'str', *, accepted_submit_contract_version: 'str | None', expected_submission_attempt: 'int', expected_submission_attempt_started_at: 'datetime', checked_by: 'str', checked_at: 'datetime', verification_note: 'str') -> 'OperatorDemoteReceipt | OperatorDemoteResult | None'",

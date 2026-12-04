@@ -85,7 +85,7 @@ def test_ifs_06z_basin_max_lead_hours_sets_runtime_manifest_and_hydro_run_end_ti
 
     journal = FileOrchestrationJournalRepository(tmp_path / "journal")
     journal.ensure_forecast_cycle(source_id="IFS", cycle_time=cycle_time)
-    row = journal.create_hydro_run_from_basin(basins[0], manifest)
+    row, _ = journal.create_hydro_run_from_basin(basins[0], manifest)
 
     assert row["run_id"] == "fcst_ifs_2026050706_demo_model"
     assert _dt(row["end_time"]) == cycle_time + timedelta(hours=144)

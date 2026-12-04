@@ -8,7 +8,7 @@ attempt equals the master's.  The harm the issue names therefore needs an ACTIVE
 row at a stale attempt when a later attempt is staged.
 
 These tests drive the real write path -- ``orchestrate_cycle`` over a real
-``FileOrchestrationJournalRepository`` (only the Slurm runtime is a double), with the
+``FileOrchestrationJournalRepository`` (the Slurm runtime is a double; #3514's test makes creation raise), with the
 release entrypoints called exactly as their production callers call them -- through
 both ways a same-``run_id`` rerun stages a later attempt:
 
@@ -90,12 +90,12 @@ def _basins(**state_evidence: Any) -> list[dict[str, Any]]:
     return basins
 
 
-def _pass(tmp_path: Path, root: Path, script: list[str], **state_evidence: Any) -> Any:
+def _pass(tmp_path: Path, root: Path, script: list[str], *, repository: Any = None, **state_evidence: Any) -> Any:
     from tests.test_orchestration_chain import _orchestrator
 
     workspace = tmp_path / f"pass-{len(list(tmp_path.glob('pass-*')))}"
     orchestrator = _orchestrator(
-        workspace, _repository(root), _scripted_forecast_submit(script), terminal_stage="forecast"
+        workspace, repository or _repository(root), _scripted_forecast_submit(script), terminal_stage="forecast"
     )
     return orchestrator.orchestrate_cycle("gfs", _CYCLE, _basins(**state_evidence))
 
@@ -362,3 +362,59 @@ def test_another_attempts_active_row_is_never_released(
     # ... and left the other attempt's active rows exactly as they were.
     reopened = _repository(repository.root)
     assert {run_id: reopened._hydro_run_for(run_id) for run_id in written} == before
+
+
+def _creation_error(kind: str) -> Exception:
+    from services.orchestrator.chain_types import OrchestratorError
+
+    if kind == "uncoded":
+        return RuntimeError("journal write failed without an error code")
+    return OrchestratorError("JOURNAL_WRITE_FAILED", "journal write failed with an error code")
+
+
+@pytest.mark.parametrize("kind", ["uncoded", "coded"])
+def test_staging_failure_on_a_rerun_leaves_the_existing_rows_unchanged(tmp_path: Path, kind: str) -> None:
+    """slurm-job-chain "A failure part-way through staging leaves a run that already existed unchanged" (#3514)."""
+
+    from services.orchestrator.file_orchestration_journal import FileOrchestrationJournalRepository
+
+    root = tmp_path / "journal"
+    assert _pass(tmp_path, root, ["ok"]).status == "succeeded"
+    assert _hydro(root) == {"model_0": ("succeeded", 1), "model_1": ("succeeded", 1)}
+    run_ids = [f"fcst_gfs_{_CYCLE}_{model_id}" for model_id in _MODELS]
+    before = {run_id: _repository(root)._hydro_run_for(run_id) for run_id in run_ids}
+
+    class _SecondModelCreateFails(FileOrchestrationJournalRepository):
+        calls: list[str] = []
+
+        def create_hydro_run_from_basin(self, basin: Any, manifest: dict[str, Any]) -> Any:
+            model_id = str(manifest["model"]["model_id"])
+            self.calls.append(model_id)
+            if model_id == "model_1":
+                raise _creation_error(kind)
+            return super().create_hydro_run_from_basin(basin, manifest)
+
+    repository = _SecondModelCreateFails(root)
+    # A whitelisted forced resubmit of the terminal forecast (same run_ids); staging fails
+    # before the gateway, so the Slurm script is never consulted.
+    rerun = _pass(
+        tmp_path,
+        root,
+        [],
+        repository=repository,
+        decision="retry_terminal_run_manifest_missing",
+        reason="terminal_run_manifest_missing",
+    )
+
+    # Creation returned model_0's existing row before creating model_1 raised.
+    assert repository.calls == ["model_0", "model_1"]
+    assert rerun.stages[-1].status == "submission_failed"
+    master = _master(root)
+    assert str(master["job_id"]).endswith("_forecast_retry_1")
+    assert (master["status"], master["submit_outcome"], master["submission_attempt"]) == (
+        "submission_failed",
+        "rejected",
+        2,
+    )
+    # Neither the staging rollback nor the rejection batch wrote either existing row.
+    assert {run_id: _repository(root)._hydro_run_for(run_id) for run_id in run_ids} == before

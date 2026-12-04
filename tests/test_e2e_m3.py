@@ -362,10 +362,12 @@ class _SqliteCycleRepository:
             "details": event.details,
         }
 
-    def create_hydro_run_from_basin(self, basin: dict[str, Any], manifest: dict[str, Any]) -> dict[str, Any]:
+    def create_hydro_run_from_basin(
+        self, basin: dict[str, Any], manifest: dict[str, Any]
+    ) -> tuple[dict[str, Any], bool]:
         run_id = str(manifest["run_id"])
         model = manifest["model"]
-        self.store.session.execute(
+        inserted = self.store.session.execute(
             text(
                 """
                 INSERT OR IGNORE INTO hydro.hydro_run (
@@ -414,7 +416,7 @@ class _SqliteCycleRepository:
             text("SELECT * FROM hydro.hydro_run WHERE run_id = :run_id"),
             {"run_id": run_id},
         ).mappings().one()
-        return dict(row)
+        return dict(row), inserted.rowcount == 1
 
     def update_hydro_run_status(
         self,

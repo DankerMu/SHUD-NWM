@@ -359,7 +359,7 @@ def test_legacy_hydro_only_identity_is_unchanged(tmp_path: Path) -> None:
     cycle_time = _dt("2026-06-28T00:00:00Z")
     recorded = "state_gfs_model_a_2026062800_gfs_2026062718_f006"
     repository = FileOrchestrationJournalRepository(tmp_path / "journal")
-    run = repository.create_hydro_run_from_basin(
+    run, _ = repository.create_hydro_run_from_basin(
         {"source_id": "gfs"},
         {
             "run_id": "fcst_gfs_2026062800_model_a",

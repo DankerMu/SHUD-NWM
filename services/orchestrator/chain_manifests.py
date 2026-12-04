@@ -413,8 +413,11 @@ def prepare_forecast_runtime_manifests(
     created_run_ids: list[str] = []
     try:
         for _index, basin, manifest, _content, manifest_path, _manifest_uri in staged:
-            orchestrator.repository.create_hydro_run_from_basin(basin, manifest)
-            created_run_ids.append(str(manifest["run_id"]))
+            _row, created = orchestrator.repository.create_hydro_run_from_basin(basin, manifest)
+            if created:
+                # Only a row this call wrote is rolled back: an existing run creation returned
+                # unchanged (e.g. a rerun's ``succeeded`` row) is not this call's to fail (#3514).
+                created_run_ids.append(str(manifest["run_id"]))
             basin["manifest_path"] = str(manifest_path)
             basin["model_run_assembly"] = assembly_payload_from_runtime_manifest(manifest)
             basin["output_uri"] = manifest["outputs"]["output_uri"]
