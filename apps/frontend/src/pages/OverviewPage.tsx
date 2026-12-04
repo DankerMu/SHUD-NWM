@@ -43,7 +43,6 @@ import {
 } from '@/pages/m11/M11BottomControlBar'
 import { resolveM11NationalValidTimeCorrection } from '@/pages/m11/M11Controls'
 import { useM11MobilePanelMaxHeight, useM11OverlayExpansion } from '@/pages/m11/useM11OverlayExpansion'
-import { useNationalBasinGeo } from '@/pages/m11/useNationalBasinGeo'
 import { useMetStationLayer } from '@/pages/m11/useStationLayer'
 import { useAuthStore } from '@/stores/auth'
 import {
@@ -124,8 +123,6 @@ function M11BottomControlBarRegion({
 function M11FullscreenMap({
   state,
   layers,
-  nationalRiverGeo,
-  meshRiverBasinIds,
   selectedSegmentId,
   selectedStationId,
   selectedAnchor,
@@ -147,8 +144,6 @@ function M11FullscreenMap({
 }: {
   state: M11QueryState
   layers: LayerState[]
-  nationalRiverGeo?: import('geojson').FeatureCollection | null
-  meshRiverBasinIds?: string[]
   selectedSegmentId?: string | null
   selectedStationId?: string | null
   /** 选中锚点与抽屉自动平移的触发（D17）：由 `OverviewMode` 算一次，原样交给地图组件。 */
@@ -272,8 +267,6 @@ function M11FullscreenMap({
         <M11MapLibreSurface
           state={state}
           layers={layers}
-          nationalRiverGeo={nationalRiverGeo}
-          meshRiverBasinIds={meshRiverBasinIds}
           selectedSegmentId={selectedSegmentId}
           selectedStationId={selectedStationId}
           selectedAnchor={selectedAnchor}
@@ -401,10 +394,6 @@ function OverviewMode({ state, onQueryChange }: { state: M11QueryState; onQueryC
     if (correctedValidTime === undefined) return
     onQueryChange({ validTime: correctedValidTime })
   }, [onQueryChange, mapBootstrapLoading, metadataLayers, overviewMetadataMatchesQuery, state])
-
-  // 常态河网由 layer catalog 注册的 national MVT 分片加载。本页只把 `.river` 传给地图，而它今天恒为 null
-  // （hook 不再取河网文件）；`.domain` / `.loading` 已无读者，hook 本身的去留见后续 issue。
-  const nationalGeo = useNationalBasinGeo(true)
 
   const basins = useMemo(() => mapOverview?.basins ?? [], [mapOverview?.basins])
   const summary = currentOverview?.summary ?? mapOverview?.summary
@@ -647,12 +636,6 @@ function OverviewMode({ state, onQueryChange }: { state: M11QueryState; onQueryC
   //   `basins.length === 0` 会把 bootstrapError 唯一的渲染面整个藏掉。enrichment `error` 仍按
   //   流域数闸（spec 只要求它出现在受影响的面板上）。测试 id 沿用 `m11-overview-empty`（C4 证据工具读它）。
   const surfaceSettling = mapBootstrapLoading || (!overview?.bootstrap && !bootstrapError)
-  // 有已发布 run 的流域（latestForecastTime != null ⟺ 河段进了流量 MVT）的静态河流须剔除，规避双线；
-  // 无 run 的流域（如 heihe）不在 MVT 中，保留其静态河流。
-  const meshRiverBasinIds = useMemo(
-    () => basins.filter((basin) => basin.latestForecastTime != null).map((basin) => basin.basinId),
-    [basins],
-  )
   const emptyBasinReason =
     !surfaceSettling && (basins.length === 0 || bootstrapError !== null)
       ? bootstrapError ??
@@ -671,8 +654,6 @@ function OverviewMode({ state, onQueryChange }: { state: M11QueryState; onQueryC
     <M11FullscreenMap
       state={state}
       layers={layers}
-      nationalRiverGeo={nationalGeo.river}
-      meshRiverBasinIds={meshRiverBasinIds}
       selectedSegmentId={selectedSegmentId}
       selectedStationId={selectedStationId}
       selectedAnchor={selectedAnchor}

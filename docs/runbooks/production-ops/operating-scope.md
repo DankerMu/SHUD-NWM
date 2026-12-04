@@ -113,9 +113,12 @@ tile 前后字节数不变 = 缓存问题，回去查 `source_version` 与 nginx
 两份 `apps/frontend/public/geo/*.geojson` 曾长期留着已退役流域的几何。它们确实
 **不会被渲染**（`withStaticBasinBoundaries()` 只对**服务端已返回的** basin 按
 basinId 查表回填，而 basinId 来自 `has_display_product=true`；river 那份前端
-**刻意不 fetch**，见
-[`useNationalBasinGeo.ts:37`](../../../apps/frontend/src/pages/m11/useNationalBasinGeo.ts)
+**刻意不 fetch**，见当时的 `useNationalBasinGeo.ts:37`，
 并有测试钉住），但把退役流域的几何继续投递给浏览器没有道理，已清：
+
+> 2026-12 补记：`withStaticBasinBoundaries()`（2026-08-31 改名为 `withStaticBasinBboxes()`）已随 #3503 删除；`useNationalBasinGeo.ts`、
+> `national-basin-domain.geojson` 及其生成脚本已随 #3510 退役。下表保留作历史记录，river 那份的
+> 去留见 #3526。
 
 | 文件 | before | after |
 |---|---|---|
@@ -399,7 +402,8 @@ manifest 变化（都在 NFS registry 目录）：`manifest-last.json.pre-onboar
 - 前端静态 geojson 还带着 `basins_xinanjiang_upstream`：`national-basin-domain.geojson`
   1 个面要素、`national-basin-river.geojson` 216 个河段要素（2026-09-29 `jq` 实测；SHJ 三个
   子流域两份文件里都已没有）。不会被渲染（理由同 §7.1.1「静态 geojson 的残留」），但要照那段
-  过滤一次，另起跟进，#2621 不改前端资产。
+  过滤一次，另起跟进，#2621 不改前端资产。（2026-12 补记：domain 那份已随 #3510 退役，本项只剩
+  river 那份，其去留见 #3526。）
 
 **复活路径**：同 §7.2。SHJ 子流域与 `basins_shj` 覆盖同一片区域，复活任何一个都要 owner
 先裁定与 `basins_shj` 的取舍，不要直接恢复。

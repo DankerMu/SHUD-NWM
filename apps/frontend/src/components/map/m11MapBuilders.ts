@@ -195,21 +195,6 @@ export function resolveNationalOverlayCycle(layer: LayerState): string | null {
   return toSecondsPrecisionInstant(layer.activeNationalCycle)
 }
 
-export function buildM11RenderedNationalRiverCollection(
-  nationalRiverGeo: FeatureCollection | null,
-  meshRiverBasinIds: string[],
-  dynamicRiverActive: boolean,
-): FeatureCollection | null {
-  if (!nationalRiverGeo || nationalRiverGeo.features.length === 0) return null
-  if (!dynamicRiverActive || meshRiverBasinIds.length === 0) return nationalRiverGeo
-  const excluded = new Set(meshRiverBasinIds)
-  const features = nationalRiverGeo.features.filter(
-    (feature: FeatureCollection['features'][number]) => !excluded.has(feature.properties?.basin_id as string),
-  )
-  if (features.length === nationalRiverGeo.features.length) return nationalRiverGeo
-  return features.length > 0 ? { ...nationalRiverGeo, features } : null
-}
-
 export function buildSelectedSegmentFeatureCollection(
   selectedSegmentId: string | null | undefined,
   geometry:

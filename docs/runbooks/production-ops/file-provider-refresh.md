@@ -1039,25 +1039,20 @@ node-27 同一 NFS 视图核对 owner/group/mode/default ACL 与 `nwm` 访问。
 synthetic ACL probe、未绑定/非 terminal job 都不算通过。只有这一链通过后保留 refresh
 timer enabled/active；所有退出路径恢复 scheduler 初始状态并确认无 issue-owned job。
 
-前端全国总览的静态边界仍从 Basins 真相源刷新；基础河网不再生成全国 GeoJSON，
+前端全国总览不再读取静态边界文件；基础河网也不生成全国 GeoJSON，
 而是由 active `core.model_instance` 对应的 `core.river_segment` 通过 national
 river-network MVT 自动纳入。新增流域只需完成 registry seed/active model 和
-`stream_type` 派生，不会扩大首屏静态包。`zhaochen_hhy` 已由 `hhe` 覆盖，domain
-生成仍显式排除 HHY：
+`stream_type` 派生，不会扩大首屏静态包。`zhaochen_hhy` 已由 `hhe` 覆盖。静态 domain
+文件 `national-basin-domain.geojson` 及其生成脚本已于 #3510 退役（单图页不画流域边界，
+没有读取方），刷新后只需核对 river-network 的 `source_generation`：
 
 ```bash
 ssh -p 32099 nwm@210.77.77.27
-cd /home/nwm/NWM
-/home/nwm/.local/bin/uv run python scripts/geo/build_national_domain_geo.py \
-  --basins-root /home/ghdc/nwm/Basins \
-  --model-packages-root /home/ghdc/nwm/object-store/models/direct_grid_variants \
-  --exclude-basins zhaochen_hhy
-jq -r '.features | length' apps/frontend/public/geo/national-basin-domain.geojson
 curl -fsS http://127.0.0.1:8080/api/v1/layers \
   | jq '.data[] | select(.layer_id == "river-network") | .metadata.source_generation'
 ```
 
-2026-07-19 当前 domain authority 是 18 个业务流域，包含 6 个新增流域
+历史记录（domain 文件退役前）：2026-07-19 的 domain authority 是 18 个业务流域，包含 6 个新增流域
 `dth_ls`、`dth_zj`、`hhe`、`huai_main`、`jialingjiang`、`lh_gl`，不包含 HHY。
 历史静态 river GeoJSON（59,702 features，约 45 MB 解码）已退出运行关键路径；
 基础 river-network MVT 只负责全国底图常显，不参与点击。HHE 与其他业务流域的点击、流量上色

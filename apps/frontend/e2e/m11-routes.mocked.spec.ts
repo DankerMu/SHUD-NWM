@@ -49,6 +49,28 @@ test.describe('M11 mocked discharge routes', () => {
   })
 })
 
+// #3510：全国河网只走 MVT 分片，单图页不取任何静态全国几何文件（`/geo/` 下）。
+// 记录器在 goto 之前注册；等 GFS 起报时次请求发出（地图数据已落地）再断言，否定断言不会因时序空过。
+test.describe('M11 mocked static national geometry', () => {
+  test('loading / makes no request under /geo/', async ({ page }) => {
+    const log = await installRiverWindowMocks(page)
+    const requestPaths: string[] = []
+    page.on('request', (request) => {
+      const url = new URL(request.url())
+      requestPaths.push(`${decodeURIComponent(url.pathname)}${url.search}`)
+    })
+
+    await page.goto('/')
+
+    await expect(page.locator('[data-testid="m11-fullscreen-map"]')).toBeVisible()
+    await expect
+      .poll(() => requestPaths.filter((entry) => entry.startsWith('/api/v1/layers/discharge/cycles?')))
+      .toContain('/api/v1/layers/discharge/cycles?source=gfs')
+    expect(requestPaths.filter((entry) => entry.startsWith('/geo/'))).toEqual([])
+    expect(log.unmocked).toEqual([])
+  })
+})
+
 // #3504（owner ruling 2026-11-30 on #3495）：`best` / `compare` 已退役，旧链接按未知值回落默认源 GFS，
 // URL 归一掉 `source`，页面照常渲染、不报错。用带流域的 river-window 基线 mock：最小目录 mock 的
 // 流域清单为空，`m11-overview-empty` 会如实亮起，无法区分「回落正常」与「页面落空」。

@@ -4,13 +4,12 @@ from pathlib import Path
 
 import pytest
 
-from scripts.geo import build_national_domain_geo as domain_geo
 from scripts.geo import build_national_river_geo as river_geo
 
 
 @pytest.mark.parametrize(
     ("module", "filename"),
-    ((domain_geo, "domain.shp"), (river_geo, "river.shp")),
+    ((river_geo, "river.shp"),),
 )
 def test_model_package_discovery_maps_model_id_to_basin_name(
     tmp_path: Path,
@@ -30,7 +29,7 @@ def test_model_package_discovery_maps_model_id_to_basin_name(
 
 @pytest.mark.parametrize(
     ("module", "filename"),
-    ((domain_geo, "domain.shp"), (river_geo, "river.shp")),
+    ((river_geo, "river.shp"),),
 )
 def test_model_package_resolution_accepts_identical_source_variants(
     tmp_path: Path,
@@ -51,7 +50,7 @@ def test_model_package_resolution_accepts_identical_source_variants(
 
 @pytest.mark.parametrize(
     ("module", "filename"),
-    ((domain_geo, "domain.shp"), (river_geo, "river.shp")),
+    ((river_geo, "river.shp"),),
 )
 def test_model_package_resolution_refuses_distinct_versions(
     tmp_path: Path,
