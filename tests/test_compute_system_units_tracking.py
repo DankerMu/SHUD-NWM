@@ -1,8 +1,10 @@
-"""#3359: the compute hosts' system-level NWM files are tracked per host.
+"""#3359, #3517: the compute hosts' system-level NWM files are tracked per host.
 
 `infra/systemd/compute-system/<host>/` (`<host>` is `w3` or `w2`) holds byte-exact
 copies of the system-level files the compute role installed by hand, each at its
-absolute host path below the host directory. Next to each host directory,
+absolute host path below the host directory: the systemd units and drop-in, the
+`w2` tmpfiles.d entry, and the apt override that turns unattended upgrades off
+(#3517; identical on both hosts, one setting only). Next to each host directory,
 `<host>.sha256` is the list root on that host checks with
 `sha256sum -c --strict`: one `<64 lowercase hex>  <absolute path>` line per
 tracked file, LF line ends, nothing else, no path twice.
@@ -29,10 +31,13 @@ MOUNTS_ENSURE_FILES = (
     "/etc/systemd/system/nhms-mounts-ensure.timer",
 )
 SLURMD_DROPIN = "/etc/systemd/system/slurmd.service.d/10-nhms-mounts.conf"
+APT_OVERRIDE = "/etc/apt/apt.conf.d/99-nhms-no-unattended-upgrades"
 HOST_FILES = {
-    "w3": frozenset({*MOUNTS_ENSURE_FILES, SLURMD_DROPIN}),
-    "w2": frozenset({*MOUNTS_ENSURE_FILES, SLURMD_DROPIN, "/etc/tmpfiles.d/nwm-smt-off.conf"}),
+    "w3": frozenset({*MOUNTS_ENSURE_FILES, SLURMD_DROPIN, APT_OVERRIDE}),
+    "w2": frozenset({*MOUNTS_ENSURE_FILES, SLURMD_DROPIN, APT_OVERRIDE, "/etc/tmpfiles.d/nwm-smt-off.conf"}),
 }
+# The one line the apt override may hold besides `//` comments and blank lines.
+APT_OVERRIDE_SETTING = 'APT::Periodic::Unattended-Upgrade "0";'
 RUNS_PATH = "/scratch/frd_muziyao/nhms-prod/workspace/runs"
 W3_SLURMD_MOUNTS = ("/scratch/frd_muziyao", RUNS_PATH, "/ghdc/data")
 SECRET_NAME_SUFFIXES = ("TOKEN", "SECRET", "PASS", "PASSWORD")
@@ -146,6 +151,34 @@ def secret_assignment_violations(line: str) -> list[str]:
     ]
 
 
+def apt_override_problems(root: Path, hosts: tuple[str, ...] = ("w3", "w2")) -> list[str]:
+    """Problems with the hosts' copies of the apt override below ``root/<host>/``; each names the file.
+
+    The copies must be byte-identical, and apart from ``//`` comment lines and
+    blank lines each must hold exactly the line ``APT_OVERRIDE_SETTING``. Split
+    on LF only, so a CR or trailing whitespace on the setting line makes it
+    differ from that line.
+    """
+    problems = []
+    copies = {}
+    for host in hosts:
+        target = below(root / host, APT_OVERRIDE)
+        if not target.is_file():
+            problems.append(f"{host}:{APT_OVERRIDE}: missing")
+            continue
+        copies[host] = target.read_bytes()
+        settings = [
+            line
+            for line in copies[host].decode("utf-8", errors="replace").split("\n")
+            if line.strip() and not line.lstrip().startswith("//")
+        ]
+        if settings != [APT_OVERRIDE_SETTING]:
+            problems.append(f"{host}:{APT_OVERRIDE}: settings {settings!r}, expected only {APT_OVERRIDE_SETTING!r}")
+    if len(set(copies.values())) > 1:
+        problems.append(f"{APT_OVERRIDE}: the copies of {', '.join(sorted(copies))} differ")
+    return problems
+
+
 def host_entries(host: str) -> list[tuple[str, str]]:
     entries, _ = parse_checksum_list(list_path(host).read_bytes())
     return entries
@@ -187,6 +220,10 @@ def test_mounts_ensure_copies_are_identical_on_both_hosts() -> None:
         w3_copy, w2_copy = (below(COMPUTE_SYSTEM_DIR / host, path) for host in ("w3", "w2"))
 
         assert w3_copy.read_bytes() == w2_copy.read_bytes(), path
+
+
+def test_apt_override_copies_are_identical_and_only_turn_unattended_upgrades_off() -> None:
+    assert apt_override_problems(COMPUTE_SYSTEM_DIR) == []
 
 
 def test_each_slurmd_dropin_requires_the_runs_mount() -> None:
@@ -306,6 +343,62 @@ def test_coverage_names_an_unlisted_file_and_a_listed_file_that_does_not_exist(t
     assert on_disk == {"/etc/tmpfiles.d/listed.conf", "/etc/tmpfiles.d/unlisted.conf"}
     listed = frozenset({"/etc/tmpfiles.d/listed.conf", "/etc/tmpfiles.d/absent.conf"})
     assert list_coverage(listed, on_disk) == (["/etc/tmpfiles.d/unlisted.conf"], ["/etc/tmpfiles.d/absent.conf"])
+
+
+def _apt_override_scratch(tmp_path: Path) -> Path:
+    """Copies of the two tracked host directories below ``tmp_path``; the apt rule holds on them unchanged."""
+    for host in ("w3", "w2"):
+        shutil.copytree(COMPUTE_SYSTEM_DIR / host, tmp_path / host)
+    assert apt_override_problems(tmp_path) == []
+    return tmp_path
+
+
+def test_apt_override_rule_names_the_file_for_anything_but_the_one_setting(tmp_path: Path) -> None:
+    replacements = [
+        b'"0";\nAPT::Periodic::Update-Package-Lists "0";\n',  # a second setting
+        b'"1";\n',  # the value changed
+        b'"0";\nAPT::Periodic::Unattended-Upgrade "0";\n',  # the setting twice
+        b'"0"; // off\n',  # something after the setting on its line
+    ]
+    for number, new in enumerate(replacements):
+        root = _apt_override_scratch(tmp_path / str(number))
+        for host in ("w3", "w2"):
+            target = below(root / host, APT_OVERRIDE)
+            data = target.read_bytes()
+            assert data.count(b'"0";\n') == 1
+            target.write_bytes(data.replace(b'"0";\n', new))
+
+        problems = apt_override_problems(root)
+
+        # Both copies changed the same way, so only the settings rule fires, once per host.
+        assert [problem.split(": settings ")[0] for problem in problems] == [
+            f"w3:{APT_OVERRIDE}",
+            f"w2:{APT_OVERRIDE}",
+        ], new
+
+
+def test_apt_override_rule_names_copies_that_differ_only_in_a_comment(tmp_path: Path) -> None:
+    root = _apt_override_scratch(tmp_path)
+    target = below(root / "w2", APT_OVERRIDE)
+    target.write_bytes(b"// w2 only\n" + target.read_bytes())
+
+    assert apt_override_problems(root) == [f"{APT_OVERRIDE}: the copies of w2, w3 differ"]
+
+
+def test_apt_override_rule_names_a_missing_copy(tmp_path: Path) -> None:
+    root = _apt_override_scratch(tmp_path)
+    below(root / "w3", APT_OVERRIDE).unlink()
+
+    assert apt_override_problems(root) == [f"w3:{APT_OVERRIDE}: missing"]
+
+
+def test_apt_override_rule_accepts_comments_and_blank_lines_only_around_the_setting(tmp_path: Path) -> None:
+    for host in ("w3", "w2"):
+        target = below(tmp_path / host, APT_OVERRIDE)
+        target.parent.mkdir(parents=True)
+        target.write_bytes(f"// one\n\n   // two\n{APT_OVERRIDE_SETTING}\n\n".encode())
+
+    assert apt_override_problems(tmp_path) == []
 
 
 def test_requires_mounts_for_reads_whole_paths_in_unit_only() -> None:
