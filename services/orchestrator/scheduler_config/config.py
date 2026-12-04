@@ -57,6 +57,44 @@ _DB_FREE_CANONICAL_RAW_AUTHORITY_ENV = "NHMS_OBJECT_STORE_COPYBACK_ROOT"
 # The highest aggregate Slurm array concurrency bound a --repair-missing-forcing
 # run accepts: the production bound (#3344). Not the code default of the bound.
 _REPAIR_MAX_SLURM_ARRAY_CONCURRENCY_BOUND = 64
+CYCLE_LAG_HOURS_ENV = "NHMS_SCHEDULER_CYCLE_LAG_HOURS"
+
+
+def cycle_lag_hours_env_key(source_id: str) -> str:
+    """The env key of one source's own cycle lag (#3519): the shared key plus ``_<SOURCE upper>``."""
+
+    return f"{CYCLE_LAG_HOURS_ENV}_{str(source_id).strip().upper()}"
+
+
+def _validated_cycle_lag_hours_by_source(
+    raw: Mapping[str, Any] | None,
+    *,
+    sources: tuple[str, ...],
+    cycle_lag_hours: Any,
+) -> dict[str, int]:
+    """Per-source lags keyed by the configured source id, never clamped (#3519).
+
+    Runs before the shared lag's clamp: a per-source value must lie in
+    ``0..shared`` as configured, so a smaller lag only moves that source's
+    window upper edge and every bound derived from the shared lag stays put.
+    """
+
+    configured = {source_id.upper(): source_id for source_id in sources}
+    shared = int(cycle_lag_hours)
+    validated: dict[str, int] = {}
+    for key, value in dict(raw or {}).items():
+        env_key = cycle_lag_hours_env_key(key)
+        source_id = configured.get(str(key).strip().upper())
+        if source_id is None:
+            raise ValueError(f"{env_key} names a source that is not configured")
+        if source_id in validated:
+            raise ValueError(f"{env_key} is given more than once")
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise ValueError(f"{env_key} must be an integer")
+        if not 0 <= value <= shared:
+            raise ValueError(f"{env_key} must be between 0 and {CYCLE_LAG_HOURS_ENV} ({shared})")
+        validated[source_id] = value
+    return validated
 
 def _repair_missing_forcing_cycle_time(value: datetime | str | None) -> datetime | None:
     if value in (None, ""):
@@ -167,6 +205,9 @@ class ProductionSchedulerConfig:
     )
     lookback_hours: int = _scheduler.DEFAULT_LOOKBACK_HOURS
     cycle_lag_hours: int = _scheduler.DEFAULT_CYCLE_LAG_HOURS
+    # #3519: a source's own lag, never above the shared one; empty = every
+    # source uses ``cycle_lag_hours``. Plain field: only the CLI reads the env.
+    cycle_lag_hours_by_source: Mapping[str, int] = field(default_factory=dict)
     max_cycles_per_source: int = _scheduler.DEFAULT_MAX_CYCLES_PER_SOURCE
     backfill_enabled: bool = field(default_factory=lambda: _scheduler._env_flag("NHMS_SCHEDULER_BACKFILL_ENABLED"))
     model_ids: tuple[str, ...] = ()
@@ -443,6 +484,15 @@ class ProductionSchedulerConfig:
         if lookback_hours > _scheduler.MAX_LOOKBACK_HOURS:
             raise ValueError(f"production scheduler lookback_hours exceeds limit {_scheduler.MAX_LOOKBACK_HOURS}")
         object.__setattr__(self, "lookback_hours", lookback_hours)
+        object.__setattr__(
+            self,
+            "cycle_lag_hours_by_source",
+            _validated_cycle_lag_hours_by_source(
+                self.cycle_lag_hours_by_source,
+                sources=sources,
+                cycle_lag_hours=self.cycle_lag_hours,
+            ),
+        )
         object.__setattr__(self, "cycle_lag_hours", max(int(self.cycle_lag_hours), 0))
         max_cycles_per_source = int(self.max_cycles_per_source)
         if max_cycles_per_source < 1:
@@ -630,6 +680,11 @@ class ProductionSchedulerConfig:
     @property
     def db_free_required(self) -> bool:
         return self.scheduler_db_free_required
+
+    def cycle_lag_hours_for(self, source_id: str) -> int:
+        """The lag deciding ``source_id``'s window upper edge; the shared lag when it has none of its own."""
+
+        return self.cycle_lag_hours_by_source.get(source_id, self.cycle_lag_hours)
 
     def _normalize_scheduler_backend_fields(self) -> None:
         for attr, _env, _legacy_default in _DB_FREE_SELECTOR_SPECS:

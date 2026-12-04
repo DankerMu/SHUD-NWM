@@ -218,7 +218,9 @@ receipt 字段：`evidence_root`（**实际扫描的** root，按上面那条自
   1. **时间窗**：`0` 断言的是「这趟 pass 在**它自己的**时间窗
      `[cycle_window.start_time_utc, cycle_window.end_time_utc]` 内没有待办」。窗口止于 pass 时刻往前
      `cycle_lag_hours`、再往前跨 `lookback_hours`；生产值以 `infra/env/compute.scheduler-dbfree.env.example`
-     为准（#3225 起 lookback 32 h、lag 10 h），即比 lag 更新的 cycle 不落在任何窗口里。仓内
+     为准（#3225 起 lookback 32 h、lag 10 h），即比 lag 更新的 cycle 不落在任何窗口里。某个来源设了
+     自己的 lag 时（evidence 有 `cycle_window.cycle_lag_hours_by_source`，#3519），该来源实际看到
+     `end_time_utc` 之后、直到它自己那条边的 cycle；记录的窗口仍按共享 lag，只会少报、不会多报。仓内
      不存在可比的「完整时间窗」权威（生产值与代码默认 lookback 24 并不一致），所以窗口宽度本身不判
      收窄，只有零宽那个退化值判。
   2. **单槽**：backfill 腿每源每趟只求值**最旧的一个**未完成 cycle

@@ -92,6 +92,9 @@ class SchedulerConfigLike(Protocol):
     candidate_state_job_limit: int
     candidate_state_event_limit: int
 
+    def cycle_lag_hours_for(self, source_id: str) -> int:
+        raise NotImplementedError
+
 
 class SchedulerModelLike(Protocol):
     model_id: str
@@ -726,17 +729,28 @@ def discover_cycles(
             evidence.append(source_evidence)
             continue
 
+        # #3519: a source with its own (smaller) lag gets a later upper edge on
+        # the same grid; the lower edge stays the shared one, so its window only
+        # gains newer cycles. No own lag -> the shared edge, no extra floor call.
+        source_end_time = end_time
+        source_cycle_lag_hours = context.config.cycle_lag_hours_for(source_id)
+        if source_cycle_lag_hours != context.config.cycle_lag_hours:
+            source_end_time = context.floor_to_source_cycle_boundary(
+                started_at - timedelta(hours=source_cycle_lag_hours),
+                context.config.sources,
+            )
         source_window_provider = context.discover_source_window_provider or discover_source_window
         discoveries = source_window_provider(
             adapter,
             source_id=source_id,
             start_time=start_time,
-            end_time=end_time,
+            end_time=source_end_time,
         )
         discoveries = [
             discovery
             for discovery in discoveries
-            if discovery.source_id == source_id and start_time <= _ensure_utc(discovery.cycle_time) <= end_time
+            if discovery.source_id == source_id
+            and start_time <= _ensure_utc(discovery.cycle_time) <= source_end_time
         ]
         discoveries, disallowed = _filter_allowed_cycle_hours(
             discoveries,

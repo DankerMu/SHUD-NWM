@@ -160,6 +160,7 @@ class SchedulerEvidenceWriteError(OSError):
 
 class SchedulerEvidenceConfig(Protocol):
     cycle_lag_hours: int
+    cycle_lag_hours_by_source: Mapping[str, int]
     lookback_hours: int
     dry_run: bool
     model_ids: Sequence[str]
@@ -273,6 +274,17 @@ class SchedulerEvidenceWriteContext:
     evidence_write_error_payload: Callable[..., dict[str, Any]] | None = None
 
 
+def _cycle_lag_hours_by_source_evidence(config: SchedulerEvidenceConfig) -> dict[str, Any]:
+    """#3519: the sources with their own lag, next to the shared one; nothing when there are none.
+
+    The shared ``cycle_lag_hours`` and the window it gives stay what they were;
+    a source listed here is examined up to its own, later upper edge.
+    """
+
+    by_source = dict(config.cycle_lag_hours_by_source)
+    return {"cycle_lag_hours_by_source": by_source} if by_source else {}
+
+
 def base_evidence(
     config: SchedulerEvidenceConfig,
     pass_id: str,
@@ -312,6 +324,7 @@ def base_evidence(
             "end_time_utc": _format_utc(end_time),
             "lookback_hours": config.lookback_hours,
             "cycle_lag_hours": config.cycle_lag_hours,
+            **_cycle_lag_hours_by_source_evidence(config),
             "max_cycles_per_source": config.max_cycles_per_source,
         },
         "operator_filters": dict(operator_filters),
@@ -927,6 +940,7 @@ def scheduler_runtime_config_evidence(config: SchedulerEvidenceConfig) -> dict[s
         "basin_ids": list(config.basin_ids),
         "lookback_hours": config.lookback_hours,
         "cycle_lag_hours": config.cycle_lag_hours,
+        **_cycle_lag_hours_by_source_evidence(config),
         "max_cycles_per_source": config.max_cycles_per_source,
         "retry_limit": config.retry_limit,
         "concurrent_submit_bound": config.concurrent_submit_bound,

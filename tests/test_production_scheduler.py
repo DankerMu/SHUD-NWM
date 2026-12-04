@@ -62430,6 +62430,11 @@ _SCOPE_DIMENSION_DISPOSITIONS: dict[str, str] = {
     "runtime_config.sources": _SCOPE_DIMENSION_NOT_A_SCOPE_DIMENSION,  # copy of the top-level sources
     "runtime_config.lookback_hours": _SCOPE_DIMENSION_NOT_A_SCOPE_DIMENSION,  # copy of cycle_window.lookback_hours
     "runtime_config.cycle_lag_hours": _SCOPE_DIMENSION_NOT_A_SCOPE_DIMENSION,  # copy of cycle_window.cycle_lag_hours
+    # #3519: a source's own lag is never above the shared one and keeps the shared
+    # lower edge, so it only widens that source's window past ``end_time_utc``; it
+    # can not narrow what a pass looked at.  Published only when a source has one.
+    "cycle_window.cycle_lag_hours_by_source": _SCOPE_DIMENSION_NOT_A_SCOPE_DIMENSION,
+    "runtime_config.cycle_lag_hours_by_source": _SCOPE_DIMENSION_NOT_A_SCOPE_DIMENSION,  # copy of cycle_window's
     "runtime_config.max_cycles_per_source": _SCOPE_DIMENSION_NOT_A_SCOPE_DIMENSION,  # copy of cycle_window's
     "runtime_config.model_ids": _SCOPE_DIMENSION_NOT_A_SCOPE_DIMENSION,  # copy of operator_filters.model_ids
     "runtime_config.basin_ids": _SCOPE_DIMENSION_NOT_A_SCOPE_DIMENSION,  # copy of operator_filters.basin_ids
@@ -62620,7 +62625,7 @@ class _ScopeDimensionRegistry(FakeRegistry):
 def _scope_dimension_payloads(monkeypatch: Any, tmp_path: Path) -> list[dict[str, Any]]:
     """One real ``run_once()`` per leg that writes a different set of keys.
 
-    Three legs, because the union of what the legs publish is the closure
+    Four legs, because the union of what the legs publish is the closure
     authority and a leg nobody opens is a key nobody sees:
 
       * ``backfill`` publishes three sub-keys when it is enabled and one when it
@@ -62650,7 +62655,7 @@ def _scope_dimension_payloads(monkeypatch: Any, tmp_path: Path) -> list[dict[str
     narrower fixture leaves those three keys unpublished, and annotating them as
     "the double can not reach this" would have been a hand-written excuse in the
     middle of the one test whose whole job is to stop hand-written lists.  All
-    three legs still terminate in an EVALUATING status, which is what makes their
+    four legs still terminate in an EVALUATING status, which is what makes their
     key set the closure authority (the caller asserts it).
     """
 
@@ -62678,6 +62683,15 @@ def _scope_dimension_payloads(monkeypatch: Any, tmp_path: Path) -> list[dict[str
             "log_root": log_root,
             "slurm_env": {"NHMS_PROFILE": "prod/gfs_00", "NHMS_RUN_LABEL": "prod_gfs_00"},
             "slurm_job_type_templates": dict(DEFAULT_JOB_TYPE_TEMPLATES),
+        },
+        # #3519: ``cycle_lag_hours_by_source`` is published only when a source has
+        # its own lag.  Shared 2 / gfs 1 keep the 06:00Z cycle in both windows at
+        # 12:00Z (the per-source lag may not exceed the shared one).
+        {
+            "backfill_enabled": True,
+            "slurm_execution_enabled": False,
+            "cycle_lag_hours": 2,
+            "cycle_lag_hours_by_source": {"gfs": 1},
         },
     )
 

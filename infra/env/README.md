@@ -187,6 +187,11 @@ Notes:
   values change nothing; drop those two keys at
   the next edit of those two host files, and read the scheduler's lag and
   lookback from `compute.scheduler-dbfree.env` (`#3233`).
+- A per-source lag `NHMS_SCHEDULER_CYCLE_LAG_HOURS_<SOURCE>` (#3519, optional) belongs only in
+  `compute.scheduler-dbfree.env`: a whole number from 0 up to `NHMS_SCHEDULER_CYCLE_LAG_HOURS`, anything else
+  stops the scheduler. It moves only that source's window upper edge; every retention and prune bound derived from
+  the lag keeps the shared key. The one deadline that follows the upper edge is the recalibration rollout's publish
+  deadline (the smallest lag among the sources; `docs/runbooks/production-ops/recalibration-and-archive.md`).
 - 部署的单元体与 drop-in 的逐字节副本在 `infra/systemd/node22/`（`MANIFEST.json`，收据
   `docs/runbooks/receipts/2026-10-16-node22-live-units-snapshot.md`、
   `docs/runbooks/receipts/2026-11-26-w3-gateway-runtime-path-dropin-snapshot.md` 与

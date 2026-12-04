@@ -123,7 +123,9 @@ systemctl --user start nhms-compute-scheduler.timer
   时刻与窗口时长。
   - 界限只是 lookback，不加 `NHMS_SCHEDULER_CYCLE_LAG_HOURS`：每趟的候选窗口止于「当前时刻 − lag」、跨度是
     lookback（`services/orchestrator/scheduler_discovery.py` 的 `discover_cycles`）。lag 只把窗口整体后移，
-    不让它变宽。
+    不让它变宽。来源设了自己的 lag（#3519）时，只是该来源的窗口在新的一端多出 cycle：上沿按 cycle 网格
+    取整，所以是整个 cycle 地多（lag 差不超过一个 cycle 步长时至多一个，生产网格下即 12 h），
+    下沿不动，这条界限不变。
   - 不照抄数字：模板 `infra/env/compute.scheduler-dbfree.env.example` 自 2026-09-22 起是 32；生效值由上面
     代码块开头、停 timer 之前的那条 `grep` 读出。
 - 重启后首个 pass 对窗口内结束作业做 reconcile 是**预期**事件，不是故障。
@@ -155,7 +157,8 @@ curl -s -o /dev/null -D - "http://127.0.0.1:8080/api/v1/precip/$S/$CYCLE/$VT.png
 `cycles` 端点与盘上镜像**同时**停在同一个周期，说明不是镜像断链，而是上游没产出。
 这时不要回填（没有源可填），去查计算控制主机上 `nhms-compute-scheduler` 的 pass 日志与 `.err`：
 `cycle_lag_hours`（生产值见 `infra/env/compute.scheduler-dbfree.env.example`，#3225 起为 10；代码默认 0）
-决定一个新周期最早什么时候进入候选窗口，未到窗口不产出是正常的；进了窗口但 raw 数据未齐的周期会被推迟到数据齐后的
+决定一个新周期最早什么时候进入候选窗口（来源设了自己的
+`NHMS_SCHEDULER_CYCLE_LAG_HOURS_<SOURCE>` 时按该来源的值，#3519），未到窗口不产出是正常的；进了窗口但 raw 数据未齐的周期会被推迟到数据齐后的
 第一趟 pass，同样不是故障。
 
 ## 6. 已知边界
