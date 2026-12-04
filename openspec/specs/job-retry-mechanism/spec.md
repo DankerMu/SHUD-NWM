@@ -1124,19 +1124,18 @@ drive the retry decision it was written to request.
 
 ### Requirement: Forcing provenance SHALL be read through aligned witnessed tiers with a visible source
 
-The DB-free journal read paths SHALL resolve forcing provenance for the same (source, cycle, model) identically: the candidate-state read SHALL apply the same journal-direct-file fallback the forcing-context read already applies when the journal row is absent, materializing the recovered provenance into the candidate state, and both reads SHALL agree on the recovered forcing version identity, with URI values in the candidate-state read subject to the public-read redaction boundary (a redacted URI is the documented placeholder, not a read disagreement, and downstream decision logic treats it as a withheld — not probeable — reference). Every consumer-visible provenance record SHALL carry a source marker naming the tier that produced it (journal row, journal direct file, or object-store sidecar; absent when no tier yielded a witness), so an operator can distinguish a missing journal row from a missing package. When no witnessed tier yields provenance, the reads SHALL report the absence honestly (null provenance, absent source marker) and SHALL NOT fabricate a synthetic provenance record on the recovery path.
+The DB-free candidate-state read SHALL resolve forcing provenance for a (source, cycle, model) through the journal tiers in order: when the journal row is absent it SHALL fall back to the journal direct file, materializing the recovered provenance into the candidate state, and the recovered forcing version identity SHALL be the one the direct file records (the separate forcing-context read that applied the same fallback was removed by #3508, so the candidate-state read is the only consumer of the direct file), with URI values in the candidate-state read subject to the public-read redaction boundary (a redacted URI is the documented placeholder, not a disagreement with the direct file, and downstream decision logic treats it as a withheld — not probeable — reference). Every consumer-visible provenance record SHALL carry a source marker naming the tier that produced it (journal row, journal direct file, or object-store sidecar; absent when no tier yielded a witness), so an operator can distinguish a missing journal row from a missing package. When no witnessed tier yields provenance, the read SHALL report the absence honestly (null provenance, absent source marker) and SHALL NOT fabricate a synthetic provenance record on the recovery path.
 
-#### Scenario: Candidate state applies the direct-file fallback the context read already has
+#### Scenario: Candidate state applies the direct-file fallback
 
 - **WHEN** the journal has no forcing-version row for a cycle but the
   journal direct file for that (source, cycle, model) exists
 - **THEN** the candidate state materializes the direct-file provenance
-  (marked with the direct-file source) and the forcing-context read
-  and the candidate-state read return the same forcing version
-  identity, with the package URI in the candidate-state read subject
-  to the public-read redaction boundary (a redaction placeholder there
-  is the documented boundary value, not a disagreement between the two
-  reads)
+  (marked with the direct-file source), its forcing version identity
+  is the one the direct file records, and the package URI in the
+  candidate-state read is subject to the public-read redaction
+  boundary (a redaction placeholder there is the documented boundary
+  value, not a disagreement with the direct file)
 
 #### Scenario: Both journal tiers empty yields honest null
 

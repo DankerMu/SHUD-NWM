@@ -62,8 +62,6 @@ from services.orchestrator.chain_source_cycle import (
     _pipeline_job_truth_sort_key,
 )
 from services.orchestrator.chain_types import (
-    ForcingContext,
-    ModelContext,
     OrchestratorError,
 )
 from services.orchestrator.file_journal_candidates import (
@@ -75,7 +73,6 @@ from services.orchestrator.file_journal_candidates import (
     _accepted_submit_source_cycle_from_job_id,
     _blocked_query_job,
     _blocked_query_job_fault,
-    _blocked_stage_status,
     _candidate_row_self_bound_identity,
     _candidate_scoped_forecast_cycle,
     _cohort_member_row_view,
@@ -120,7 +117,6 @@ from services.orchestrator.file_journal_candidates import (
     _strip_redaction_placeholders,
 )
 from services.orchestrator.file_journal_cohort import _FileJournalCohortMixin
-from services.orchestrator.file_journal_context import _forcing_context_from_mapping, _model_context_from_mapping
 from services.orchestrator.file_journal_events import _FileJournalEventsMixin
 from services.orchestrator.file_journal_operator import _FileJournalOperatorMixin
 from services.orchestrator.file_journal_paths import (
@@ -132,7 +128,6 @@ from services.orchestrator.file_journal_paths import (
     _cycle_read_source_segments,
     _cycle_source_discovery_from_segment,
     _CycleSourceDiscovery,
-    _explicit_record_model_id,
     _iter_discovered_files,
     _journal_identity_from_path,
     _journal_segment_name,
@@ -671,7 +666,6 @@ __all__ = (
     "_accepted_submit_source_cycle_from_job_id",
     "_blocked_query_job",
     "_blocked_query_job_fault",
-    "_blocked_stage_status",
     "_bounded_cohort_members",
     "_cohort_run_ids_excluding_model",
     "_complete_cohort_members_by_run",
@@ -2048,19 +2042,17 @@ class FileOrchestrationJournalRepository(
     ) -> dict[str, Any] | None:
         """Resolve candidate-state forcing provenance across the journal read tiers.
 
-        ``find_forcing_context`` already falls back to the journal direct file
-        (``<root>/forcing/<source>/<cycle>/<model>.json``) when the row tier is
-        empty; the candidate-state read must agree with it, otherwise the
-        downstream artifact guard sees ``forcing_version: null`` for a cycle whose
-        provenance IS on disk and demotes a recoverable candidate to a missing
-        package (#1203).  The recovered mapping is a SHALLOW COPY carrying a
+        When the row tier is empty the read falls back to the journal direct file
+        (``<root>/forcing/<source>/<cycle>/<model>.json``); without that fallback
+        the downstream artifact guard would see ``forcing_version: null`` for a
+        cycle whose provenance IS on disk and demote a recoverable candidate to a
+        missing package (#1203).  The recovered mapping is a SHALLOW COPY carrying a
         ``forcing_version_source`` marker so an operator can tell the tiers apart;
         ``rows`` is never mutated.
 
-        Error semantics deliberately diverge from ``find_forcing_context``: that
-        read is an explicit query whose caller wants the truth, so it raises.  This
-        one is a bulk per-candidate derivation, so a single corrupt direct file
-        degrades to "no witness" instead of failing the whole scheduler pass.
+        ``_forcing_context`` raises on a corrupt direct file; this read is a bulk
+        per-candidate derivation, so a single corrupt direct file degrades to "no
+        witness" instead of failing the whole scheduler pass.
         """
 
         if row is not None:
@@ -2072,39 +2064,6 @@ class FileOrchestrationJournalRepository(
         if direct is None:
             return None
         return {**dict(direct), "forcing_version_source": "direct"}
-
-    def load_model_context(self, model_id: str) -> ModelContext:
-        try:
-            model_context = self._model_context(model_id)
-            if model_context is None:
-                raise OrchestratorError("MODEL_NOT_FOUND", f"model context not found in file journal: {model_id}")
-            return _model_context_from_mapping(model_context, model_id=model_id)
-        except FileOrchestrationJournalError as error:
-            raise OrchestratorError(
-                "FILE_JOURNAL_READ_BLOCKED",
-                f"model context blocked by file journal state: {error.reason}",
-            ) from error
-
-    def find_forcing_context(self, *, source_id: str, cycle_time: datetime, model_id: str) -> ForcingContext:
-        try:
-            canonical_source_id = _normalize_file_source_id(source_id, field="source_id")
-            rows = self._cycle_rows(source_id=canonical_source_id, cycle_time=cycle_time, model_id=model_id)
-            if rows.forcing_version is None:
-                forcing_context = self._forcing_context(
-                    source_id=canonical_source_id,
-                    cycle_time=cycle_time,
-                    model_id=model_id,
-                )
-            else:
-                forcing_context = rows.forcing_version
-            if forcing_context is None:
-                return ForcingContext(None, None)
-            return _forcing_context_from_mapping(forcing_context)
-        except FileOrchestrationJournalError as error:
-            raise OrchestratorError(
-                "FILE_JOURNAL_READ_BLOCKED",
-                f"forcing context blocked by file journal state: {error.reason}",
-            ) from error
 
     def query_candidate_state(self, idempotency_key: str) -> dict[str, Any] | None:
         # Derivation runs OUTSIDE the blocked-row handler on purpose: an
@@ -4689,34 +4648,6 @@ class FileOrchestrationJournalRepository(
             include_direct=include_direct,
         )
 
-    def _model_context(self, model_id: str) -> dict[str, Any] | None:
-        payload = self._read_optional_json(self.root / "models" / f"{_safe_segment(model_id)}.json")
-        if payload is not None:
-            return self._validated_direct_model_context_record(payload, expected_model_id=model_id)
-        for latest in _iter_regular_json_files(
-            self.root / "latest",
-            root=self.root,
-            recursive=True,
-            max_files=self.max_files,
-            max_depth=self.max_depth,
-        ):
-            view = self._read_optional_json(latest)
-            if view is None:
-                continue
-            source_id, cycle_time, latest_model_id = _latest_identity_from_path(latest, root=self.root)
-            rows = _CycleRows()
-            self._apply_latest_view(
-                rows,
-                view,
-                source_id=source_id,
-                cycle_time=cycle_time,
-                expected_model_id=latest_model_id,
-            )
-            model_context = rows.model_context
-            if model_context is not None and str(model_context.get("model_id") or "") == model_id:
-                return model_context
-        return None
-
     def _forcing_context(self, *, source_id: str, cycle_time: datetime, model_id: str) -> dict[str, Any] | None:
         path = (
             self.root
@@ -4734,34 +4665,6 @@ class FileOrchestrationJournalRepository(
                 model_id=model_id,
             )
         return None
-
-    def _validated_direct_model_context_record(
-        self,
-        record: Mapping[str, Any],
-        *,
-        expected_model_id: str,
-    ) -> dict[str, Any]:
-        _require_schema(record, FILE_ORCHESTRATION_JOURNAL_SCHEMA_VERSION)
-        payload = _payload_or_record_payload(record)
-        record_type = _record_type(record, payload)
-        if record_type != "model_context":
-            raise FileOrchestrationJournalError(
-                "file_journal_record_type_mismatch",
-                field="record_type",
-                evidence={"expected": "model_context", "actual": record_type[:80]},
-            )
-        _require_record_payload_identity_match(record_type, record, payload)
-        record_model_id = _explicit_record_model_id(record, payload)
-        if record_model_id in (None, ""):
-            raise FileOrchestrationJournalError("file_journal_missing_identity", field="model_id")
-        if record_model_id != expected_model_id:
-            raise FileOrchestrationJournalError(
-                "file_journal_model_mismatch",
-                field="model_id",
-                evidence={"expected": expected_model_id, "actual": record_model_id[:80]},
-            )
-        _validate_model_context_identity(payload, model_id=expected_model_id)
-        return payload
 
     def _validated_direct_forcing_context_record(
         self,

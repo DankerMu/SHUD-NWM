@@ -49,18 +49,6 @@ class ModelContext:
 
 
 @dataclass(frozen=True)
-class ForcingContext:
-    forcing_version_id: str | None
-    forcing_package_uri: str | None
-    start_time: datetime | None = None
-    end_time: datetime | None = None
-    source_id: str | None = None
-    max_lead_hours: int | None = None
-    forcing_package_manifest_uri: str | None = None
-    forcing_package_manifest_checksum: str | None = None
-
-
-@dataclass(frozen=True)
 class InitialStateSelection:
     state_id: str | None
     state_uri: str | None
@@ -243,7 +231,6 @@ __all__ = [
     "CycleOrchestrationContext",
     "DisplayLogPublication",
     "DisplayLogPublicationAttempt",
-    "ForcingContext",
     "InitialStateSelection",
     "ModelContext",
     "ModelRunAssembly",

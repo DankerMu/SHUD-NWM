@@ -894,7 +894,6 @@ def test_chain_type_exports_preserve_legacy_identity_and_dataclass_contracts() -
     type_names = [
         "StageDefinition",
         "ModelContext",
-        "ForcingContext",
         "InitialStateSelection",
         "StageRunResult",
         "PipelineResult",
@@ -955,20 +954,6 @@ def test_chain_type_exports_preserve_legacy_identity_and_dataclass_contracts() -
                 ("model_package_uri", "required"),
                 ("output_segment_count", None),
                 ("model_package_checksum", None),
-            ],
-        ),
-        "ForcingContext": (
-            True,
-            True,
-            [
-                ("forcing_version_id", "required"),
-                ("forcing_package_uri", "required"),
-                ("start_time", None),
-                ("end_time", None),
-                ("source_id", None),
-                ("max_lead_hours", None),
-                ("forcing_package_manifest_uri", None),
-                ("forcing_package_manifest_checksum", None),
             ],
         ),
         "InitialStateSelection": (
@@ -1184,7 +1169,6 @@ def test_chain_stage_catalog_type_compat_reexports_match_owner_modules() -> None
         "CycleOrchestrationContext",
         "DisplayLogPublication",
         "DisplayLogPublicationAttempt",
-        "ForcingContext",
         "InitialStateSelection",
         "ModelContext",
         "ModelRunAssembly",
@@ -9802,8 +9786,6 @@ def test_chain_persistence_repository_compat_repository_retention_classification
     expected_protocol_method_names = (
         "has_active_orchestration",
         "has_active_pipeline",
-        "load_model_context",
-        "find_forcing_context",
         "ensure_forecast_cycle",
         "create_hydro_run_from_basin",
         "update_hydro_run_status",
@@ -9819,7 +9801,6 @@ def test_chain_persistence_repository_compat_repository_retention_classification
         "query_pipeline_job_by_slurm_id",
         "insert_pipeline_event",
         "update_forecast_cycle_status",
-        "list_stage_statuses",
     )
 
     assert legacy_chain.OrchestratorRepository.__module__ == legacy_chain.__name__

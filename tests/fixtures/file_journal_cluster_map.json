@@ -17,7 +17,6 @@
       "_accepted_submit_source_cycle_from_job_id",
       "_blocked_query_job",
       "_blocked_query_job_fault",
-      "_blocked_stage_status",
       "_candidate_row_self_bound_identity",
       "_candidate_scoped_forecast_cycle",
       "_cohort_member_row_view",
@@ -73,17 +72,6 @@
     ],
     "cohort": [
       "_FileJournalCohortMixin"
-    ],
-    "context": [
-      "_fallback_value",
-      "_forcing_context_from_mapping",
-      "_lineage_mapping",
-      "_model_context_from_mapping",
-      "_optional_datetime",
-      "_optional_int",
-      "_optional_str",
-      "_required_context_str",
-      "_required_int"
     ],
     "events": [
       "_FileJournalEventsMixin"
@@ -204,7 +192,6 @@
       "_cycle_read_source_segment",
       "_cycle_read_source_segments",
       "_cycle_source_discovery_from_segment",
-      "_explicit_record_model_id",
       "_iter_discovered_files",
       "_iter_retention_surface_files",
       "_journal_identity_from_path",
@@ -286,10 +273,7 @@
     "replay": [
       "_REPLAY_ORDER_FIELD",
       "_REPLAY_SEQUENCE_FIELD",
-      "_STAGE_STATUS_ORDER",
-      "_UNKNOWN_STAGE_STATUS_ORDER",
       "_db_compatible_pipeline_job_order_key",
-      "_db_compatible_stage_status_order_key",
       "_decode_mapping",
       "_decode_mapping_prevalidated",
       "_dedupe_events",

@@ -47,6 +47,7 @@ from tests.test_file_orchestration_journal import (
     _dt,
     _populate_narrowing_journal,
     _released_identity_blocked_master,
+    _write_json,
 )
 
 #: The two static pins below read repository files, so they must not depend on
@@ -223,21 +224,26 @@ def test_blocked_row_stays_in_flight_for_every_scheduling_guard(tmp_path: Path) 
     assert budgeted._pipeline_job_conflicts_unlocked(conflicting) is True
 
 
-def test_the_three_sibling_blocked_sentinels_keep_their_own_vocabulary(tmp_path: Path) -> None:
+def test_the_two_sibling_blocked_sentinels_keep_their_own_vocabulary(tmp_path: Path) -> None:
     """Design D7a: only ``_blocked_query_job`` changes, and deliberately so.
 
     ``_file_journal_blocked_candidate_state``'s ``pipeline_status`` feeds the
     ALLOWLIST ``ACTIVE_PIPELINE_STATUSES``, so a new literal there would flip
-    the db-free scheduler from fail-closed to fail-open.  The other two are
-    projections whose consumers adjudicate on different allowlists again.
+    the db-free scheduler from fail-closed to fail-open.  The other one, the
+    blocked row of the active scheduler-job listing, is a projection whose
+    consumers adjudicate on a different allowlist again.
     """
 
     from services.orchestrator.scheduler_state_types import ACTIVE_PIPELINE_STATUSES
 
     error = FileOrchestrationJournalError("file_journal_unreadable", field="journal")
 
-    stage_status = journal_module._blocked_stage_status(
-        error,
+    journal_root = tmp_path / "journal"
+    _write_json(
+        journal_root / "latest" / "gfs" / "2026062800" / "model_a.json",
+        {"schema_version": "wrong", "source_id": "gfs", "cycle_time": _NARROWED_CYCLE.isoformat()},
+    )
+    active_listing = FileOrchestrationJournalRepository(journal_root).active_slurm_jobs(
         source_id="gfs",
         cycle_time=_NARROWED_CYCLE,
         model_id="model_a",
@@ -255,7 +261,8 @@ def test_the_three_sibling_blocked_sentinels_keep_their_own_vocabulary(tmp_path:
         event_limit=10,
     )
 
-    assert stage_status["status"] == "running"
+    assert [row["job_id"] for row in active_listing] == ["file_journal_read_blocked"]
+    assert active_listing[0]["status"] == "running"
     assert candidate_state["pipeline_status"] == "running"
     assert candidate_state["pipeline_jobs"][0]["status"] == "running"
     # The allowlist is why: a status outside it reads as "not active".

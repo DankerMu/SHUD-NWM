@@ -1078,9 +1078,9 @@ _FINGERPRINT_PARENTS: dict[str, tuple[str, str | None]] = {
 #: Design D1's fault-token table: the token is decided by whichever hardened
 #: reader the forced recompute sends through the tampered path FIRST, so it is
 #: a property of (leg, lane), not of the leg alone.  Keyed by leg, then by the
-#: `model_id` the public read carries (`"model_a"` = the model-scoped read,
-#: `None` = the cross-model read `list_stage_statuses` takes by default and the
-#: chain forecast trigger uses).  Only the latest-directory leg is
+#: `model_id` the cycle-rows read carries (`"model_a"` = the model-scoped read
+#: every candidate-scoped public read goes through, `None` = the cross-model
+#: read).  Only the latest-directory leg is
 #: lane-dependent: its model-scoped read resolves ONE path through
 #: `_read_optional_json`, while the cross-model read lists the directory
 #: through `_iter_discovered_files`.
@@ -1134,18 +1134,27 @@ def _swap_for_symlinked_decoy(root: Path, relative: str, decoy: Path, *, child: 
     target.symlink_to(decoy)
 
 
-def _stage_status_code(rows: list[dict[str, Any]]) -> str:
-    if not rows:
-        return "EMPTY"
-    return str(rows[0].get("error_code") or "ROWS")
-
-
 def _read_cycle(
     repository: FileOrchestrationJournalRepository, *, model_id: str | None = "model_a"
-) -> list[dict[str, Any]]:
-    return repository.list_stage_statuses(
-        source_id="gfs", cycle_time=_TAMPER_CYCLE, model_id=model_id
-    )
+) -> str:
+    """Outcome of the cycle-rows read that every public read of the cycle goes through.
+
+    `"EMPTY"` is a legal empty read (no pipeline job), `"ROWS"` a read that holds
+    jobs, and anything else is the reason token the read refused with.  This
+    reads `_cycle_rows` itself.  Outside a retention window no public read
+    exposes the reason token of the cross-model lane (`model_id=None`), and
+    `open_retention_cycle` clears the cycle-rows, cycle-job-records and
+    direct-jobs caches on entry and on exit, so it cannot observe a cache
+    warmed outside the window and cannot serve as a warm-cache oracle.  The
+    candidate-scoped public read also opens the direct forcing file, which the
+    no-reread assertions below would count.
+    """
+
+    try:
+        rows = repository._cycle_rows(source_id="gfs", cycle_time=_TAMPER_CYCLE, model_id=model_id)
+    except FileOrchestrationJournalError as error:
+        return error.reason
+    return "ROWS" if rows.pipeline_jobs else "EMPTY"
 
 
 def test_warm_cache_entry_does_not_survive_journal_parent_symlink_tamper(tmp_path: Path) -> None:
@@ -1153,23 +1162,25 @@ def test_warm_cache_entry_does_not_survive_journal_parent_symlink_tamper(tmp_pat
 
     Input: a real, empty journal tree; one warm read populates the cycle-rows
     cache with a legal `[]`; then `journal/gfs` is replaced by a symlink to an
-    empty decoy directory.  Expected: the SAME instance's next public read
-    reports the `file_journal_unreadable` blocked row, not the cached `[]`.
+    empty decoy directory.  Expected: the SAME instance's next public read,
+    `candidate_state`, reports `file_journal_unreadable` as a blocked candidate
+    state, not the cached legal empty read (`None`).
     """
 
     root = tmp_path / "journal"
     _empty_cycle_tree(root)
     repository = FileOrchestrationJournalRepository(root)
 
-    warm = _read_cycle(repository)
-    assert warm == []
+    warm = _candidate_state(repository)
+    assert warm is None
     assert repository._cycle_rows_cache, "the warm read must have populated the cache"
 
     _swap_for_symlinked_decoy(root, "journal/gfs", tmp_path / "decoy", child=None)
 
-    blocked = _read_cycle(repository)
-    assert _stage_status_code(blocked) == "file_journal_unreadable"
-    assert blocked[0]["file_journal"]["status"] == "blocked"
+    blocked = _candidate_state(repository)
+    assert blocked is not None
+    assert blocked["file_journal"]["status"] == "blocked"
+    assert blocked["file_journal"]["reason"] == "file_journal_unreadable"
 
 
 def test_cold_and_warm_instance_agree_on_a_tampered_tree(tmp_path: Path) -> None:
@@ -1178,16 +1189,17 @@ def test_cold_and_warm_instance_agree_on_a_tampered_tree(tmp_path: Path) -> None
     root = tmp_path / "journal"
     _empty_cycle_tree(root)
     warm_repository = FileOrchestrationJournalRepository(root)
-    assert _read_cycle(warm_repository) == []
+    assert _candidate_state(warm_repository) is None
 
     _swap_for_symlinked_decoy(root, "journal/gfs", tmp_path / "decoy", child=None)
 
     cold_repository = FileOrchestrationJournalRepository(root)
-    warm_rows = _read_cycle(warm_repository)
-    cold_rows = _read_cycle(cold_repository)
-    assert _stage_status_code(warm_rows) == "file_journal_unreadable"
-    assert _stage_status_code(warm_rows) == _stage_status_code(cold_rows)
-    assert warm_rows[0]["file_journal"]["reason"] == cold_rows[0]["file_journal"]["reason"]
+    warm_state = _candidate_state(warm_repository)
+    cold_state = _candidate_state(cold_repository)
+    assert warm_state is not None
+    assert cold_state is not None
+    assert warm_state["file_journal"]["reason"] == "file_journal_unreadable"
+    assert warm_state["file_journal"] == cold_state["file_journal"]
 
 
 @pytest.mark.parametrize("model_id", ["model_a", None], ids=["model_scoped", "cross_model"])
@@ -1200,10 +1212,10 @@ def test_every_fingerprint_parent_leg_fails_loud_after_a_symlink_swap(
     The issue names only the segment slots, but the same fingerprint also stats
     the event-log slots, the `latest/<source>/<cycle>` scandir directory, the
     by-cycle direct partition and the flat `pipeline-jobs` root.  Every one of
-    them is tampered here in turn, through both public read lanes
-    (`model_id="model_a"` and the default cross-model `model_id=None`).
+    them is tampered here in turn, through both cycle-rows read lanes
+    (`model_id="model_a"` and the cross-model `model_id=None`).
 
-    Expected: a fail-loud blocked row on the warm instance carrying exactly the
+    Expected: a fail-loud refusal on the warm instance carrying exactly the
     token design D1's table names for that (leg, lane) cell, and the cold
     instance on the same tree carrying the same one.  The token is NOT a
     property of the leg: it is whichever hardened reader the forced recompute
@@ -1217,21 +1229,20 @@ def test_every_fingerprint_parent_leg_fails_loud_after_a_symlink_swap(
     root = tmp_path / "journal"
     _empty_cycle_tree(root)
     repository = FileOrchestrationJournalRepository(root)
-    assert _read_cycle(repository, model_id=model_id) == []
+    assert _read_cycle(repository, model_id=model_id) == "EMPTY"
 
     _swap_for_symlinked_decoy(root, relative, tmp_path / f"decoy_{leg}", child=child)
 
-    warm_rows = _read_cycle(repository, model_id=model_id)
-    cold_rows = _read_cycle(FileOrchestrationJournalRepository(root), model_id=model_id)
-    assert _stage_status_code(warm_rows) != "EMPTY", f"leg {leg} still fails open"
-    assert warm_rows[0]["file_journal"]["status"] == "blocked"
-    assert _stage_status_code(warm_rows) == expected_token, (
+    warm_outcome = _read_cycle(repository, model_id=model_id)
+    cold_outcome = _read_cycle(FileOrchestrationJournalRepository(root), model_id=model_id)
+    assert warm_outcome != "EMPTY", f"leg {leg} still fails open"
+    assert warm_outcome == expected_token, (
         f"leg {leg} / model_id={model_id!r}: warm token drifted from design D1's table"
     )
-    assert _stage_status_code(cold_rows) == expected_token, (
+    assert cold_outcome == expected_token, (
         f"leg {leg} / model_id={model_id!r}: cold token drifted from design D1's table"
     )
-    assert _stage_status_code(warm_rows) == _stage_status_code(cold_rows)
+    assert warm_outcome == cold_outcome
 
 
 def test_untouched_empty_directory_stays_a_cacheable_legal_empty_read(tmp_path: Path) -> None:
@@ -1245,7 +1256,7 @@ def test_untouched_empty_directory_stays_a_cacheable_legal_empty_read(tmp_path: 
     root = tmp_path / "journal"
     _empty_cycle_tree(root)
     repository = FileOrchestrationJournalRepository(root)
-    assert _read_cycle(repository) == []
+    assert _read_cycle(repository) == "EMPTY"
 
     reads: list[Path] = []
     real_read_json = FileOrchestrationJournalRepository._read_optional_json
@@ -1263,7 +1274,7 @@ def test_untouched_empty_directory_stays_a_cacheable_legal_empty_read(tmp_path: 
     monkeypatch.setattr(FileOrchestrationJournalRepository, "_read_optional_json", record_json)
     monkeypatch.setattr(FileOrchestrationJournalRepository, "_read_jsonl", record_jsonl)
     try:
-        assert _read_cycle(repository) == []
+        assert _read_cycle(repository) == "EMPTY"
     finally:
         monkeypatch.undo()
     assert reads == [], f"second read was not served from the cache: {reads}"
@@ -1281,7 +1292,7 @@ def test_fingerprint_that_observed_a_containment_fault_is_never_stored(
     every one of the five stat legs must reach it, not just the segment slot.
 
     Why white-box at all: reverting `_containment_stat_signature` to the bare
-    `_stat_signature` on the two direct-partition call sites leaves the PUBLIC
+    `_stat_signature` on the two direct-partition call sites leaves the cycle-rows
     read of both direct legs unchanged (measured: the decoy swap moves the
     bare stat tuple anyway, so the recompute happens for the wrong reason and
     lands on the same token) — only this marker assertion goes red for them.
@@ -1293,12 +1304,12 @@ def test_fingerprint_that_observed_a_containment_fault_is_never_stored(
     `_direct_jobs_cycle_cache`, a second cache that still fingerprinted with
     bare stats — and #1941 D1 closes it by taking both of that cache's
     signature legs through `_containment_stat_signature` and never storing a
-    faulted signature.  So the hard variant now asserts the public token too,
+    faulted signature.  So the hard variant now asserts the read's token too,
     in BOTH lanes (`model_a` and the cross-model `model_id=None`, which share
     the direct cache's `(source_id, cycle_segment)` key), plus `after ==
     before` on `_direct_jobs_cycle_cache` itself.
     `test_every_fingerprint_parent_leg_fails_loud_after_a_symlink_swap` pins
-    the public tokens for the ordinary variants.
+    the read tokens for the ordinary variants.
     """
 
     relative, child = _FINGERPRINT_PARENTS[leg]
@@ -1309,7 +1320,7 @@ def test_fingerprint_that_observed_a_containment_fault_is_never_stored(
         (root / "pipeline-jobs" / "by-cycle" / "gfs" / _TAMPER_SEGMENT).rmdir()
         child = None
     repository = FileOrchestrationJournalRepository(root)
-    assert _read_cycle(repository) == []
+    assert _read_cycle(repository) == "EMPTY"
     before = {key: entry[0] for key, entry in repository._cycle_rows_cache.items()}
     assert before, "the warm read must have stored a legal entry"
     direct_before = {key: entry[0] for key, entry in repository._direct_jobs_cycle_cache.items()}
@@ -1324,8 +1335,7 @@ def test_fingerprint_that_observed_a_containment_fault_is_never_stored(
         f"leg {leg} did not carry the containment marker into the fingerprint"
     )
 
-    rows = _read_cycle(repository)
-    assert _stage_status_code(rows) == _FINGERPRINT_PARENT_TOKENS[leg]["model_a"]
+    assert _read_cycle(repository) == _FINGERPRINT_PARENT_TOKENS[leg]["model_a"]
     after = {key: entry[0] for key, entry in repository._cycle_rows_cache.items()}
     # The pre-tamper entry is a legally stored one and simply stops being
     # reachable (the fault forces a miss).  What must never happen is a NEW
@@ -1340,16 +1350,11 @@ def test_fingerprint_that_observed_a_containment_fault_is_never_stored(
     assert repository._cycle_rows_source_fingerprint(
         source_segments=("gfs",), cycle_segment=_TAMPER_SEGMENT
     ) is journal_module._FINGERPRINT_CONTAINMENT_FAULT
-    assert (
-        _stage_status_code(_read_cycle(repository)) == _FINGERPRINT_PARENT_TOKENS[leg]["model_a"]
-    )
+    assert _read_cycle(repository) == _FINGERPRINT_PARENT_TOKENS[leg]["model_a"]
     # The cross-model lane shares the direct cache's `(source_id, cycle_segment)`
     # key with the model-scoped one but misses `_cycle_rows_cache`, so it is the
     # lane that would still have been served the pre-#1941 warm `[]`.
-    assert (
-        _stage_status_code(_read_cycle(repository, model_id=None))
-        == _FINGERPRINT_PARENT_TOKENS[leg][None]
-    )
+    assert _read_cycle(repository, model_id=None) == _FINGERPRINT_PARENT_TOKENS[leg][None]
     # #1941 D1: the same never-stored rule on the direct-jobs cycle cache.
     direct_after = {key: entry[0] for key, entry in repository._direct_jobs_cycle_cache.items()}
     assert direct_after == direct_before, "the faulted direct read must store nothing"
@@ -1408,11 +1413,9 @@ def test_cold_instance_fails_loud_on_the_by_cycle_hard_variant(tmp_path: Path) -
 
     repository = FileOrchestrationJournalRepository(root)
     for model_id in ("model_a", None):
-        rows = _read_cycle(repository, model_id=model_id)
-        assert _stage_status_code(rows) == expected[model_id], (
+        assert _read_cycle(repository, model_id=model_id) == expected[model_id], (
             f"cold read for model_id={model_id!r} did not fail loud"
         )
-        assert rows[0]["file_journal"]["status"] == "blocked"
     assert not repository._direct_jobs_cycle_cache, (
         "a cold read that faulted must leave the direct-jobs cache empty"
     )
@@ -1471,7 +1474,7 @@ def test_untouched_empty_by_cycle_partition_still_hits_the_direct_cache(
 ) -> None:
     """#1941 D1 — genuine absence still caches, which is why the cache exists.
 
-    The guard has to be read across two public reads that both MISS
+    The guard has to be read across two cycle-rows reads that both MISS
     `_cycle_rows_cache` yet share the direct cache's key: `_cycle_rows` keys on
     `model_id`, the direct cache keys on `(source_id, cycle_segment)`.  Two
     same-`model_id` reads would be answered by the outer cycle-rows hit before
@@ -1508,8 +1511,8 @@ def test_untouched_empty_by_cycle_partition_still_hits_the_direct_cache(
     monkeypatch = pytest.MonkeyPatch()
     monkeypatch.setattr(repository, "_iter_direct_pipeline_job_records_for_cycle", counting_iter)
     try:
-        assert _read_cycle(repository, model_id="model_a") == []
-        assert _read_cycle(repository, model_id=None) == []
+        assert _read_cycle(repository, model_id="model_a") == "EMPTY"
+        assert _read_cycle(repository, model_id=None) == "EMPTY"
     finally:
         monkeypatch.undo()
 
@@ -1588,8 +1591,8 @@ def test_direct_cache_signature_only_fault_is_never_stored_and_never_hits(
     signature_patch = pytest.MonkeyPatch()
     signature_patch.setattr(repository, "_containment_stat_signature", faulting_signature)
     try:
-        assert _read_cycle(repository, model_id="model_a") == []
-        assert _read_cycle(repository, model_id=None) == []
+        assert _read_cycle(repository, model_id="model_a") == "EMPTY"
+        assert _read_cycle(repository, model_id=None) == "EMPTY"
         assert len(calls) == 2, (
             f"a faulted signature must never be a hit, saw {calls}"
         )
@@ -1604,13 +1607,13 @@ def test_direct_cache_signature_only_fault_is_never_stored_and_never_hits(
 
         signature_patch.undo()
 
-        assert _read_cycle(repository, model_id="model_a") == []
+        assert _read_cycle(repository, model_id="model_a") == "EMPTY"
         assert len(calls) == 3, f"the unfaulted read must recompute, saw {calls}"
         assert set(repository._direct_jobs_cycle_cache) == {("gfs", _TAMPER_SEGMENT)}, (
             "an unfaulted signature must be stored"
         )
 
-        assert _read_cycle(repository, model_id=None) == []
+        assert _read_cycle(repository, model_id=None) == "EMPTY"
         assert len(calls) == 3, (
             f"the stored unfaulted signature must be a hit, saw {calls}"
         )

@@ -172,7 +172,7 @@ is the only implementation of.
 
 - **WHEN** repository contract tests run
 - **THEN** fixtures cover active orchestration, active pipeline, completed
-  pipeline, active Slurm jobs, candidate state, model/forcing context reads,
+  pipeline, active Slurm jobs, candidate state and its forcing provenance,
   lifecycle writes, reservation/bind, job status updates, event insertion,
   retry supersession, permanent failure guards, historical migration, and query
   helpers

@@ -52,7 +52,6 @@ from services.orchestrator.chain_types import (
     CycleOrchestrationContext,
     DisplayLogPublication,
     DisplayLogPublicationAttempt,
-    ForcingContext,
     InitialStateSelection,
     ModelContext,
     ModelRunAssembly,
@@ -307,12 +306,6 @@ class OrchestratorRepository(Protocol):
     def has_active_pipeline(self, *, source_id: str, cycle_time: datetime, model_id: str) -> bool:
         raise NotImplementedError
 
-    def load_model_context(self, model_id: str) -> ModelContext:
-        raise NotImplementedError
-
-    def find_forcing_context(self, *, source_id: str, cycle_time: datetime, model_id: str) -> ForcingContext:
-        raise NotImplementedError
-
     def ensure_forecast_cycle(self, *, source_id: str, cycle_time: datetime) -> dict[str, Any]:
         raise NotImplementedError
 
@@ -404,15 +397,6 @@ class OrchestratorRepository(Protocol):
         error_code: str | None = None,
         error_message: str | None = None,
     ) -> dict[str, Any] | None:
-        raise NotImplementedError
-
-    def list_stage_statuses(
-        self,
-        *,
-        source_id: str | None,
-        cycle_time: datetime,
-        model_id: str | None = None,
-    ) -> list[dict[str, Any]]:
         raise NotImplementedError
 
 

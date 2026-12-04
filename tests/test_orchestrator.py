@@ -7,7 +7,6 @@ from typing import Any
 from services.orchestrator.chain import (
     ANALYSIS_STAGES,
     M3_STAGES,
-    ForcingContext,
     ModelContext,
 )
 from services.slurm_gateway.config import DEFAULT_JOB_TYPE_TEMPLATES, SlurmGatewaySettings
@@ -75,10 +74,6 @@ class FakeOrchestratorRepository:
             segment_count=2,
             model_package_uri="models/demo_model/package/",
         )
-        self.forcing = ForcingContext(
-            forcing_version_id="forc_gfs_2026050100_demo_model",
-            forcing_package_uri="forcing/gfs/2026050100/basin_v1/demo_model/",
-        )
         self.jobs: dict[str, dict[str, Any]] = {}
         self.events: list[dict[str, Any]] = []
         self.cycle_statuses: list[str] = []
@@ -96,16 +91,6 @@ class FakeOrchestratorRepository:
     def has_active_pipeline(self, *, source_id: str, cycle_time: datetime, model_id: str) -> bool:
         self.active_pipeline_checks.append((source_id, cycle_time, model_id))
         return False
-
-    def load_model_context(self, model_id: str) -> ModelContext:
-        assert model_id == "demo_model"
-        return self.model
-
-    def find_forcing_context(self, *, source_id: str, cycle_time: datetime, model_id: str) -> ForcingContext:
-        assert source_id == "gfs"
-        assert cycle_time == _dt("2026-05-01T00:00:00Z")
-        assert model_id == "demo_model"
-        return self.forcing
 
     def ensure_forecast_cycle(self, *, source_id: str, cycle_time: datetime) -> dict[str, Any]:
         self.ensured_cycles.append((source_id, cycle_time))
@@ -199,18 +184,6 @@ class FakeOrchestratorRepository:
         del source_id, cycle_time
         self.cycle_statuses.append(status)
         return {"status": status, "error_code": error_code, "error_message": error_message}
-
-    def list_stage_statuses(
-        self,
-        *,
-        source_id: str | None,
-        cycle_time: datetime,
-        model_id: str | None = None,
-    ) -> list[dict[str, Any]]:
-        assert source_id == "gfs"
-        assert cycle_time == _dt("2026-05-01T00:00:00Z")
-        assert model_id == "demo_model"
-        return list(self.jobs.values())
 
 
 def test_sbatch_templates_cover_production_stage_mappings() -> None:
