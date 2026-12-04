@@ -34,7 +34,7 @@
 **2. 二级容器目录名会成为 `basin_id` 前缀。**
 `HYS/BST/input/BST/` → `basins_hys_bst`。要么别用二级容器，要么容器名本身也当作
 永久标识来取。**深过两级的布局不会被发现**——`a/b/c/input/c/gis/` 在
-`basins_discovery._find_model_dirs` 和两份 geo builder 里都被跳过，不报错、直接不存在。
+`basins_discovery._find_model_dirs` 里被跳过，不报错、直接不存在。
 
 **3. 结构固定为 `<顶层名>/input/<模型名>/`。**
 `gis/`（含 `domain.shp` / `river.shp` 及其 `.shx`/`.dbf`/`.prj`）在

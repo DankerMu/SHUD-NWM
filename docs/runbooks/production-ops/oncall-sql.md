@@ -198,7 +198,7 @@ compression / raw-retention 每个 tick 的第一条连接）与
   `services/slurm_gateway/validation_errors.py` 的独立 handler；网关错误由
   `services/slurm_gateway/routes.py:149` 与 `_gateway_error_response`（:212-217）直接构造
   `JSONResponse`）；Starlette 自己应答的 `HTTPException`——未匹配路由的 404（含
-  `apps/api/startup_wiring.py:87` 的 SPA catch-all）与 405；以及被
+  `apps/api/startup_wiring.py::spa_fallback`，即 SPA catch-all）与 405；以及被
   `ServerErrorMiddleware` 接住的未捕获异常（写出的是 uvicorn traceback，不是 `api_error` 行）。
 - 运维需要临时覆写标识时，在 DSN 上写 `?application_name=<name>`：代码给的是
   libpq `fallback_application_name`，显式值永远优先。

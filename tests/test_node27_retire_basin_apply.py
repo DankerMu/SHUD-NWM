@@ -166,8 +166,8 @@ def test_full_apply_retires_the_basin_version_and_nothing_else(space: Space) -> 
     assert len(calls) == 2 and all(call == f"{show},ExecMainCode,ExecMainStatus" for call in calls)
 
     # What the tool does not do is said at the end.
-    assert len(report["not_done_by_this_tool"]) == 3
-    for word in ("Basins directory", "static geojson", "must stay"):
+    assert len(report["not_done_by_this_tool"]) == 2
+    for word in ("Basins directory", "must stay"):
         assert word in space.last_stderr
 
 

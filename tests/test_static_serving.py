@@ -15,26 +15,6 @@ pytestmark = pytest.mark.skipif(not FRONTEND_INDEX.exists(), reason="no frontend
 client = TestClient(app)
 
 
-def test_geojson_static_file_is_served_as_json_not_index_html() -> None:
-    response = client.get("/geo/national-basin-river.geojson")
-    assert response.status_code == 200
-    body = response.text.lstrip()
-    assert body.startswith("{"), "expected GeoJSON, got non-JSON (likely index.html fallback)"
-    assert '"FeatureCollection"' in body
-    assert "<!doctype html" not in body.lower()
-    assert response.headers["Cache-Control"] == "public, max-age=300, must-revalidate"
-
-
-def test_geojson_static_file_honors_etag_revalidation() -> None:
-    first = client.get("/geo/national-basin-river.geojson")
-    etag = first.headers.get("etag")
-
-    assert etag
-    second = client.get("/geo/national-basin-river.geojson", headers={"If-None-Match": etag})
-    assert second.status_code == 304
-    assert second.content == b""
-
-
 def test_spa_client_route_falls_back_to_index_html() -> None:
     response = client.get("/hydro-met")
     assert response.status_code == 200
@@ -59,7 +39,9 @@ def test_unknown_api_path_is_404_not_index() -> None:
 
 
 def test_path_traversal_does_not_escape_dist_root() -> None:
-    response = client.get("/geo/../../../../../../etc/passwd")
+    # Percent-encoded dot segments: the client sends them as-is (a literal `..` would be
+    # collapsed before sending) and the server decodes them, so `..` reaches the catch-all.
+    response = client.get("/" + "%2E%2E/" * 12 + "etc/passwd")
     # Either rejected or harmlessly served the SPA index — never the real file.
     assert "root:" not in response.text
 

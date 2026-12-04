@@ -192,7 +192,7 @@ mapping 的值另有 `repr` 的引号，裸字符串则连引号都没有。也�
    `services/slurm_gateway/validation_errors.py` 的独立 handler 应答；网关自身的错误由
    `services/slurm_gateway/routes.py:149` 与 `_gateway_error_response`（:212-217）直接构造
    `JSONResponse`。两条路都不经过 `error_response()`。排查 slurm 网关请按该网关自己的口径。
-2. Starlette 自己应答的 `HTTPException`：未匹配路由的 404（含 `apps/api/startup_wiring.py:87`
+2. Starlette 自己应答的 `HTTPException`：未匹配路由的 404（含 `apps/api/startup_wiring.py::spa_fallback`
    SPA catch-all 对 `api/` 前缀抛的 404）与 405 method-not-allowed。
 3. 未被捕获的异常：由 `ServerErrorMiddleware` 接住，写出的是 uvicorn 的 traceback 而不是
    `api_error` 行——按 traceback 的时间戳对齐，不要指望 `X-Request-ID`。

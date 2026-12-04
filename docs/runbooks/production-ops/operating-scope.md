@@ -117,8 +117,9 @@ basinId 查表回填，而 basinId 来自 `has_display_product=true`；river 那
 并有测试钉住），但把退役流域的几何继续投递给浏览器没有道理，已清：
 
 > 2026-12 补记：`withStaticBasinBoundaries()`（2026-08-31 改名为 `withStaticBasinBboxes()`）已随 #3503 删除；`useNationalBasinGeo.ts`、
-> `national-basin-domain.geojson` 及其生成脚本已随 #3510 退役。下表保留作历史记录，river 那份的
-> 去留见 #3526。
+> `national-basin-domain.geojson` 及其生成脚本已随 #3510 退役；river 那份、其生成脚本与 API 的
+> `/geo` 静态挂载已随 #3526 退役。下表与表后那句操作说明都只作历史记录：前端不再投递任何静态
+> geojson，退役新流域时没有这一步。
 
 | 文件 | before | after |
 |---|---|---|
@@ -253,7 +254,7 @@ basins_hys_* 后继」**，所以 #1701 原计划的「换 id + 状态延续」�
   `_load_previous_canonical_registry(registry_uri)` 直接读 manifest——手工删行之后
   previous 本身就是 56，分类器看到的是 `56/56 unchanged`，**根本不产生 `removed`**，
   `enforced` 门不会 refuse。`declared_retirements` 机制是给非 replay 路径用的。
-- **不需要 geo 重建**。前端 geojson 刻意不 fetch（§7.1.1 末尾），成员判据在 DB 侧，
+- **不需要 geo 重建**。前端已不投递静态 geojson（#3526，§7.1.1「静态 geojson 的残留」），成员判据在 DB 侧，
   正是第 5 步翻的那一行。
 - **不需要维护窗口**。删行只停未来调度；已发布的包仍在 object store。当时（2026-08-25）的做法是动手前
   确认没有这 6 个 `dg_*` 在飞（那次在跑的是 `dg_3264c89a`/gfs 与 `dg_30a94855`/ifs，无交集）；
@@ -402,8 +403,8 @@ manifest 变化（都在 NFS registry 目录）：`manifest-last.json.pre-onboar
 - 前端静态 geojson 还带着 `basins_xinanjiang_upstream`：`national-basin-domain.geojson`
   1 个面要素、`national-basin-river.geojson` 216 个河段要素（2026-09-29 `jq` 实测；SHJ 三个
   子流域两份文件里都已没有）。不会被渲染（理由同 §7.1.1「静态 geojson 的残留」），但要照那段
-  过滤一次，另起跟进，#2621 不改前端资产。（2026-12 补记：domain 那份已随 #3510 退役，本项只剩
-  river 那份，其去留见 #3526。）
+  过滤一次，另起跟进，#2621 不改前端资产。（2026-12 补记：domain 那份已随 #3510 退役，river 那份已随
+  #3526 退役，本项关闭。）
 
 **复活路径**：同 §7.2。SHJ 子流域与 `basins_shj` 覆盖同一片区域，复活任何一个都要 owner
 先裁定与 `basins_shj` 的取舍，不要直接恢复。
@@ -621,10 +622,9 @@ CSV 里的行已是 `superseded` 而候选 run 是别的 `run_id` = 提交之后
 已经完成的三步不会重做——**包括 exclude 的那次等待**：重跑只做 verify 自己的一次等待（再跨一轮 autopipe）然后回读。
 需要重新 supersede / deactivate 时把对应的 `retire-<步名>.json`（以及 supersede 的 CSV）改名挪开。
 
-**仍然手工的**（工具跑完会把这三条打在 stderr 上）：
+**仍然手工的**（工具跑完会把这两条打在 stderr 上；原先还有一条「过滤前端静态 geojson」，随该文件在 #3526 退役而取消）：
 
 - **Basins 目录**：照 §7.2 第 4 步 `mv` 到 `<root>/Basins-retired/<标签>/`，两棵树都移，不删。
-- **前端静态 geojson**：仍带着该流域的要素，不渲染但要过滤一次（§7.1.1「静态 geojson 的残留」）。
 - **排除项不能删**：只要 object store 里还有该流域的 run 目录，`AUTOPIPE_EXCLUDE_BASINS` 里的 key 就必须留着（§7.5 的同一条理由）。
 
 工具**从不写** `core.basin`、`core.basin_version`、run 的 `updated_at`，不移任何 Basins 目录，不改任何 unit 的状态。
