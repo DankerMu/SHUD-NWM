@@ -652,9 +652,11 @@ Every existence probe over the file orchestration journal tree (segment slot pro
   cycle, and afterwards `journal/<source>` or `pipeline-events/<source>` is
   replaced by a symlink to an empty decoy directory (the latest-directory and
   direct-partition legs have their own token scenarios below)
-- **THEN** the same instance's next public read for that cycle reports
-  `file_journal_unreadable` (as a blocked row on `list_stage_statuses`) instead
-  of the cached empty result
+- **THEN** the same instance's next cycle-rows read for that cycle raises
+  `file_journal_unreadable` instead of serving the cached empty result, and
+  each public read built on it takes that fault's existing lane fate (for
+  example `candidate_state` returns the blocked candidate state carrying
+  reason `file_journal_unreadable`)
 
 #### Scenario: A cold and a warm instance agree on a tampered tree
 
@@ -1042,8 +1044,8 @@ The single-row and by-cycle/by-run query entrypoints named by this requirement
 — lookup by idempotency key, by job id, by cycle id, by run id and by scheduler
 job id — convert such a refusal into a synthetic row, and that row SHALL NOT be
 presented as an ordinary running job. (Blocked-read sentinels produced by other
-surfaces — the active scheduler-job listing, the blocked candidate-state
-projection and the blocked stage-status projection — are outside this
+surfaces — the active scheduler-job listing and the blocked candidate-state
+projection — are outside this
 requirement and keep their own vocabulary, because their consumers adjudicate
 on different allowlists.) The synthetic row SHALL remain
 present (never absent, never an empty result) and SHALL remain non-terminal, so

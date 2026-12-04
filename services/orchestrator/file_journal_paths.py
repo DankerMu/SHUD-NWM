@@ -480,19 +480,6 @@ def _record_model_id(
     return explicit_model_id if explicit_model_id is not None else inferred_run_model_id
 
 
-def _explicit_record_model_id(record: Mapping[str, Any], payload: Mapping[str, Any]) -> str | None:
-    envelope_model_id = _optional_safe_identity(record, "model_id")
-    payload_model_id = _optional_safe_identity(payload, "model_id")
-    if envelope_model_id is not None and payload_model_id is not None and envelope_model_id != payload_model_id:
-        from services.orchestrator.file_orchestration_journal import FileOrchestrationJournalError
-        raise FileOrchestrationJournalError(
-            "file_journal_model_mismatch",
-            field="model_id",
-            evidence={"expected": envelope_model_id, "actual": payload_model_id[:80]},
-        )
-    return envelope_model_id if envelope_model_id is not None else payload_model_id
-
-
 def _model_id_from_run_identity(value: Any, *, source_id: str, cycle_time: datetime) -> str | None:
     if value in (None, ""):
         return None

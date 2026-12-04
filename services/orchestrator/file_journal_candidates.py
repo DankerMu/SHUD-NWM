@@ -277,32 +277,6 @@ def _file_journal_blocked_candidate_state(
     )
 
 
-def _blocked_stage_status(
-    error: FileOrchestrationJournalError,
-    *,
-    source_id: str,
-    cycle_time: datetime,
-    model_id: str | None,
-) -> dict[str, Any]:
-    return _public_evidence(
-        {
-            "stage": "file_journal_read",
-            "status": "running",
-            "job_id": "file_journal_read_blocked",
-            "cycle_id": _blocked_cycle_id(source_id, cycle_time),
-            "model_id": model_id,
-            "slurm_job_id": "unknown_after_attempt",
-            "error_code": error.reason,
-            "file_journal": {
-                "status": "blocked",
-                "reason": error.reason,
-                "field": error.field,
-                "evidence": _public_evidence(error.evidence),
-            },
-        }
-    )
-
-
 def _run_manifest_model_package_identity(hydro_run: Mapping[str, Any] | None) -> dict[str, Any] | None:
     from services.orchestrator import file_orchestration_journal
     from services.orchestrator.file_orchestration_journal import MAX_FILE_JOURNAL_JSON_BYTES

@@ -2,9 +2,10 @@
 
 ``tests/fixtures/file_journal_cluster_map.json`` assigns every top-level
 definition of ``services/orchestrator/file_orchestration_journal.py`` to exactly
-one of sixteen clusters -- ``facade`` plus the fifteen extraction clusters, the
-seven of D7 in order (``context`` -> ``read_attribution`` -> ``primitives`` ->
-``replay`` -> ``candidates`` -> ``paths`` -> ``retry_helpers``) followed by the
+one of fifteen clusters -- ``facade`` plus the fourteen extraction clusters, the
+six of D7 that remain in order (``read_attribution`` -> ``primitives`` ->
+``replay`` -> ``candidates`` -> ``paths`` -> ``retry_helpers``; D7's
+``context`` cluster was deleted with the reads it served, #3508) followed by the
 repository mixins ``retention`` -> ``events`` -> ``release`` -> ``reclaim`` -> ``operator`` ->
 ``cohort`` -> ``submit`` -> ``reconcile_inventory`` -- and records, for every
 name a test monkeypatches on the facade module, how the facade binds it, which
@@ -101,7 +102,6 @@ FACADE_MODULE = "services.orchestrator.file_orchestration_journal"
 _PATCH_PREFIX = FACADE_MODULE + "."
 CLUSTERS = (
     "facade",
-    "context",
     "read_attribution",
     "primitives",
     "replay",
@@ -865,18 +865,18 @@ def test_synthetic_moved_cluster_passes(tmp_path: Path) -> None:
     _write(tmp_path, FACADE, _FACADE_SRC)
     _write(
         tmp_path,
-        "services/orchestrator/file_journal_context.py",
+        "services/orchestrator/file_journal_read_attribution.py",
         '"""Moved."""\nfrom __future__ import annotations\n\nfrom typing import TYPE_CHECKING\n\n'
         "if TYPE_CHECKING:\n    from pathlib import Path\n\n\n"
         "def helper(path):\n"
         "    from services.orchestrator import file_orchestration_journal\n\n"
         "    return file_orchestration_journal._stat_signature(path)\n",
     )
-    cluster_map = _synthetic_map(facade=["LIMIT", "Repository", "_stat_signature"], context=["helper"])
+    cluster_map = _synthetic_map(facade=["LIMIT", "Repository", "_stat_signature"], read_attribution=["helper"])
     assert coverage_problems(tmp_path, cluster_map) == []
     assert late_lookup_problems(tmp_path, cluster_map) == []
     assert derive_callers(tmp_path, cluster_map, ["_stat_signature", "stat_no_follow"]) == {
-        "_stat_signature": {"context": ["helper"], "facade": ["Repository"]},
+        "_stat_signature": {"read_attribution": ["helper"], "facade": ["Repository"]},
         "stat_no_follow": {"facade": ["_stat_signature"]},
     }
 
@@ -885,12 +885,12 @@ def test_synthetic_pending_cluster_is_hosted_by_the_facade(tmp_path: Path) -> No
     _write(tmp_path, FACADE, _FACADE_SRC + "\n\ndef helper():\n    return LIMIT\n")
     assert (
         coverage_problems(
-            tmp_path, _synthetic_map(facade=["LIMIT", "Repository", "_stat_signature"], context=["helper"])
+            tmp_path, _synthetic_map(facade=["LIMIT", "Repository", "_stat_signature"], read_attribution=["helper"])
         )
         == []
     )
     stale = coverage_problems(
-        tmp_path, _synthetic_map(facade=["LIMIT", "Repository", "_stat_signature", "gone"], context=["helper"])
+        tmp_path, _synthetic_map(facade=["LIMIT", "Repository", "_stat_signature", "gone"], read_attribution=["helper"])
     )
     assert len(stale) == 1 and "`gone`" in stale[0] and "no top-level definition" in stale[0]
     unassigned = coverage_problems(tmp_path, _synthetic_map(facade=["LIMIT", "Repository", "_stat_signature"]))
@@ -1254,9 +1254,9 @@ def test_scanner_fails_loudly_on_a_non_literal_patch_name(tmp_path: Path) -> Non
 
 def test_synthetic_unregistered_sibling_is_reported(tmp_path: Path) -> None:
     _write(tmp_path, FACADE, _FACADE_SRC)
-    _write(tmp_path, "services/orchestrator/file_journal_context.py", "def helper():\n    pass\n")
+    _write(tmp_path, "services/orchestrator/file_journal_read_attribution.py", "def helper():\n    pass\n")
     _write(tmp_path, "services/orchestrator/file_journal_newmixin.py", "class _NewMixin:\n    pass\n")
-    cluster_map = _synthetic_map(facade=["LIMIT", "Repository", "_stat_signature"], context=["helper"])
+    cluster_map = _synthetic_map(facade=["LIMIT", "Repository", "_stat_signature"], read_attribution=["helper"])
     assert coverage_problems(tmp_path, cluster_map) == [
         "services/orchestrator/file_journal_newmixin.py: file_journal sibling is not a registered cluster; "
         "add it to CLUSTERS and the map"

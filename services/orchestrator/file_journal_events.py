@@ -1,8 +1,8 @@
 """Status and events cluster of the file orchestration journal, as a repository mixin.
 
 Pipeline-job status updates, pipeline-event appends (live and historical), the
-event-target resolution behind them, forecast-cycle status updates and the
-per-cycle stage-status listing.  The journal's error type and the historical
+event-target resolution behind them and forecast-cycle status updates.  The
+journal's error type and the historical
 pipeline-event row builder stay in the facade and are imported inside the
 methods that raise or call them.  The facade-resident patched clock is looked
 up on the facade module at call time.
@@ -21,7 +21,6 @@ from services.orchestrator.accepted_submit_identity import (
 )
 from services.orchestrator.chain_types import OrchestratorError
 from services.orchestrator.file_journal_candidates import (
-    _blocked_stage_status,
     _cycle_time_from_job,
     _pipeline_event_entity_type,
     _public_scheduler_row,
@@ -37,7 +36,6 @@ from services.orchestrator.file_journal_primitives import (
     _safe_identity_text,
 )
 from services.orchestrator.file_journal_read_attribution import _install_public_read_attribution
-from services.orchestrator.file_journal_replay import _db_compatible_stage_status_order_key
 from services.orchestrator.file_journal_retry_helpers import _durable_error_message
 from services.orchestrator.scheduler_state import _format_utc
 
@@ -260,90 +258,3 @@ class _FileJournalEventsMixin:
         }
         self._append_validated_record("forecast_cycle", row, source_id=source_id, cycle_time=cycle_time)
         return _public_scheduler_row(row)
-
-    def list_stage_statuses(
-        self,
-        *,
-        source_id: str | None,
-        cycle_time: datetime,
-        model_id: str | None = None,
-    ) -> list[dict[str, Any]]:
-        from services.orchestrator.file_orchestration_journal import FileOrchestrationJournalError
-
-        statuses: list[dict[str, Any]] = []
-        if source_id is None:
-            try:
-                sources = self._cycle_source_discoveries(cycle_time=cycle_time)
-            except FileOrchestrationJournalError as error:
-                return [
-                    _blocked_stage_status(
-                        error,
-                        source_id="unknown",
-                        cycle_time=cycle_time,
-                        model_id=model_id,
-                    )
-                ]
-            for source in sources:
-                statuses.extend(
-                    self._list_stage_statuses_for_source(
-                        source_id=source.source_id,
-                        cycle_time=cycle_time,
-                        model_id=model_id,
-                        source_segment_overrides=source.source_segments,
-                    )
-                )
-            statuses.sort(key=_db_compatible_stage_status_order_key)
-            return statuses
-        statuses = self._list_stage_statuses_for_source(
-            source_id=source_id,
-            cycle_time=cycle_time,
-            model_id=model_id,
-        )
-        statuses.sort(key=_db_compatible_stage_status_order_key)
-        return statuses
-
-    def _list_stage_statuses_for_source(
-        self,
-        *,
-        source_id: str,
-        cycle_time: datetime,
-        model_id: str | None,
-        source_segment_override: str | None = None,
-        source_segment_overrides: tuple[str, ...] | None = None,
-    ) -> list[dict[str, Any]]:
-        from services.orchestrator.file_orchestration_journal import FileOrchestrationJournalError
-
-        source_id = _normalize_file_source_id(source_id, field="source_id")
-        try:
-            rows = self._cycle_rows(
-                source_id=source_id,
-                cycle_time=cycle_time,
-                model_id=model_id,
-                source_segment_override=source_segment_override,
-                source_segment_overrides=source_segment_overrides,
-            )
-        except FileOrchestrationJournalError as error:
-            return [_blocked_stage_status(error, source_id=source_id, cycle_time=cycle_time, model_id=model_id)]
-        return [
-            _public_scheduler_row(
-                {
-                    "stage": job.get("stage"),
-                    "status": job.get("status"),
-                    "job_id": job.get("job_id"),
-                    "run_id": job.get("run_id"),
-                    "cycle_id": job.get("cycle_id"),
-                    "job_type": job.get("job_type"),
-                    "slurm_job_id": job.get("slurm_job_id"),
-                    "model_id": job.get("model_id"),
-                    "source_id": source_id,
-                    "submitted_at": job.get("submitted_at"),
-                    "started_at": job.get("started_at"),
-                    "finished_at": job.get("finished_at"),
-                    "exit_code": job.get("exit_code"),
-                    "error_code": job.get("error_code"),
-                    "error_message": job.get("error_message"),
-                    "log_uri": job.get("log_uri"),
-                }
-            )
-            for job in rows.pipeline_jobs.values()
-        ]

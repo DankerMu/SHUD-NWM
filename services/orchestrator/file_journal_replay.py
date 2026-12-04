@@ -19,26 +19,6 @@ from services.orchestrator.file_journal_primitives import _required_safe_identit
 
 _REPLAY_SEQUENCE_FIELD = "_file_journal_replay_sequence"
 _REPLAY_ORDER_FIELD = "_file_journal_replay_order"
-_STAGE_STATUS_ORDER = {
-    "download": 1,
-    "download_gfs": 1,
-    "download_source_cycle": 1,
-    "convert": 2,
-    "convert_canonical": 2,
-    "forcing": 3,
-    "produce_forcing": 3,
-    "forecast": 4,
-    "run_shud_forecast": 4,
-    "parse": 5,
-    "state_save_qc": 6,
-    "publish": 8,
-    "era5_download": 11,
-    "canonical_convert": 12,
-    "forcing_produce": 13,
-    "analysis_run": 14,
-    "parse_output": 15,
-}
-_UNKNOWN_STAGE_STATUS_ORDER = 99
 
 
 def _payload_or_record_payload(record: Mapping[str, Any]) -> dict[str, Any]:
@@ -219,19 +199,6 @@ def _db_compatible_pipeline_job_order_key(row: Mapping[str, Any]) -> tuple[Any, 
         str(row.get("job_id") or ""),
         str(row.get("run_id") or ""),
         str(row.get("slurm_job_id") or ""),
-    )
-
-
-def _db_compatible_stage_status_order_key(row: Mapping[str, Any]) -> tuple[Any, ...]:
-    stage = str(row.get("stage") or "")
-    return (
-        _STAGE_STATUS_ORDER.get(stage, _UNKNOWN_STAGE_STATUS_ORDER),
-        stage,
-        str(row.get("source_id") or ""),
-        str(row.get("cycle_id") or ""),
-        str(row.get("model_id") or ""),
-        str(row.get("job_id") or ""),
-        str(row.get("run_id") or ""),
     )
 
 

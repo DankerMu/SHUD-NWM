@@ -362,18 +362,6 @@ class _SqliteCycleRepository:
             "details": event.details,
         }
 
-    def list_stage_statuses(
-        self,
-        *,
-        source_id: str | None,
-        cycle_time: datetime,
-        model_id: str | None = None,
-    ) -> list[dict[str, Any]]:
-        del model_id
-        if source_id is None:
-            return []
-        return self.query_pipeline_jobs_by_cycle(cycle_id_for(source_id, cycle_time))
-
     def create_hydro_run_from_basin(self, basin: dict[str, Any], manifest: dict[str, Any]) -> dict[str, Any]:
         run_id = str(manifest["run_id"])
         model = manifest["model"]

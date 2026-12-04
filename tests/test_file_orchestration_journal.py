@@ -341,15 +341,6 @@ def _journal_record(
     return record
 
 
-def _direct_model_context_record(model_id: str = "model_a") -> dict[str, Any]:
-    return {
-        "schema_version": FILE_ORCHESTRATION_JOURNAL_SCHEMA_VERSION,
-        "record_type": "model_context",
-        "model_id": model_id,
-        "payload": _model_context(model_id),
-    }
-
-
 def _direct_forcing_context_record(
     *,
     source_id: str = "gfs",
@@ -422,18 +413,13 @@ def test_retention_cycle_seam_discovers_complete_hot_union_and_holds_nonblocking
             assert busy.status == "busy"
 
 
-def test_file_orchestration_journal_read_contract_active_completed_and_contexts(tmp_path: Path) -> None:
+def test_file_orchestration_journal_read_contract_active_and_completed(tmp_path: Path) -> None:
     cycle_time = _dt("2026-06-28T00:00:00Z")
     journal_root = tmp_path / "journal"
     active_job = _active_job(cycle_time)
     _write_json(
         journal_root / "latest/gfs/2026062800/model_a.json",
         _latest_view(cycle_time=cycle_time, hydro_status="created", jobs=[active_job]),
-    )
-    _write_json(journal_root / "models/model_a.json", _direct_model_context_record())
-    _write_json(
-        journal_root / "forcing/gfs/2026062800/model_a.json",
-        _direct_forcing_context_record(cycle_time=cycle_time),
     )
 
     repository = FileOrchestrationJournalRepository(journal_root)
@@ -462,13 +448,6 @@ def test_file_orchestration_journal_read_contract_active_completed_and_contexts(
     assert state["pipeline_status"] == "queued"
     assert state["hydro_status"] == "created"
     assert state["pipeline_jobs_total"] == 1
-
-    model = repository.load_model_context("model_a")
-    assert model.model_id == "model_a"
-    assert model.output_segment_count == 5
-    forcing = repository.find_forcing_context(source_id="gfs", cycle_time=cycle_time, model_id="model_a")
-    assert forcing.forcing_version_id == "forc_gfs_2026062800_model_a"
-    assert forcing.max_lead_hours == 3
 
     _write_json(
         journal_root / "latest/gfs/2026062800/model_b.json",
@@ -650,20 +629,22 @@ def test_file_orchestration_journal_canonical_source_alias_reads_canonical_paths
     assert state["forcing_version_id"] == "forc_gfs_2026062800_model_a"
     assert state["pipeline_status"] == "queued"
 
-    forcing = repository.find_forcing_context(source_id="GFS", cycle_time=cycle_time, model_id="model_a")
-    assert forcing.forcing_version_id == "forc_gfs_2026062800_model_a"
-    assert forcing.max_lead_hours == 9
+    # The direct forcing file sits only under the canonical ``forcing/gfs``
+    # path; the alias read reaches it through the candidate-state fallback.
+    assert state["forcing_version"]["forcing_version_source"] == "direct"
+    assert state["forcing_version"]["forcing_version_id"] == "forc_gfs_2026062800_model_a"
+    assert state["forcing_version"]["max_lead_hours"] == 9
 
 
-def test_candidate_state_applies_the_direct_file_forcing_fallback_the_context_read_has(
+def test_candidate_state_applies_the_direct_file_forcing_fallback(
     tmp_path: Path,
 ) -> None:
     # B7/AC-3 (#1203, round-1 revision): with no forcing_version row, the
-    # candidate-state read must recover the same journal direct-file provenance
-    # ``find_forcing_context`` already recovers, marked with its tier so an
-    # operator can tell them apart.  The CONSISTENCY evidence is the forcing
-    # version IDENTITY: the two reads are not required to agree on the uri, because
-    # this read is the public one and the public-read redaction boundary withholds
+    # candidate-state read must recover the journal direct-file provenance that
+    # ``_forcing_context`` reads, marked with its tier so an operator can tell
+    # them apart.  The CONSISTENCY evidence is the forcing version IDENTITY: the
+    # two reads are not required to agree on the uri, because the candidate-state
+    # read is the public one and the public-read redaction boundary withholds
     # every s3-shaped uri behind a placeholder.  The placeholder assertion below
     # documents that boundary; it is not a "the uris agree" claim.
     from services.orchestrator.scheduler_init_state_match import EVIDENCE_REDACTION_PLACEHOLDERS
@@ -679,18 +660,19 @@ def test_candidate_state_applies_the_direct_file_forcing_fallback_the_context_re
     )
     repository = FileOrchestrationJournalRepository(journal_root)
 
-    forcing = repository.find_forcing_context(source_id="gfs", cycle_time=cycle_time, model_id="model_a")
+    direct = repository._forcing_context(source_id="gfs", cycle_time=cycle_time, model_id="model_a")
     state = _candidate_state(repository, cycle_time=cycle_time)
 
+    assert direct is not None
     assert state is not None
     # The agreement pin: same recovered forcing version identity from both reads.
-    assert state["forcing_version"]["forcing_version_id"] == forcing.forcing_version_id
-    assert forcing.forcing_version_id == "forc_gfs_2026062800_model_a"
+    assert state["forcing_version"]["forcing_version_id"] == direct["forcing_version_id"]
+    assert direct["forcing_version_id"] == "forc_gfs_2026062800_model_a"
     assert state["forcing_version"]["forcing_version_source"] == "direct"
     # The boundary pin: the recorded ``s3://`` uri reaches this read withheld, as
     # the canonical redaction placeholder that downstream decision logic treats as
     # "not probeable" rather than as a package reference.
-    assert forcing.forcing_package_uri == "s3://nhms/forcing/direct.tar"
+    assert direct["forcing_package_uri"] == "s3://nhms/forcing/direct.tar"
     recovered_uri = state["forcing_version"]["forcing_package_uri"]
     assert recovered_uri == "[object-uri]"
     assert recovered_uri in EVIDENCE_REDACTION_PLACEHOLDERS
@@ -768,20 +750,16 @@ def test_candidate_state_keeps_null_forcing_provenance_when_both_journal_tiers_a
 
     assert state is not None
     assert state["forcing_version"] is None
-    assert repository.find_forcing_context(
-        source_id="gfs",
-        cycle_time=cycle_time,
-        model_id="model_a",
-    ).forcing_version_id is None
+    assert repository._forcing_context(source_id="gfs", cycle_time=cycle_time, model_id="model_a") is None
 
 
 def test_candidate_state_degrades_a_corrupt_direct_forcing_file_instead_of_failing_the_pass(
     tmp_path: Path,
 ) -> None:
     # B7 (design D1 error-semantics ruling): the two read paths deliberately
-    # diverge on a corrupt direct file.  ``find_forcing_context`` is an explicit
-    # query and still raises; ``candidate_state`` is a bulk per-candidate
-    # derivation, so one corrupt file must not fail the whole scheduler pass.
+    # diverge on a corrupt direct file.  The direct-file read ``_forcing_context``
+    # raises; ``candidate_state`` is a bulk per-candidate derivation, so one
+    # corrupt file must not fail the whole scheduler pass.
     cycle_time = _dt("2026-06-28T00:00:00Z")
     journal_root = tmp_path / "journal"
     latest = _latest_view(cycle_time=cycle_time, hydro_status="created", jobs=[_active_job(cycle_time)])
@@ -797,10 +775,9 @@ def test_candidate_state_degrades_a_corrupt_direct_forcing_file_instead_of_faili
     assert state is not None
     assert state["forcing_version"] is None
     assert state["pipeline_status"] == "queued"
-    with pytest.raises(OrchestratorError) as error:
-        repository.find_forcing_context(source_id="gfs", cycle_time=cycle_time, model_id="model_a")
-    assert error.value.error_code == "FILE_JOURNAL_READ_BLOCKED"
-    assert "file_journal_record_type_mismatch" in error.value.message
+    with pytest.raises(FileOrchestrationJournalError) as error:
+        repository._forcing_context(source_id="gfs", cycle_time=cycle_time, model_id="model_a")
+    assert error.value.reason == "file_journal_record_type_mismatch"
 
 
 def test_file_orchestration_journal_source_scoped_read_handles_lowercase_ifs_history(
@@ -1061,26 +1038,9 @@ def test_file_orchestration_journal_public_outputs_are_recursively_sanitized(tmp
     assert "file://" not in serialized
 
 
-def test_file_orchestration_journal_malformed_forcing_context_blocks_public_context_read(tmp_path: Path) -> None:
+def test_file_orchestration_journal_direct_forcing_record_is_schema_bound(tmp_path: Path) -> None:
     cycle_time = _dt("2026-06-28T00:00:00Z")
     journal_root = tmp_path / "journal"
-    _write_json(
-        journal_root / "forcing/gfs/2026062800/model_a.json",
-        _direct_forcing_context_record(cycle_time=cycle_time, payload_overrides={"max_lead_hours": {"not": "scalar"}}),
-    )
-    repository = FileOrchestrationJournalRepository(journal_root)
-
-    with pytest.raises(OrchestratorError) as error:
-        repository.find_forcing_context(source_id="gfs", cycle_time=cycle_time, model_id="model_a")
-
-    assert error.value.error_code == "FILE_JOURNAL_READ_BLOCKED"
-    assert "file_journal_invalid_field" in error.value.message
-
-
-def test_file_orchestration_journal_direct_context_records_are_schema_bound(tmp_path: Path) -> None:
-    cycle_time = _dt("2026-06-28T00:00:00Z")
-    journal_root = tmp_path / "journal"
-    _write_json(journal_root / "models/model_a.json", {"payload": _model_context()})
     _write_json(
         journal_root / "forcing/gfs/2026062800/model_a.json",
         {
@@ -1095,15 +1055,10 @@ def test_file_orchestration_journal_direct_context_records_are_schema_bound(tmp_
     )
     repository = FileOrchestrationJournalRepository(journal_root)
 
-    with pytest.raises(OrchestratorError) as model_error:
-        repository.load_model_context("model_a")
-    with pytest.raises(OrchestratorError) as forcing_error:
-        repository.find_forcing_context(source_id="gfs", cycle_time=cycle_time, model_id="model_a")
+    with pytest.raises(FileOrchestrationJournalError) as forcing_error:
+        repository._forcing_context(source_id="gfs", cycle_time=cycle_time, model_id="model_a")
 
-    assert model_error.value.error_code == "FILE_JOURNAL_READ_BLOCKED"
-    assert "file_journal_schema_mismatch" in model_error.value.message
-    assert forcing_error.value.error_code == "FILE_JOURNAL_READ_BLOCKED"
-    assert "file_journal_schema_mismatch" in forcing_error.value.message
+    assert forcing_error.value.reason == "file_journal_schema_mismatch"
 
 
 @pytest.mark.parametrize("missing_field", ["source_id", "cycle_time", "model_id", "forcing_version_id"])
@@ -1117,67 +1072,14 @@ def test_file_orchestration_journal_direct_forcing_requires_content_identity(
     del record["payload"][missing_field]
     _write_json(journal_root / "forcing/gfs/2026062800/model_a.json", record)
 
-    with pytest.raises(OrchestratorError) as error:
-        FileOrchestrationJournalRepository(journal_root).find_forcing_context(
+    with pytest.raises(FileOrchestrationJournalError) as error:
+        FileOrchestrationJournalRepository(journal_root)._forcing_context(
             source_id="gfs",
             cycle_time=cycle_time,
             model_id="model_a",
         )
 
-    assert error.value.error_code == "FILE_JOURNAL_READ_BLOCKED"
-    assert "file_journal_missing_identity" in error.value.message
-
-
-def test_file_orchestration_journal_valid_direct_context_records_are_read(tmp_path: Path) -> None:
-    cycle_time = _dt("2026-06-28T00:00:00Z")
-    journal_root = tmp_path / "journal"
-    _write_json(journal_root / "models/model_a.json", _direct_model_context_record())
-    _write_json(
-        journal_root / "forcing/gfs/2026062800/model_a.json",
-        _direct_forcing_context_record(cycle_time=cycle_time),
-    )
-    repository = FileOrchestrationJournalRepository(journal_root)
-
-    model = repository.load_model_context("model_a")
-    forcing = repository.find_forcing_context(source_id="gfs", cycle_time=cycle_time, model_id="model_a")
-
-    assert model.model_id == "model_a"
-    assert model.segment_count == 7
-    assert forcing.forcing_version_id == "forc_gfs_2026062800_model_a"
-    assert forcing.max_lead_hours == 9
-
-
-def test_file_orchestration_journal_forcing_context_reads_db_lineage_json_fallback(
-    tmp_path: Path,
-) -> None:
-    cycle_time = _dt("2026-06-28T00:00:00Z")
-    journal_root = tmp_path / "journal"
-    _write_json(
-        journal_root / "forcing/gfs/2026062800/model_a.json",
-        _direct_forcing_context_record(
-            cycle_time=cycle_time,
-            payload_overrides={
-                "max_lead_hours": None,
-                "forcing_package_manifest_uri": None,
-                "forcing_package_manifest_checksum": None,
-                "lineage_json": {
-                    "max_lead_hours": 72,
-                    "forcing_package_manifest_uri": "s3://nhms/forcing/gfs/model_a/forcing_package.json",
-                    "forcing_package_manifest_checksum": "sha256:forcing-package",
-                },
-            },
-        ),
-    )
-
-    forcing = FileOrchestrationJournalRepository(journal_root).find_forcing_context(
-        source_id="gfs",
-        cycle_time=cycle_time,
-        model_id="model_a",
-    )
-
-    assert forcing.max_lead_hours == 72
-    assert forcing.forcing_package_manifest_uri == "s3://nhms/forcing/gfs/model_a/forcing_package.json"
-    assert forcing.forcing_package_manifest_checksum == "sha256:forcing-package"
+    assert error.value.reason == "file_journal_missing_identity"
 
 
 def _pipeline_reservation_record(
@@ -3937,17 +3839,6 @@ def test_file_journal_manual_retry_truth_sort_uses_created_at_before_retry_count
         service.record_manual_repair("fcst_gfs_2026062800_model_a", trusted_internal=True)
 
 
-def test_file_orchestration_journal_direct_model_context_must_match_path_model(tmp_path: Path) -> None:
-    journal_root = tmp_path / "journal"
-    _write_json(journal_root / "models/model_a.json", _direct_model_context_record("model_b"))
-
-    with pytest.raises(OrchestratorError) as error:
-        FileOrchestrationJournalRepository(journal_root).load_model_context("model_a")
-
-    assert error.value.error_code == "FILE_JOURNAL_READ_BLOCKED"
-    assert "file_journal_model_mismatch" in error.value.message
-
-
 def test_file_orchestration_journal_direct_forcing_record_must_match_path_identity(tmp_path: Path) -> None:
     cycle_time = _dt("2026-06-28T00:00:00Z")
     journal_root = tmp_path / "journal"
@@ -3956,254 +3847,14 @@ def test_file_orchestration_journal_direct_forcing_record_must_match_path_identi
         _direct_forcing_context_record(source_id="ifs", cycle_time=cycle_time),
     )
 
-    with pytest.raises(OrchestratorError) as error:
-        FileOrchestrationJournalRepository(journal_root).find_forcing_context(
+    with pytest.raises(FileOrchestrationJournalError) as error:
+        FileOrchestrationJournalRepository(journal_root)._forcing_context(
             source_id="gfs",
             cycle_time=cycle_time,
             model_id="model_a",
         )
 
-    assert error.value.error_code == "FILE_JOURNAL_READ_BLOCKED"
-    assert "file_journal_source_mismatch" in error.value.message
-
-
-def test_file_orchestration_journal_list_stage_statuses_returns_blocked_row(tmp_path: Path) -> None:
-    cycle_time = _dt("2026-06-28T00:00:00Z")
-    journal_root = tmp_path / "journal"
-    _write_json(
-        journal_root / "latest/gfs/2026062800/model_a.json",
-        {"schema_version": "wrong", "source_id": "gfs", "cycle_time": cycle_time.isoformat(), "model_id": "model_a"},
-    )
-
-    rows = FileOrchestrationJournalRepository(journal_root).list_stage_statuses(
-        source_id="gfs",
-        cycle_time=cycle_time,
-        model_id="model_a",
-    )
-
-    assert rows == [
-        {
-            "stage": "file_journal_read",
-            "status": "running",
-            "job_id": "file_journal_read_blocked",
-            "cycle_id": cycle_id_for("gfs", cycle_time),
-            "model_id": "model_a",
-            "slurm_job_id": "unknown_after_attempt",
-            "error_code": "file_journal_schema_mismatch",
-            "file_journal": {
-                "status": "blocked",
-                "reason": "file_journal_schema_mismatch",
-                "field": "schema_version",
-                "evidence": {
-                    "expected": FILE_ORCHESTRATION_LATEST_SCHEMA_VERSION,
-                    "actual": "wrong",
-                },
-            },
-        }
-    ]
-
-
-def test_file_orchestration_journal_list_stage_statuses_all_sources_for_cycle(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    cycle_time = _dt("2026-06-28T00:00:00Z")
-    journal_root = tmp_path / "journal"
-    gfs_job = _source_job(cycle_time, source_id="gfs", job_id="job_gfs_forecast")
-    ifs_job = _source_job(cycle_time, source_id="ifs", job_id="job_ifs_forecast")
-    _write_json(
-        journal_root / "latest/gfs/2026062800/model_a.json",
-        _latest_view(source_id="gfs", cycle_time=cycle_time, jobs=[gfs_job]),
-    )
-    _write_json(
-        journal_root / "latest/ifs/2026062800/model_a.json",
-        _latest_view(source_id="ifs", cycle_time=cycle_time, jobs=[ifs_job]),
-    )
-    repository = FileOrchestrationJournalRepository(journal_root)
-    read_paths: list[Path] = []
-    original_read_optional_json = repository._read_optional_json
-
-    def read_optional_json(path: Path) -> dict[str, Any] | None:
-        read_paths.append(path.relative_to(journal_root))
-        return original_read_optional_json(path)
-
-    monkeypatch.setattr(repository, "_read_optional_json", read_optional_json)
-
-    rows = repository.list_stage_statuses(
-        source_id=None,
-        cycle_time=cycle_time,
-        model_id="model_a",
-    )
-
-    assert {
-        (source.source_id, source.source_segment)
-        for source in repository._cycle_source_discoveries(cycle_time=cycle_time)
-    } == {("gfs", "gfs"), ("IFS", "ifs")}
-    assert Path("latest/ifs/2026062800/model_a.json") in read_paths
-    assert Path("latest/IFS/2026062800/model_a.json") not in read_paths
-    assert {(row["job_id"], row["source_id"]) for row in rows} == {
-        ("job_gfs_forecast", "gfs"),
-        ("job_ifs_forecast", "IFS"),
-    }
-    assert {row["cycle_id"] for row in rows} == {
-        cycle_id_for("gfs", cycle_time),
-        cycle_id_for("ifs", cycle_time),
-    }
-
-
-def test_file_orchestration_journal_list_stage_statuses_all_sources_reads_mixed_alias_history(
-    tmp_path: Path,
-) -> None:
-    cycle_time = _dt("2026-06-28T00:00:00Z")
-    cycle_stamp = format_cycle_time(cycle_time)
-    journal_root = tmp_path / "journal"
-    latest_job = _active_job(cycle_time)
-    latest_job.update(
-        {
-            "job_id": "job_ifs_latest_download",
-            "idempotency_key": f"cycle_ifs_{cycle_stamp}:download_source_cycle",
-            "run_id": f"fcst_ifs_{cycle_stamp}_model_a",
-            "cycle_id": cycle_id_for("IFS", cycle_time),
-            "source_id": "IFS",
-            "stage": "download_source_cycle",
-        }
-    )
-    history_job = _active_job(cycle_time)
-    history_job.update(
-        {
-            "job_id": "job_ifs_history_forecast",
-            "idempotency_key": f"cycle_ifs_{cycle_stamp}:forecast",
-            "run_id": f"fcst_ifs_{cycle_stamp}_model_a",
-            "cycle_id": cycle_id_for("IFS", cycle_time),
-            "source_id": "ifs",
-            "stage": "forecast",
-            "slurm_job_id": "3002",
-            "submitted_at": "2026-06-28T00:02:00Z",
-        }
-    )
-    latest = _latest_view(source_id="IFS", cycle_time=cycle_time, jobs=[latest_job])
-    latest["forcing_version"] = None
-    _write_json(journal_root / "latest/IFS/2026062800/model_a.json", latest)
-    _write_jsonl(
-        journal_root / "journal/ifs/2026062800.jsonl",
-        [
-            _journal_record(
-                record_type="pipeline_job",
-                source_id="ifs",
-                cycle_time=cycle_time,
-                payload=history_job,
-            )
-        ],
-    )
-    repository = FileOrchestrationJournalRepository(journal_root)
-
-    # #1761 D3 re-pin (a recorded contract change, not an oracle edit): the
-    # cross-surface merge now dedupes by `(st_dev, st_ino)` identity, so this
-    # assertion became filesystem-dependent.  On a case-insensitive volume
-    # `latest/IFS` and `journal/ifs` ARE one directory per surface and collapse
-    # to a single segment; on a case-sensitive volume no surface can prove
-    # identity and both spellings stay, exactly as before.
-    discovered = [
-        (source.source_id, source.source_segments)
-        for source in repository._cycle_source_discoveries(cycle_time=cycle_time)
-    ]
-    if _filesystem_is_case_sensitive(tmp_path):
-        assert discovered == [("IFS", ("IFS", "ifs"))]
-    else:
-        assert discovered == [("IFS", ("IFS",))]
-
-    rows = repository.list_stage_statuses(
-        source_id=None,
-        cycle_time=cycle_time,
-        model_id="model_a",
-    )
-
-    rows_by_job_id = {row["job_id"]: row for row in rows}
-    assert set(rows_by_job_id) == {"job_ifs_latest_download", "job_ifs_history_forecast"}
-    assert {row["source_id"] for row in rows_by_job_id.values()} == {"IFS"}
-    assert {row["cycle_id"] for row in rows_by_job_id.values()} == {cycle_id_for("IFS", cycle_time)}
-
-
-def test_file_orchestration_journal_list_stage_statuses_preserves_db_stage_order(tmp_path: Path) -> None:
-    cycle_time = _dt("2026-06-28T00:00:00Z")
-    journal_root = tmp_path / "journal"
-    jobs = [
-        _source_job(cycle_time, source_id="gfs", job_id="job_unknown", stage="custom_stage"),
-        _source_job(cycle_time, source_id="gfs", job_id="job_forecast", stage="forecast"),
-        _source_job(cycle_time, source_id="gfs", job_id="job_convert_canonical", stage="convert_canonical"),
-        _source_job(cycle_time, source_id="gfs", job_id="job_download_gfs", stage="download_gfs"),
-        _source_job(cycle_time, source_id="gfs", job_id="job_forcing", stage="forcing"),
-        _source_job(cycle_time, source_id="gfs", job_id="job_parse_output", stage="parse_output"),
-        _source_job(cycle_time, source_id="gfs", job_id="job_publish", stage="publish"),
-    ]
-    _write_json(
-        journal_root / "latest/gfs/2026062800/model_a.json",
-        _latest_view(cycle_time=cycle_time, jobs=jobs),
-    )
-
-    rows = FileOrchestrationJournalRepository(journal_root).list_stage_statuses(
-        source_id="gfs",
-        cycle_time=cycle_time,
-        model_id="model_a",
-    )
-
-    assert [row["job_id"] for row in rows] == [
-        "job_download_gfs",
-        "job_convert_canonical",
-        "job_forcing",
-        "job_forecast",
-        "job_publish",
-        "job_parse_output",
-        "job_unknown",
-    ]
-
-
-def test_file_orchestration_journal_list_stage_statuses_all_sources_blocks_malformed_source(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    cycle_time = _dt("2026-06-28T00:00:00Z")
-    journal_root = tmp_path / "journal"
-    gfs_job = _source_job(cycle_time, source_id="gfs", job_id="job_gfs_forecast")
-    _write_json(
-        journal_root / "latest/gfs/2026062800/model_a.json",
-        _latest_view(source_id="gfs", cycle_time=cycle_time, jobs=[gfs_job]),
-    )
-    _write_json(
-        journal_root / "latest/ifs/2026062800/model_a.json",
-        {
-            "schema_version": "wrong /secret/schema token=stage-secret",
-            "source_id": "ifs",
-            "cycle_time": cycle_time.isoformat(),
-            "model_id": "model_a",
-        },
-    )
-    repository = FileOrchestrationJournalRepository(journal_root)
-    read_paths: list[Path] = []
-    original_read_optional_json = repository._read_optional_json
-
-    def read_optional_json(path: Path) -> dict[str, Any] | None:
-        read_paths.append(path.relative_to(journal_root))
-        return original_read_optional_json(path)
-
-    monkeypatch.setattr(repository, "_read_optional_json", read_optional_json)
-
-    rows = repository.list_stage_statuses(
-        source_id=None,
-        cycle_time=cycle_time,
-        model_id="model_a",
-    )
-    rendered = json.dumps(rows, sort_keys=True)
-
-    assert Path("latest/ifs/2026062800/model_a.json") in read_paths
-    assert Path("latest/IFS/2026062800/model_a.json") not in read_paths
-    assert [row["job_id"] for row in rows] == ["job_gfs_forecast", "file_journal_read_blocked"]
-    assert rows[1]["cycle_id"] == cycle_id_for("ifs", cycle_time)
-    assert rows[1]["error_code"] == "file_journal_schema_mismatch"
-    assert "/secret/schema" not in rendered
-    assert "stage-secret" not in rendered
-    assert "[local-path]" in rendered
-    assert "[redacted]" in rendered
+    assert error.value.reason == "file_journal_source_mismatch"
 
 
 def test_file_orchestration_journal_discovery_uses_no_follow_listing_and_missing_dirs_are_absent(
@@ -4918,6 +4569,7 @@ def test_file_orchestration_journal_direct_pipeline_job_envelope_payload_job_mis
     [
         ("latest_model", "model_id"),
         ("nested_hydro", "model_id"),
+        ("nested_model_context", "model_id"),
     ],
 )
 def test_file_orchestration_journal_latest_identity_mismatch_blocks_reads(
@@ -4930,6 +4582,8 @@ def test_file_orchestration_journal_latest_identity_mismatch_blocks_reads(
     latest = _latest_view(cycle_time=cycle_time, hydro_status="complete", jobs=[_active_job(cycle_time)])
     if case_name == "latest_model":
         latest["model_id"] = "model_b"
+    elif case_name == "nested_model_context":
+        latest["model_context"] = _model_context("model_b")
     else:
         assert latest["hydro_run"] is not None
         latest["hydro_run"]["model_id"] = "model_b"
@@ -5052,46 +4706,28 @@ def test_file_orchestration_journal_non_object_payload_blocks_state_replay_surfa
     assert state["file_journal"]["field"] == "payload"
 
 
-@pytest.mark.parametrize("surface", ["direct_model", "direct_forcing"])
-def test_file_orchestration_journal_non_object_payload_blocks_direct_context_records(
-    tmp_path: Path,
-    surface: str,
-) -> None:
+def test_file_orchestration_journal_non_object_payload_blocks_direct_forcing_record(tmp_path: Path) -> None:
     cycle_time = _dt("2026-06-28T00:00:00Z")
     journal_root = tmp_path / "journal"
-    if surface == "direct_model":
-        _write_json(
-            journal_root / "models/model_a.json",
-            {
-                "schema_version": FILE_ORCHESTRATION_JOURNAL_SCHEMA_VERSION,
-                "record_type": "model_context",
-                "model_id": "model_a",
-                "payload": ["not-an-object"],
-            },
+    _write_json(
+        journal_root / "forcing/gfs/2026062800/model_a.json",
+        {
+            "schema_version": FILE_ORCHESTRATION_JOURNAL_SCHEMA_VERSION,
+            "record_type": "forcing_version",
+            "source_id": "gfs",
+            "cycle_time": cycle_time.isoformat(),
+            "model_id": "model_a",
+            "payload": ["not-an-object"],
+        },
+    )
+    with pytest.raises(FileOrchestrationJournalError) as error:
+        FileOrchestrationJournalRepository(journal_root)._forcing_context(
+            source_id="gfs",
+            cycle_time=cycle_time,
+            model_id="model_a",
         )
-        with pytest.raises(OrchestratorError) as error:
-            FileOrchestrationJournalRepository(journal_root).load_model_context("model_a")
-    else:
-        _write_json(
-            journal_root / "forcing/gfs/2026062800/model_a.json",
-            {
-                "schema_version": FILE_ORCHESTRATION_JOURNAL_SCHEMA_VERSION,
-                "record_type": "forcing_version",
-                "source_id": "gfs",
-                "cycle_time": cycle_time.isoformat(),
-                "model_id": "model_a",
-                "payload": ["not-an-object"],
-            },
-        )
-        with pytest.raises(OrchestratorError) as error:
-            FileOrchestrationJournalRepository(journal_root).find_forcing_context(
-                source_id="gfs",
-                cycle_time=cycle_time,
-                model_id="model_a",
-            )
 
-    assert error.value.error_code == "FILE_JOURNAL_READ_BLOCKED"
-    assert "file_journal_expected_object" in error.value.message
+    assert error.value.reason == "file_journal_expected_object"
 
 
 def test_file_orchestration_journal_direct_pipeline_job_requires_journal_schema(tmp_path: Path) -> None:
@@ -5382,13 +5018,11 @@ def test_file_orchestration_journal_model_scoped_journal_replay_ignores_sibling_
     )
     repository = FileOrchestrationJournalRepository(journal_root)
 
-    forcing = repository.find_forcing_context(source_id="gfs", cycle_time=cycle_time, model_id="model_a")
     state = _candidate_state(repository, cycle_time=cycle_time)
 
-    assert forcing.forcing_version_id == "forc_gfs_2026062800_model_a"
-    assert forcing.max_lead_hours == 3
     assert state is not None
     assert state["forcing_version"]["forcing_version_id"] == "forc_gfs_2026062800_model_a"
+    assert state["forcing_version"]["max_lead_hours"] == 3
     assert state["hydro_status"] is None
 
 
@@ -11963,12 +11597,11 @@ def test_probe_fails_loud_when_the_journal_source_parent_is_a_symlink(tmp_path: 
     assert caught.value.reason == "file_journal_unreadable"
 
     # The public read surfaces it the way it surfaces a corrupt journal file:
-    # a blocked row carrying the reason, not a silently empty status list.
-    blocked = FileOrchestrationJournalRepository(root).list_stage_statuses(
-        source_id="gfs",
-        cycle_time=_PROBE_CYCLE,
-    )
-    assert [row["file_journal"]["reason"] for row in blocked] == ["file_journal_unreadable"]
+    # a blocked candidate state carrying the reason, not a silently empty read.
+    blocked = _candidate_state(FileOrchestrationJournalRepository(root), cycle_time=_PROBE_CYCLE)
+    assert blocked is not None
+    assert blocked["file_journal"]["status"] == "blocked"
+    assert blocked["file_journal"]["reason"] == "file_journal_unreadable"
 
 
 def test_symlinked_journal_source_parent_fails_a_sequence_write_loud(tmp_path: Path) -> None:
@@ -12094,7 +11727,7 @@ def test_genuine_absence_under_real_directories_stays_a_legal_empty_read(tmp_pat
     repository = FileOrchestrationJournalRepository(root)
     assert repository._cycle_journal_records(source_id="gfs", cycle_time=_PROBE_CYCLE) == []
     assert repository._next_sequence_unlocked(source_id="gfs", cycle_time=_PROBE_CYCLE) == 1
-    assert repository.list_stage_statuses(source_id="gfs", cycle_time=_PROBE_CYCLE) == []
+    assert _candidate_state(repository, cycle_time=_PROBE_CYCLE) is None
 
     cold = FileOrchestrationJournalRepository(tmp_path / "never-initialized")
     assert cold._cycle_journal_records(source_id="gfs", cycle_time=_PROBE_CYCLE) == []
@@ -17597,9 +17230,13 @@ def test_cross_surface_alias_discovery_reads_each_source_directory_once(
 ) -> None:
     """#1761: `latest/IFS` + `journal/ifs` must not enumerate one directory twice.
 
-    Input: the mixed-spelling tree above, read through the public
-    `list_stage_statuses(source_id=None, ...)` lane — the one that runs the
-    cross-surface merge and feeds its result into the overrides branch.
+    Input: the mixed-spelling tree above, read through the public source-scoped
+    `candidate_state(source_id="IFS", ...)`, whose alias segments come from the
+    primary branch of `_cycle_read_source_segments`; the cross-surface merge is
+    then checked on `_cycle_source_discoveries` directly.  No production read
+    feeds the merge into the overrides branch any more (#3508 deleted the
+    all-sources stage-status listing); `test_source_segment_overrides_dedupe_by_identity`
+    pins that branch's identity dedup on its own.
     Expected on either filesystem: no `(st_dev, st_ino)` is opened under two
     spellings.  Expected additionally on a case-insensitive volume: exactly one
     segment; on a case-sensitive volume both, because neither directory exists
@@ -17625,10 +17262,10 @@ def test_cross_surface_alias_discovery_reads_each_source_directory_once(
     monkeypatch.setattr(FileOrchestrationJournalRepository, "_read_optional_json", record_json)
     monkeypatch.setattr(FileOrchestrationJournalRepository, "_read_jsonl", record_jsonl)
 
-    rows = repository.list_stage_statuses(
-        source_id=None, cycle_time=_ALIAS_CYCLE, model_id="model_a"
-    )
-    assert {row["job_id"] for row in rows} == {
+    state = _candidate_state(repository, source_id="IFS", cycle_time=_ALIAS_CYCLE)
+    assert state is not None
+    assert state.get("file_journal") is None
+    assert {job["job_id"] for job in state["pipeline_jobs"]} == {
         "job_ifs_latest_download",
         "job_ifs_history_forecast",
     }
@@ -17650,14 +17287,15 @@ def test_cross_surface_alias_discovery_reads_each_source_directory_once(
     }
     assert not duplicated, duplicated
 
-    segments = [
-        source.source_segments
+    # Both spellings normalize to the one canonical source id, `IFS`.
+    discovered = [
+        (source.source_id, source.source_segments)
         for source in repository._cycle_source_discoveries(cycle_time=_ALIAS_CYCLE)
     ]
     if _filesystem_is_case_sensitive(tmp_path):
-        assert segments == [("IFS", "ifs")]
+        assert discovered == [("IFS", ("IFS", "ifs"))]
     else:
-        assert segments == [("IFS",)]
+        assert discovered == [("IFS", ("IFS",))]
 
 
 def test_merge_cycle_source_discovery_without_root_keeps_string_dedup(tmp_path: Path) -> None:
