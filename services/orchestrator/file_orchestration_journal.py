@@ -126,8 +126,6 @@ from services.orchestrator.file_journal_paths import (
     _canonical_candidate_run_id,
     _canonical_forcing_version_id,
     _cycle_read_source_segments,
-    _cycle_source_discovery_from_segment,
-    _CycleSourceDiscovery,
     _iter_discovered_files,
     _journal_identity_from_path,
     _journal_segment_name,
@@ -135,19 +133,16 @@ from services.orchestrator.file_journal_paths import (
     _journal_segment_sort_key,
     _journal_segment_stem_in_cycle_scope,
     _latest_identity_from_path,
-    _merge_cycle_source_discovery,
     _names_same_directory,
     _optional_safe_identity,
     _record_model_id,
     _relative_evidence,
-    _require_journal_segment_lineage,
     _require_model_id,
     _require_record_payload_identity_match,
     _require_source_cycle,
     _required_source_id,
     _safe_segment,
     _source_segment_directory_identities,
-    _split_journal_segment_stem,
     _validate_event_identity,
     _validate_forcing_version_identity,
     _validate_forecast_cycle_identity,
@@ -675,7 +670,6 @@ __all__ = (
     "_cycle_scope_from_file_run_id",
     "_cycle_scope_from_idempotency_key",
     "_cycle_scope_from_job_id",
-    "_cycle_source_discovery_from_segment",
     "_cycle_time_from_job",
     "_db_compatible_pipeline_job_order_key",
     "_file_auto_retry_job_can_be_reused",
@@ -693,7 +687,6 @@ __all__ = (
     "_job_needs_restart_reconcile",
     "_journal_record_for_write",
     "_journal_segment_stem_in_cycle_scope",
-    "_merge_cycle_source_discovery",
     "_names_same_directory",
     "_next_current_master_retry_identity",
     "_normalize_file_source_id",
@@ -3174,76 +3167,17 @@ class FileOrchestrationJournalRepository(
                 reason,
             )
 
-    def _cycle_source_ids(self, *, cycle_time: datetime) -> list[str]:
-        return sorted({source.source_id for source in self._cycle_source_discoveries(cycle_time=cycle_time)})
-
-    def _cycle_source_discoveries(self, *, cycle_time: datetime) -> list[_CycleSourceDiscovery]:
-        cycle_segment = format_cycle_time(cycle_time)
-        sources: dict[str, _CycleSourceDiscovery] = {}
-        for path in sorted(
-            _iter_regular_json_files(
-                self.root / "latest",
-                root=self.root,
-                recursive=True,
-                max_files=self.max_files,
-                max_depth=self.max_depth,
-            )
-        ):
-            parts = path.relative_to(self.root).parts
-            if len(parts) == 4 and parts[0] == "latest" and parts[2] == cycle_segment:
-                source = _cycle_source_discovery_from_segment(parts[1])
-                _merge_cycle_source_discovery(sources, source, root=self.root)
-        for surface in ("journal", "pipeline-events"):
-            for path in sorted(
-                _iter_jsonl_files(
-                    self.root / surface,
-                    root=self.root,
-                    max_files=self.max_files,
-                    max_depth=self.max_depth,
-                )
-            ):
-                parts = path.relative_to(self.root).parts
-                if len(parts) != 3 or parts[0] != surface:
-                    continue
-                # A continuation segment belongs to its base cycle; skipping it
-                # would hide the newest content of an overflowed cycle.
-                segment_cycle, segment_index = _split_journal_segment_stem(Path(parts[2]).stem)
-                if segment_cycle != cycle_segment:
-                    continue
-                _require_journal_segment_lineage(
-                    path,
-                    root=self.root,
-                    cycle_segment=segment_cycle,
-                    segment_index=segment_index,
-                )
-                source = _cycle_source_discovery_from_segment(parts[1])
-                _merge_cycle_source_discovery(sources, source, root=self.root)
-        file_source_ids = set(sources)
-        for job in self._iter_direct_pipeline_job_records():
-            if _format_utc(_cycle_time_from_job(job)) == _format_utc(cycle_time):
-                source_id = _source_id_from_job(job)
-                if source_id not in file_source_ids:
-                    sources.setdefault(
-                        source_id,
-                        _CycleSourceDiscovery(source_id=source_id, source_segments=(_safe_segment(source_id),)),
-                    )
-        return sorted(sources.values(), key=lambda source: (source.source_id, source.source_segments))
-
     def _cycle_rows(
         self,
         *,
         source_id: str,
         cycle_time: datetime,
         model_id: str | None,
-        source_segment_override: str | None = None,
-        source_segment_overrides: tuple[str, ...] | None = None,
     ) -> _CycleRows:
         rows = _CycleRows()
         source_id = _normalize_file_source_id(source_id, field="source_id")
         source_segments = _cycle_read_source_segments(
             source_id=source_id,
-            source_segment_override=source_segment_override,
-            source_segment_overrides=source_segment_overrides,
             root=self.root,
         )
         cycle_segment = format_cycle_time(cycle_time)
@@ -3404,7 +3338,6 @@ class FileOrchestrationJournalRepository(
             return {}
         source_segments = _cycle_read_source_segments(
             source_id=source_id,
-            source_segment_override=None,
             root=self.root,
         )
         cycle_segment = format_cycle_time(cycle_time)
@@ -4475,7 +4408,6 @@ class FileOrchestrationJournalRepository(
     ) -> list[dict[str, Any]]:
         source_segments = _cycle_read_source_segments(
             source_id=source_id,
-            source_segment_override=None,
             root=self.root,
         )
         cycle_segment = format_cycle_time(cycle_time)
@@ -4641,7 +4573,6 @@ class FileOrchestrationJournalRepository(
                         cycle_time=cycle_time,
                         source_segments=_cycle_read_source_segments(
                             source_id=source_id,
-                            source_segment_override=None,
                             root=self.root,
                         ),
                         cycle_segment=format_cycle_time(cycle_time),
@@ -5575,7 +5506,7 @@ class FileOrchestrationJournalRepository(
     def _next_sequence_unlocked(self, *, source_id: str, cycle_time: datetime) -> int:
         source_id = _normalize_file_source_id(source_id, field="source_id")
         cycle_segment = format_cycle_time(cycle_time)
-        source_segments = _cycle_read_source_segments(source_id=source_id, source_segment_override=None, root=self.root)
+        source_segments = _cycle_read_source_segments(source_id=source_id, root=self.root)
         # #1734 D11: baseline lane — the write paths' sequence floor replay.
         with journal_read_lane("sequence_replay"):
             sequences: list[int] = []
@@ -5615,7 +5546,6 @@ class FileOrchestrationJournalRepository(
         if source_segments is None:
             source_segments = _cycle_read_source_segments(
                 source_id=source_id,
-                source_segment_override=None,
                 root=self.root,
             )
         # #1734 D11: baseline lane — same family as `_next_sequence_unlocked`.
@@ -5756,7 +5686,6 @@ class FileOrchestrationJournalRepository(
         cycle_segment = format_cycle_time(cycle_time)
         for source_segment in _cycle_read_source_segments(
             source_id=source_id,
-            source_segment_override=None,
             root=self.root,
         ):
             for surface in ("journal", "pipeline-events"):

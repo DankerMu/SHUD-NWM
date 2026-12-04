@@ -269,8 +269,8 @@ When appending a record (or record batch) to a per-cycle journal event log would
 
 - **WHEN** a cycle has continuation segments and a journal-wide
   enumeration reader (pipeline-job queries by cycle/run/slurm-id,
-  rollback-scope iteration, reconcile-inventory backfill, cycle source
-  discovery) walks the journal surface
+  rollback-scope iteration, reconcile-inventory backfill) walks the
+  journal surface
 - **THEN** continuation segments resolve to their base cycle — no
   invalid-cycle-time error and no silently skipped segment records —
   replay and inventory backfill arbitrate records in segment order
@@ -1463,46 +1463,6 @@ Cold archives SHALL NOT become a transparent read tier. Recovery SHALL be an exp
 - **THEN** the scheduler state-index file and its usable entries remain byte-identical
 - **THEN** an existing model cannot be reclassified as `cold_new_model` because journal retention removed a state-index history anchor
 
-### Requirement: Source-segment discovery SHALL deduplicate per-source directories by filesystem identity on every path that offers more than one spelling
-
-Source-segment discovery SHALL collapse two spellings of a per-source directory segment into one only when some surface proves, by `(st_dev, st_ino)` under a no-follow stat, that they name one directory — on every path that offers more than one spelling for one cycle read: the primary alias list, an explicit list of segment overrides, and the merge of segments discovered across the `latest`, `journal`, `pipeline-events` and by-cycle surfaces. On a case-insensitive filesystem
-this guarantees every per-source directory is enumerated once per cycle read,
-so record and file budgets are not silently doubled; on a case-sensitive
-filesystem no surface can prove identity, so both spellings are kept and both
-directories are read, unchanged. A symlinked alias keeps its own inode under the
-no-follow stat and SHALL therefore stay in the list, where the read path's
-containment discipline fails it closed. Collapsing SHALL NOT weaken the existing
-checks on an override list: each override is still validated against the
-requested source, and an override list that dedupes to nothing still fails
-closed as a missing identity.
-
-#### Scenario: Mixed spellings discovered across surfaces read one directory once
-
-- **WHEN** on a case-insensitive filesystem the cycle's source is discovered
-  as `latest/IFS` on one surface and `journal/ifs` on another
-- **THEN** a public read for that cycle opens no `(st_dev, st_ino)` under two
-  spellings, so every record is read exactly once
-
-#### Scenario: Two real directories on a case-sensitive filesystem are both read
-
-- **WHEN** `journal/gfs` and `journal/GFS` are distinct real directories each
-  holding records
-- **THEN** the read enumerates both and returns rows from both
-
-#### Scenario: An override list with both spellings collapses only when proven identical
-
-- **WHEN** a cycle read is given segment overrides `("IFS", "ifs")`
-- **THEN** on a case-insensitive filesystem one segment is read; on a
-  case-sensitive filesystem both are; an override naming a different source is
-  still rejected as a source mismatch; and an override list left empty after
-  collapsing still fails closed as a missing identity
-
-#### Scenario: A symlinked alias is kept and fails closed
-
-- **WHEN** one spelling of the segment is a symlink to a directory elsewhere
-- **THEN** it is not collapsed into the real directory's entry, and the read
-  through it fails closed under the containment discipline
-
 ### Requirement: A read-only census SHALL report job-id scope divergence on every surface the reconcile scan and the canonical lookup read, using the write gate's own predicate
 
 The file journal SHALL offer a read-only census command that classifies every
@@ -1769,3 +1729,24 @@ rows and its errors equal those of a repository that shares nothing.
 
 - **WHEN** completion scoring runs over a cycle whose records are shared
 - **THEN** the shared records are, afterwards, deep-equal to what was decoded
+
+### Requirement: Source-segment discovery SHALL deduplicate the spellings of a per-source directory by filesystem identity
+
+A cycle read is scoped to one source and resolves that source's directory segment to a primary alias list: the requested spelling and its lower-case and upper-case forms. Source-segment discovery SHALL collapse two spellings in that list into one only when some surface (`latest`, `journal`, `pipeline-events` or the by-cycle job surface) proves, by `(st_dev, st_ino)` under a no-follow stat, that they name one directory. On a case-insensitive filesystem this guarantees every per-source directory is enumerated once per cycle read, so record and file budgets are not silently doubled; on a case-sensitive filesystem no surface can prove identity, so both spellings are kept and both directories are read. A symlinked alias keeps its own inode under the no-follow stat and SHALL therefore stay in the list, where the read path's containment discipline fails it closed.
+
+The primary alias list is the only source of segment spellings for a cycle read: a cycle read SHALL take its segment spellings only from the primary alias list of the source it is scoped to, and accepts no caller-supplied spelling.
+
+#### Scenario: Mixed spellings across surfaces read one directory once
+
+- **WHEN** on a case-insensitive filesystem the source's directory is spelled `latest/IFS` on one surface and `journal/ifs` on another
+- **THEN** a public read for that source and cycle opens no `(st_dev, st_ino)` under two spellings, so every record is read exactly once
+
+#### Scenario: Two real directories on a case-sensitive filesystem are both read
+
+- **WHEN** `journal/gfs` and `journal/GFS` are distinct real directories each holding records
+- **THEN** the read enumerates both and returns rows from both
+
+#### Scenario: A symlinked alias is kept and fails closed
+
+- **WHEN** one spelling of the segment is a symlink to a directory elsewhere
+- **THEN** it is not collapsed into the real directory's entry, and the read through it fails closed under the containment discipline

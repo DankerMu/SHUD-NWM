@@ -16,7 +16,6 @@ import os
 import re
 import stat
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -52,89 +51,6 @@ _JOURNAL_SEGMENT_INDEX_RE = re.compile(r"[1-9][0-9]*")
 # only consumer, the cohort branch of `_model_id_from_run_identity`, needs an
 # exact cohort id.
 _CYCLE_RUN_ID_RE = re.compile(r"^cycle_([^_]+)_(\d{10})$")
-
-
-@dataclass(frozen=True)
-class _CycleSourceDiscovery:
-    source_id: str
-    source_segments: tuple[str, ...]
-
-    @property
-    def source_segment(self) -> str:
-        return self.source_segments[0]
-
-
-def _cycle_source_discovery_from_segment(source_segment: str) -> _CycleSourceDiscovery:
-    source_segment = _safe_segment(source_segment)
-    return _CycleSourceDiscovery(
-        source_id=_normalize_file_source_id(source_segment, field="source_id"),
-        source_segments=(source_segment,),
-    )
-
-
-def _merge_cycle_source_discovery(
-    sources: dict[str, _CycleSourceDiscovery],
-    source: _CycleSourceDiscovery,
-    *,
-    root: Path | None = None,
-) -> None:
-    """Merge one surface's discovery into the per-source segment list.
-
-    #1761 D3: when ``root`` is given, a candidate segment is dropped only when
-    ``_names_same_directory`` proves by ``(st_dev, st_ino)`` that it names a
-    directory already kept — the same identity discipline the primary alias
-    branch of ``_cycle_read_source_segments`` uses.  On a case-insensitive
-    volume the mixed pair this merge used to produce (``latest/IFS`` +
-    ``journal/ifs``) collapses to one segment, so every record is read once; on
-    a case-sensitive volume no surface can prove identity and both real
-    directories stay.  A symlinked alias keeps its own inode under the no-follow
-    stat and therefore stays too, where the read path fails it closed.  With
-    ``root is None`` the historical string dedup is kept unchanged.
-    """
-
-    existing = sources.get(source.source_id)
-    if existing is None:
-        sources[source.source_id] = source
-        return
-    source_segments = list(existing.source_segments)
-    # The identity probe costs one no-follow stat per surface per kept segment,
-    # and this merge runs once per matching file under ``latest/`` and once per
-    # matching segment under ``journal/``/``pipeline-events/``.  So it is
-    # deferred until a candidate actually survives the cheap string check: the
-    # common case, where every surface spells the source the same way, pays
-    # nothing beyond the string compare it already paid.
-    kept_identities: list[dict[str, tuple[int, int]]] | None = None
-    for source_segment in source.source_segments:
-        if source_segment in source_segments:
-            continue
-        if root is not None:
-            if kept_identities is None:
-                kept_identities = [
-                    _source_segment_directory_identities(root, segment) for segment in source_segments
-                ]
-            if any(_names_same_directory(root, source_segment, identities) for identities in kept_identities):
-                continue
-            kept_identities.append(_source_segment_directory_identities(root, source_segment))
-        source_segments.append(source_segment)
-    sources[source.source_id] = _CycleSourceDiscovery(
-        source_id=existing.source_id,
-        source_segments=tuple(source_segments),
-    )
-
-
-def _cycle_read_source_segment(*, source_id: str, source_segment_override: str | None) -> str:
-    if source_segment_override is None:
-        return _safe_segment(source_id)
-    source_segment = _safe_segment(source_segment_override)
-    segment_source_id = _normalize_file_source_id(source_segment, field="source_id")
-    if segment_source_id != source_id:
-        from services.orchestrator.file_orchestration_journal import FileOrchestrationJournalError
-        raise FileOrchestrationJournalError(
-            "file_journal_source_mismatch",
-            field="source_id",
-            evidence={"expected": source_id, "actual": segment_source_id[:80]},
-        )
-    return source_segment
 
 
 _SOURCE_SEGMENT_SURFACES: tuple[str, ...] = (
@@ -185,40 +101,9 @@ def _names_same_directory(
 def _cycle_read_source_segments(
     *,
     source_id: str,
-    source_segment_override: str | None,
-    source_segment_overrides: tuple[str, ...] | None = None,
     root: Path | None = None,
 ) -> tuple[str, ...]:
-    if source_segment_overrides is not None:
-        segments: list[str] = []
-        # #1761 D3: mirror the primary branch's identity dedup.  Every override
-        # still goes through `_cycle_read_source_segment` first, so the
-        # per-item source-mismatch validation (`file_journal_source_mismatch`)
-        # is unchanged, and an override list that is empty after collapsing
-        # still fails closed with `file_journal_missing_identity`.
-        override_identities: list[dict[str, tuple[int, int]]] = []
-        for source_segment_override_item in source_segment_overrides:
-            segment = _cycle_read_source_segment(
-                source_id=source_id,
-                source_segment_override=source_segment_override_item,
-            )
-            if segment in segments:
-                continue
-            if root is not None:
-                if any(_names_same_directory(root, segment, identities) for identities in override_identities):
-                    continue
-                override_identities.append(_source_segment_directory_identities(root, segment))
-            segments.append(segment)
-        if not segments:
-            from services.orchestrator.file_orchestration_journal import FileOrchestrationJournalError
-            raise FileOrchestrationJournalError("file_journal_missing_identity", field="source_id")
-        return tuple(segments)
-    primary = _cycle_read_source_segment(
-        source_id=source_id,
-        source_segment_override=source_segment_override,
-    )
-    if source_segment_override is not None:
-        return (primary,)
+    primary = _safe_segment(source_id)
     segments = [primary]
     kept_identities: list[dict[str, tuple[int, int]]] = (
         [_source_segment_directory_identities(root, primary)] if root is not None else []

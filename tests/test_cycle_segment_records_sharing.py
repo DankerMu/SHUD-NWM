@@ -245,7 +245,7 @@ def _cold(root: Path, model_id: str | None) -> Any:
 
 
 def _source_segments(root: Path) -> tuple[str, ...]:
-    return journal_module._cycle_read_source_segments(source_id="gfs", source_segment_override=None, root=root)
+    return journal_module._cycle_read_source_segments(source_id="gfs", root=root)
 
 
 def _key(surface: str, source_segment: str = "gfs", cycle_segment: str = CYCLE_SEGMENT) -> tuple[str, str, str]:
@@ -564,12 +564,14 @@ def test_the_cache_keeps_the_newest_eight_entries(tmp_path: Path, monkeypatch: p
     repository = FileOrchestrationJournalRepository(root)
     reads = _count_segment_reads(repository, monkeypatch)
     for cycle_time in cycles:
-        _rows(repository, "m1", cycle_time=cycle_time, source_segment_override="gfs")
-    assert len(reads) == 10, "ten inserts"
+        _rows(repository, "m1", cycle_time=cycle_time)
+    # Each recorded read is one insert under exactly the recorded key
+    # `(surface, source segment, cycle segment)`, in insertion order, however
+    # many segments the filesystem resolves `gfs` to.
+    assert len(reads) == len(set(reads)) > 8, "more distinct inserts than the bound"
 
     entries = _entries(repository)
-    expected = {_key(surface, cycle_segment=format_cycle_time(cycle)) for cycle in cycles[1:] for surface in SURFACES}
-    assert set(entries) == expected, "the first cycle's two entries go, the other four cycles' stay"
+    assert list(entries) == reads[-8:], "the newest eight inserts stay, oldest first"
     newest = format_cycle_time(cycles[-1])
     assert entries[_key("journal", cycle_segment=newest)] is not entries[_key("pipeline-events", cycle_segment=newest)]
     assert entries[_key("journal", cycle_segment=newest)][1], "the journal entry holds the cycle's records"

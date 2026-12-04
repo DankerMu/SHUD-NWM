@@ -295,7 +295,6 @@ class _FileJournalRetentionMixin:
         cycle_segment = format_cycle_time(cycle_time)
         source_segments = _cycle_read_source_segments(
             source_id=source_id,
-            source_segment_override=None,
             root=self.root,
         )
         members: list[FileJournalRetentionMember] = []

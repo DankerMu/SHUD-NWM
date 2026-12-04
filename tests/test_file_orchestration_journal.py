@@ -9062,8 +9062,7 @@ def test_file_journal_enumeration_readers_tolerate_continuation_segments(
 
     Counterfactual: without the canonical parser
     ``_journal_identity_from_path`` raises ``file_journal_invalid_cycle_time``
-    on ``2026062800.1`` and the pipeline-job queries degrade to blocked rows,
-    while the cycle source discovery silently skips the segment.
+    on ``2026062800.1`` and the pipeline-job queries degrade to blocked rows.
     """
     cycle_time = _dt("2026-06-28T00:00:00Z")
     cycle_segment = format_cycle_time(cycle_time)
@@ -9094,10 +9093,6 @@ def test_file_journal_enumeration_readers_tolerate_continuation_segments(
     assert {job["job_id"] for job in by_run} == {"job_base", "job_continuation"}
     by_slurm = repository.query_pipeline_job_by_slurm_id("3001")
     assert by_slurm is not None and by_slurm["job_id"] == "job_base"
-
-    # Cycle source discovery resolves a continuation segment to its base cycle
-    # instead of failing on the unparseable "2026062800.1" stem.
-    assert repository._cycle_source_ids(cycle_time=cycle_time) == ["gfs"]
 
     # Reconcile-inventory backfill walks the same surface.
     reserved = repository.query_reserved_unbound_jobs()
@@ -9462,7 +9457,6 @@ def test_file_journal_segment_containment_and_foreign_names(tmp_path: Path) -> N
     assert foreign.query_pipeline_jobs_by_cycle(cycle_id_for("gfs", cycle_time))[0]["file_journal"][
         "reason"
     ] == "file_journal_invalid_cycle_time"
-    assert foreign._cycle_source_ids(cycle_time=cycle_time) == []
 
     # An out-of-window orphan segment fails closed in every reader that walks
     # the directory.  The cycle-level reader probes exact paths only (index 0
@@ -9482,9 +9476,6 @@ def test_file_journal_segment_containment_and_foreign_names(tmp_path: Path) -> N
     assert orphan.query_pipeline_jobs_by_cycle(cycle_id_for("gfs", cycle_time))[0]["file_journal"][
         "reason"
     ] == "file_journal_segment_gap"
-    with pytest.raises(FileOrchestrationJournalError) as discovery_caught:
-        orphan._cycle_source_ids(cycle_time=cycle_time)
-    assert discovery_caught.value.reason == "file_journal_segment_gap"
     orphan_rows = orphan._cycle_rows(source_id="gfs", cycle_time=cycle_time, model_id=None)
     assert sorted(orphan_rows.pipeline_jobs) == ["job_base"]
 
@@ -9504,9 +9495,6 @@ def test_file_journal_segment_containment_and_foreign_names(tmp_path: Path) -> N
     assert over_cap.query_pipeline_jobs_by_cycle(cycle_id_for("gfs", cycle_time))[0][
         "file_journal"
     ]["reason"] == "file_journal_segment_limit_exceeded"
-    with pytest.raises(FileOrchestrationJournalError) as over_cap_caught:
-        over_cap._cycle_source_ids(cycle_time=cycle_time)
-    assert over_cap_caught.value.reason == "file_journal_segment_limit_exceeded"
 
     # The same rule applies to the cycle-level exact-path enumeration.
     gapped_root = tmp_path / "gapped"
@@ -13994,7 +13982,6 @@ def test_narrowed_journal_lookup_resolves_source_case_mismatch(tmp_path: Path) -
     assert journal_module._cycle_scope_from_idempotency_key(f"{run_id}:forecast") == ("IFS", cycle_time)
     assert "IFS" in journal_module._cycle_read_source_segments(
         source_id="IFS",
-        source_segment_override=None,
     )
     rows = repository.query_pipeline_jobs_by_run(run_id)
     assert rows == _whole_tree_filtered(repository, "run_id", run_id)
@@ -14096,7 +14083,6 @@ def test_narrowed_journal_lookup_still_reads_distinct_case_source_directories(tm
 
     assert journal_module._cycle_read_source_segments(
         source_id="gfs",
-        source_segment_override=None,
         root=journal_root,
     ) == ("gfs", "GFS")
     rows = FileOrchestrationJournalRepository(journal_root).query_pipeline_jobs_by_cycle(
@@ -14156,7 +14142,6 @@ def test_case_alias_segment_survives_unprovable_identity(
         patch.setattr(journal_module.os, "stat", failing_stat)
         segments = journal_module._cycle_read_source_segments(
             source_id="gfs",
-            source_segment_override=None,
             root=root,
         )
 
@@ -14181,7 +14166,6 @@ def test_case_alias_segment_survives_absent_primary_directories(tmp_path: Path) 
     assert journal_module._source_segment_directory_identities(root, "gfs") == {}
     assert journal_module._cycle_read_source_segments(
         source_id="gfs",
-        source_segment_override=None,
         root=root,
     ) == ("gfs", "GFS")
 
@@ -17167,14 +17151,11 @@ def test_file_auto_retry_contract_candidate_and_empty_lineage_and_permanent_fail
     assert permanent_jsonl["status"] == "permanently_failed"
 
 
-# --- #1761: identity dedup on the two remaining string-dedup sites (D3) ------
+# --- #1761: identity dedup of a source's segment spellings (D3) --------------
 #
-# `_merge_cycle_source_discovery` merges the segment spellings discovered
-# across the `latest`, `journal`, `pipeline-events` and by-cycle surfaces, and
-# the `source_segment_overrides` branch of `_cycle_read_source_segments`
-# consumes that merged tuple.  Both deduped by STRING, so on a case-insensitive
-# volume the mixed pair `("IFS", "ifs")` the merge produces could not be
-# collapsed and every record was read twice.
+# `_cycle_read_source_segments` keeps a case alias of the source's primary
+# spelling only when no surface proves by `(st_dev, st_ino)` that both name one
+# directory, so a case-insensitive volume reads every record once.
 
 
 _ALIAS_CYCLE = _dt("2026-06-28T00:00:00Z")
@@ -17224,19 +17205,16 @@ def _mixed_spelling_alias_tree(journal_root: Path) -> None:
     )
 
 
-def test_cross_surface_alias_discovery_reads_each_source_directory_once(
+def test_mixed_spelling_source_read_opens_each_source_directory_once(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """#1761: `latest/IFS` + `journal/ifs` must not enumerate one directory twice.
 
     Input: the mixed-spelling tree above, read through the public source-scoped
-    `candidate_state(source_id="IFS", ...)`, whose alias segments come from the
-    primary branch of `_cycle_read_source_segments`; the cross-surface merge is
-    then checked on `_cycle_source_discoveries` directly.  No production read
-    feeds the merge into the overrides branch any more (#3508 deleted the
-    all-sources stage-status listing); `test_source_segment_overrides_dedupe_by_identity`
-    pins that branch's identity dedup on its own.
+    `candidate_state(source_id="IFS", ...)`, whose segments come from
+    `_cycle_read_source_segments(source_id="IFS", root=...)`, which is then
+    checked directly on the same tree.
     Expected on either filesystem: no `(st_dev, st_ino)` is opened under two
     spellings.  Expected additionally on a case-insensitive volume: exactly one
     segment; on a case-sensitive volume both, because neither directory exists
@@ -17287,84 +17265,33 @@ def test_cross_surface_alias_discovery_reads_each_source_directory_once(
     }
     assert not duplicated, duplicated
 
-    # Both spellings normalize to the one canonical source id, `IFS`.
-    discovered = [
-        (source.source_id, source.source_segments)
-        for source in repository._cycle_source_discoveries(cycle_time=_ALIAS_CYCLE)
-    ]
-    if _filesystem_is_case_sensitive(tmp_path):
-        assert discovered == [("IFS", ("IFS", "ifs"))]
-    else:
-        assert discovered == [("IFS", ("IFS",))]
-
-
-def test_merge_cycle_source_discovery_without_root_keeps_string_dedup(tmp_path: Path) -> None:
-    """#1761 D3: `root=None` is unchanged — string dedup, no stat at all."""
-
-    merged: dict[str, Any] = {}
-    journal_module._merge_cycle_source_discovery(
-        merged, journal_module._cycle_source_discovery_from_segment("IFS")
-    )
-    journal_module._merge_cycle_source_discovery(
-        merged, journal_module._cycle_source_discovery_from_segment("ifs")
-    )
-    journal_module._merge_cycle_source_discovery(
-        merged, journal_module._cycle_source_discovery_from_segment("IFS")
-    )
-    assert [source.source_segments for source in merged.values()] == [("IFS", "ifs")]
-
-
-def test_source_segment_overrides_dedupe_by_identity(tmp_path: Path) -> None:
-    """#1761 D3: the overrides branch collapses only what identity proves.
-
-    Input: overrides `("IFS", "ifs")` against a tree where the per-source
-    directories really exist.  Expected: one segment on a case-insensitive
-    volume (both spellings name one inode per surface), two on a case-sensitive
-    one (nothing can prove identity, so both real directories are read).
-    """
-
-    journal_root = tmp_path / "journal"
-    _make_source_segment_surfaces(journal_root, "IFS")
-    segments = journal_module._cycle_read_source_segments(
-        source_id="IFS",
-        source_segment_override=None,
-        source_segment_overrides=("IFS", "ifs"),
-        root=journal_root,
-    )
+    # The live primary alias list for this tree: one segment where the filesystem folds case, both where it does not.
+    segments = journal_module._cycle_read_source_segments(source_id="IFS", root=journal_root)
     if _filesystem_is_case_sensitive(tmp_path):
         assert segments == ("IFS", "ifs")
     else:
         assert segments == ("IFS",)
 
 
-def test_source_segment_overrides_keep_the_source_mismatch_check(tmp_path: Path) -> None:
-    """#1761 D3: collapsing must not weaken the per-item validation."""
+def test_source_alias_segments_dedupe_by_identity(tmp_path: Path) -> None:
+    """#1761 D3: a source's alias spellings collapse only where identity proves it.
+
+    Input: source `IFS` against a tree where its per-source directories really
+    exist under `IFS`.  Expected: one segment on a case-insensitive volume
+    (both spellings name one inode per surface), two on a case-sensitive one
+    (nothing can prove identity, so the alias spelling is read too).
+    """
 
     journal_root = tmp_path / "journal"
     _make_source_segment_surfaces(journal_root, "IFS")
-    with pytest.raises(FileOrchestrationJournalError) as caught:
-        journal_module._cycle_read_source_segments(
-            source_id="IFS",
-            source_segment_override=None,
-            source_segment_overrides=("IFS", "gfs"),
-            root=journal_root,
-        )
-    assert caught.value.reason == "file_journal_source_mismatch"
-
-
-def test_source_segment_overrides_empty_after_dedup_fail_closed(tmp_path: Path) -> None:
-    """#1761 D3: an override list that holds nothing still fails closed."""
-
-    journal_root = tmp_path / "journal"
-    journal_root.mkdir()
-    with pytest.raises(FileOrchestrationJournalError) as caught:
-        journal_module._cycle_read_source_segments(
-            source_id="IFS",
-            source_segment_override=None,
-            source_segment_overrides=(),
-            root=journal_root,
-        )
-    assert caught.value.reason == "file_journal_missing_identity"
+    segments = journal_module._cycle_read_source_segments(
+        source_id="IFS",
+        root=journal_root,
+    )
+    if _filesystem_is_case_sensitive(tmp_path):
+        assert segments == ("IFS", "ifs")
+    else:
+        assert segments == ("IFS",)
 
 
 def test_symlinked_source_segment_alias_is_kept_and_fails_closed(tmp_path: Path) -> None:
@@ -17398,8 +17325,6 @@ def test_symlinked_source_segment_alias_is_kept_and_fails_closed(tmp_path: Path)
 
     segments = journal_module._cycle_read_source_segments(
         source_id="IFS",
-        source_segment_override=None,
-        source_segment_overrides=("IFS", "ifs"),
         root=journal_root,
     )
     assert segments == ("IFS", "ifs")
@@ -17410,7 +17335,6 @@ def test_symlinked_source_segment_alias_is_kept_and_fails_closed(tmp_path: Path)
             source_id="IFS",
             cycle_time=_ALIAS_CYCLE,
             model_id="model_a",
-            source_segment_overrides=segments,
         )
     assert caught.value.reason == "file_journal_unreadable"
 
