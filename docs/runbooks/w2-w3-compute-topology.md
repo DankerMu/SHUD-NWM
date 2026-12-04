@@ -139,7 +139,8 @@ w2 上的进程走 NFS，两边会同时拿到同一把锁。实测见
   挂不上对方，靠它自愈。
 
 **系统级文件的仓库副本**（#3359）在 `infra/systemd/compute-system/<主机>/` 下，按主机上的绝对路径存放：
-两台各有 `nhms-mounts-ensure.service` / `.timer` 和 slurmd 的 `10-nhms-mounts.conf`，w2 另有
+两台各有 `nhms-mounts-ensure.service` / `.timer`、slurmd 的 `10-nhms-mounts.conf` 和关掉自动升级的
+`/etc/apt/apt.conf.d/99-nhms-no-unattended-upgrades`（第 10 节），w2 另有
 `/etc/tmpfiles.d/nwm-smt-off.conf`。它们由 root 手工安装（`install -m 0644 <仓库副本> <绝对路径>`，
 改了单元文件后 `systemctl daemon-reload`），仓库里没有安装脚本。
 
@@ -257,3 +258,57 @@ Slurm 作业和定时器共用：日常禁止在这里同步或重建环境；�
 单元；原主机的 `.venv` 是 #1831 留下的 Python 3.12.7，那里不要运行任何 `uv` 命令。原主机本机
 PostgreSQL `:55433` 是历史库，已 archived/stopped，仅作 rollback archive，do-not-connect，**不要连**。
 回滚需要新的运维决定。
+
+## 10. 系统包升级（人工）
+
+两台主机的自动升级是关着的（#3517）：`/etc/apt/apt.conf.d/99-nhms-no-unattended-upgrades` 把
+`APT::Periodic::Unattended-Upgrade` 设为 `"0"`。它是单独的一个文件，排在发行版的 `20auto-upgrades`
+之后生效，所以不用改发行版的文件，包重新配置把那个文件写回 `"1"` 也不会重新打开自动升级。
+包列表的每日刷新没有关（只刷新列表，不装包、不重启服务）。
+
+关掉的原因：自动升级换掉库之后会重启加载了旧库的服务。2026-12-01 和 2026-12-02 清晨它因此重启了
+w3 的 `nfs-server`（w2 在 12-02 也被重启两次）。在 w3 上这次重启连带了依赖它的单元：`slurmd` 被停掉、
+`workspace/runs` 被卸载，约 45 秒后才由 `nhms-mounts-ensure` 拉回来；同一轮还尝试卸载
+`/scratch/frd_muziyao`，只是因为挂载正忙才没卸掉。两次都碰巧没有作业在跑。
+两台主机互为 NFS 服务端，scheduler、journal、生产 checkout 和 `.venv` 都在这些导出上。
+
+核对设置（只读，任何用户）：
+
+```bash
+apt-config dump | grep -E '^APT::Periodic::(Unattended-Upgrade|Update-Package-Lists) '
+```
+
+升级由人来做。本节的命令以运维账号执行（需要 root；不是生产用户，生产用户不登录 w2），pass、定时器和
+队列的状态在 w3 上看。逐台进行（先 w2 后 w3），两台不同时做：
+
+1. 先看会动什么，不装：`apt list --upgradable`，再 `apt-get -s upgrade` 看完整清单。`apt-get upgrade`
+   不装新包，清单末尾 kept back 的包（换了 ABI 的新内核通常在这里）要单独
+   `apt-get install <包名>` 才会装；装了新内核就接第 6 步。
+2. 下面几类包的安装脚本会在升级时重启自己的服务，与 needrestart 无关，所以先看清单里有没有它们：
+   - NFS：`nfs-kernel-server`、`nfs-common`、`rpcbind`
+   - Slurm：`slurmd`、`slurmctld`、`slurmdbd`、`slurm-wlm`、`slurm-client`、`libslurm*`
+   - munge：`munge`、`libmunge2`
+   - w3 上 Slurm 记账库：`mariadb-*`
+   - 内核：`linux-image-*`、`linux-modules-*`、`linux-headers-*` 和元包 `linux-generic`
+
+   一个都没有时，在 pass 边界做（没有在跑的 pass 即可，不用停定时器）。
+3. 有其中任何一类时，按第 7 节逐台重启的条件选时刻：没有在跑的 pass，`squeue` 为空（`yd-*` 的作业
+   也要等它跑完，不取消任何作业）；等一趟 stall-health 探针跑完（每小时 `:03`、`:18`、`:33`、`:48`
+   前后）再停 scheduler 定时器，下一趟探针之前恢复。一个窗口约 15 分钟，装不完就分批，每次只升一类：
+   `apt-get install --only-upgrade <包名…>`。
+4. 升级时让 needrestart 只列出、不自动重启服务：
+
+   ```bash
+   sudo env NEEDRESTART_MODE=l apt-get upgrade
+   ```
+
+   它列出的待重启服务由人决定什么时候重启。`nfs-server`、`slurmctld`、`slurmd`、`slurmdbd`、`munge`
+   只在步骤 3 的条件下重启。重启 `nfs-server` 会连带本机依赖它的单元（见上面的原因一段：loopback 挂载、
+   w3 上的 `slurmd` 和 runs 挂载），重启后等 NFS grace（默认 90 秒）过去、确认步骤 5 的挂载和 slurmd
+   都回来了，再恢复定时器。
+5. 做完核对：`systemctl is-active slurmctld slurmdbd slurmd munge nfs-server`（w2 上没有前两个）；
+   `findmnt -t nfs4` 挂载齐全（w3 三处、w2 五处）；`sinfo -N` 两个节点在线（没有作业时是 `idle`）；
+   第 4 节的 `sha256sum -c --strict`。步骤 3 里停过定时器的，恢复后等一个 pass 成功结束。
+6. 装了新内核不会自动重启。换内核要重启主机，按第 7 节逐台重启的做法做，需要 owner 同意。
+
+升级记录写进当次的 receipt（装了哪些包、是否重启了服务、核对结果）。

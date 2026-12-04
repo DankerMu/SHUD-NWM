@@ -1,0 +1,5 @@
+// NHMS compute hosts: automatic package upgrades are off (#3517).
+// An unattended upgrade restarted the production NFS server and tried to
+// unmount the scratch filesystem. Upgrades are a manual step at a scheduler
+// pass boundary; see docs/runbooks/w2-w3-compute-topology.md.
+APT::Periodic::Unattended-Upgrade "0";
