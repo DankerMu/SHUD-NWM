@@ -1420,6 +1420,7 @@ def test_real_download_path_caps_multiurl_retries_for_outer_mirror_switch(
     assert payload.content == b"GRIB capped retry payload"
     assert calls[0]["maximum_retries"] == 1
     assert calls[0]["retry_after"] == 0
+    assert calls[0]["timeout"] == adapter.config.request_timeout_seconds
 
 
 def test_real_download_path_passes_slash_separated_bundle_params_to_ecmwf_client(
