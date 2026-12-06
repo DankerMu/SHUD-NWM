@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import logging
@@ -1294,6 +1295,7 @@ class IFSAdapter(DataSourceAdapter):
             session=client.session,
             maximum_retries=1,
             retry_after=0,
+            timeout=self.config.request_timeout_seconds,
         )
 
     def _get_ifs_parts_once(self, client: Any, data_urls: list[str], for_index: Mapping[str, Any]) -> list[Any]:
@@ -1394,10 +1396,10 @@ class IFSAdapter(DataSourceAdapter):
 
     def _client_for_source(self, source: str) -> Any:
         try:
-            from ecmwf.opendata import Client
+            client_class = _ifs_open_data_client_class()
         except ImportError as error:
             raise IFSAdapterError("ecmwf-opendata is required for real IFS downloads.") from error
-        return Client(source=source)
+        return client_class(source=source, request_timeout_seconds=self.config.request_timeout_seconds)
 
     def _record_download_failure(
         self,
@@ -1719,6 +1721,39 @@ class IFSAdapter(DataSourceAdapter):
             f"ecmwf-opendata://{selected_source}/ifs/{parsed_cycle_time:%Y%m%d%H}/"
             f"ifs.t{parsed_cycle_time:%H}z.f{forecast_hour:03d}.{param}.grib2"
         )
+
+
+@functools.cache
+def _ifs_open_data_client_class() -> type:
+    """Build, once, the ``ecmwf.opendata.Client`` subclass the adapter uses.
+
+    The library's Azure SAS token fetch is a bare ``requests.get(url)`` run by the
+    constructor, with no timeout; this subclass makes the same request with the
+    adapter's ``request_timeout_seconds``. Imported lazily like the library itself.
+    """
+    import requests
+    from ecmwf.opendata import Client
+
+    class IFSOpenDataClient(Client):
+        def __init__(self, *args: Any, request_timeout_seconds: float, **kwargs: Any) -> None:
+            # The library constructor fetches the token, so the timeout must exist first.
+            self.request_timeout_seconds = request_timeout_seconds
+            super().__init__(*args, **kwargs)
+
+        def _get_azure_sas_token(self, known_key: str = "ecmwf", custom_url: str | None = None) -> str:
+            # Same URL resolution as ecmwf-opendata's Client._get_azure_sas_token.
+            known_urls = {"ecmwf": "https://planetarycomputer.microsoft.com/api/sas/v1/token/ai4edataeuwest/ecmwf"}
+            if known_key in known_urls:
+                url = known_urls[known_key]
+            elif custom_url:
+                url = custom_url
+            else:
+                raise ValueError("No known URL or custom URL provided")
+            response = requests.get(url, timeout=self.request_timeout_seconds)
+            response.raise_for_status()
+            return response.json()["token"]
+
+    return IFSOpenDataClient
 
 
 def _stable_digest(value: Any) -> str:
