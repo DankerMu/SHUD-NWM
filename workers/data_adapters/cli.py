@@ -109,11 +109,17 @@ def _download_ifs(cycle_time: str) -> dict[str, object]:
             detail = f": {first_failure.error_code} {first_failure.error_message}".rstrip()
         print(f"Download failed for IFS {cycle_time}{detail}", file=sys.stderr)
         raise SystemExit(1)
+    # #3553: files fetched in this pass per delivering mirror; results repeat per manifest entry, so count keys.
+    delivered_keys: dict[str, set[str]] = {}
+    for file in result.files:
+        if file.status == "downloaded" and file.source is not None:
+            delivered_keys.setdefault(file.source, set()).add(file.local_key)
     return {
         "status": result.status,
         "total_bytes_written": result.total_bytes_written,
         "retry_count": result.retry_count,
         "files": len(result.files),
+        "delivered_by": {source: len(keys) for source, keys in sorted(delivered_keys.items())},
     }
 
 

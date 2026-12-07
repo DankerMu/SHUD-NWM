@@ -803,6 +803,10 @@ class IFSAdapter(DataSourceAdapter):
         completed_by_key: dict[str, DownloadFileResult] = dict(already_done_by_key)
         retry_count = 0
         total_bytes_written = 0
+        # #3553: which mirror delivered each fetched file; read lazily before the first write (design.md rules 3-5).
+        delivery_key = f"raw/{self.config.source_id}/{format_cycle_time(cycle_time)}/{IFS_DELIVERY_FILENAME}"
+        delivery_map: dict[str, dict[str, object]] | None = None
+        delivery_recording = True
 
         for entry in manifest.entries:
             try:
@@ -819,6 +823,20 @@ class IFSAdapter(DataSourceAdapter):
                     progress_map[entry.local_key] = {"size_bytes": result.bytes_written, "checksum": result.checksum}
                     if not _write_download_progress(self.object_store, progress_key, progress_header, progress_map):
                         progress_header = None
+                if delivery_recording and result.status == "downloaded" and result.source is not None:
+                    if delivery_map is None:
+                        delivery_map = _read_delivery_records(self.object_store, delivery_key, manifest)
+                    if delivery_map is None:
+                        delivery_recording = False
+                    else:
+                        delivery_map[entry.local_key] = {
+                            "source": result.source,
+                            "checksum": result.checksum,
+                            "size_bytes": result.bytes_written,
+                        }
+                        delivery_recording = _write_delivery_records(
+                            self.object_store, delivery_key, manifest, delivery_map
+                        )
                 results.append(result)
             except IFSAdapterError as error:
                 retry_count += error.attempts
@@ -1008,6 +1026,7 @@ class IFSAdapter(DataSourceAdapter):
                         status="downloaded",
                         checksum=checksum,
                         bytes_written=payload.bytes_written,
+                        source=self._safe_source_label(source),
                     ),
                     total_retries,
                 )
@@ -2001,3 +2020,94 @@ def _delete_download_progress(object_store: LocalObjectStore, key: str) -> None:
         object_store.delete(key)
     except (OSError, ObjectStoreError, ValueError):
         LOGGER.warning("Failed to delete IFS download progress file %s", key, exc_info=True)
+
+
+# #3553: a record, kept with the cycle, of which mirror delivered each raw file this system
+# downloaded. Never read for a decision and never part of the manifest or an identity digest; a
+# record whose checksum differs from the file on disk is stale. See
+# openspec/changes/archive/2026-12-07-record-ifs-delivering-mirror/design.md (rules 1-8).
+IFS_DELIVERY_SCHEMA = "nhms.ifs.delivery.v1"
+IFS_DELIVERY_FILENAME = "delivery.json"
+IFS_DELIVERY_READ_LIMIT_BYTES = 256 * 1024
+
+
+def _delivery_header(manifest: DownloadManifest) -> dict[str, str]:
+    return {
+        "schema": IFS_DELIVERY_SCHEMA,
+        "source_id": manifest.source_id,
+        "cycle_time": manifest.cycle_time.isoformat(),
+    }
+
+
+def _read_delivery_records(
+    object_store: LocalObjectStore,
+    key: str,
+    manifest: DownloadManifest,
+) -> dict[str, dict[str, object]] | None:
+    """Rule 4: the records to merge into; None = the file could not be read and this pass records nothing."""
+
+    try:
+        if not object_store.exists(key):
+            return {}
+        payload = json.loads(
+            object_store.read_bytes_limited(key, max_bytes=IFS_DELIVERY_READ_LIMIT_BYTES).decode("utf-8")
+        )
+    except (OSError, ObjectStoreError) as error:
+        LOGGER.warning(
+            "Cannot read IFS delivery record file %s (%s); this pass records no deliveries", key, type(error).__name__
+        )
+        return None
+    except (ValueError, RecursionError) as error:
+        LOGGER.warning("Replacing unparsable IFS delivery record file %s: %s", key, type(error).__name__)
+        return {}
+    records = _valid_delivery_records(payload, _delivery_header(manifest))
+    if records is None:
+        LOGGER.warning("Replacing IFS delivery record file %s of another cycle or format", key)
+        return {}
+    return records
+
+
+def _valid_delivery_records(
+    payload: object,
+    header: Mapping[str, str],
+) -> dict[str, dict[str, object]] | None:
+    if not isinstance(payload, dict):
+        return None
+    if any(payload.get(field_name) != value for field_name, value in header.items()):
+        return None
+    files = payload.get("files")
+    if not isinstance(files, dict):
+        return None
+    records: dict[str, dict[str, object]] = {}
+    for local_key, record in files.items():
+        if not isinstance(record, dict):
+            continue
+        source = record.get("source")
+        checksum = record.get("checksum")
+        size_bytes = record.get("size_bytes")
+        if not isinstance(source, str) or not source or not isinstance(checksum, str) or type(size_bytes) is not int:
+            continue
+        records[local_key] = {"source": source, "checksum": checksum, "size_bytes": size_bytes}
+    return records
+
+
+def _write_delivery_records(
+    object_store: LocalObjectStore,
+    key: str,
+    manifest: DownloadManifest,
+    records: Mapping[str, Mapping[str, object]],
+) -> bool:
+    """Rules 2 and 5: rewrite the record file atomically; a failure is logged once and never fails the download."""
+
+    files = {local_key: dict(record) for local_key, record in records.items()}
+    document = {**_delivery_header(manifest), "files": files}
+    try:
+        object_store.write_bytes_atomic(key, json.dumps(document, indent=2, sort_keys=True).encode("utf-8"))
+    except (OSError, ObjectStoreError, ValueError, TypeError):
+        LOGGER.warning(
+            "Failed to write IFS delivery record file %s; this pass stops recording deliveries",
+            key,
+            exc_info=True,
+        )
+        return False
+    return True
