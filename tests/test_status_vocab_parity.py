@@ -193,6 +193,7 @@ _CYCLE_UPSERT_PRESERVED = (
     "published",
     "cancelled",
 )
+_CYCLE_DOWNLOAD_UNFINISHED = frozenset({"discovered", "downloading", "failed_download"})
 _SLURM_RAW = frozenset(
     {
         "BOOT_FAIL",
@@ -267,6 +268,7 @@ _VOCABULARY: tuple[tuple[str, frozenset[str] | tuple[str, ...]], ...] = (
     ("CYCLE_STATUSES", frozenset(_CYCLE_ORDER)),
     ("CYCLE_TERMINAL_UPSERT", _CYCLE_TERMINAL_UPSERT),
     ("CYCLE_UPSERT_PRESERVED", _CYCLE_UPSERT_PRESERVED),
+    ("CYCLE_DOWNLOAD_UNFINISHED_STATUSES", _CYCLE_DOWNLOAD_UNFINISHED),
     ("SLURM_RAW_STATES", _SLURM_RAW),
     ("SLURM_TERMINAL_STATES", _SLURM_TERMINAL),
     ("SLURM_TERMINAL_SUCCESS", _SLURM_SUCCESS),

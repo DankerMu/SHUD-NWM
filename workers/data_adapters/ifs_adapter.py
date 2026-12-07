@@ -32,6 +32,7 @@ from packages.common.contracts.time_normalization import (
 from packages.common.met_store import PsycopgMetStore
 from packages.common.object_store import LocalObjectStore, ObjectStoreError, sha256_bytes
 from packages.common.redaction import redact_payload
+from packages.common.status_vocab import CYCLE_DOWNLOAD_UNFINISHED_STATUSES
 
 from .base import (
     CycleDiscovery,
@@ -1905,7 +1906,7 @@ def _retry_after_seconds(value: str | None) -> float | None:
 IFS_DOWNLOAD_PROGRESS_SCHEMA = "nhms.ifs.download_progress.v1"
 IFS_DOWNLOAD_PROGRESS_FILENAME = "download-progress.json"
 IFS_DOWNLOAD_PROGRESS_READ_LIMIT_BYTES = 256 * 1024
-IFS_DOWNLOAD_PROGRESS_STATUSES = frozenset({"discovered", "downloading", "failed_download"})
+IFS_DOWNLOAD_PROGRESS_STATUSES = CYCLE_DOWNLOAD_UNFINISHED_STATUSES
 
 
 def _download_progress_header(
