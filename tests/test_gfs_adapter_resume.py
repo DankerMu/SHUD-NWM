@@ -97,6 +97,7 @@ class Downloader:
 
     ``kill_on_call``: the n-th ``.idx`` GET raises ``Killed`` (nothing of that bundle is stored).
     ``fail_hour``: the ``.idx`` GET of that hour fails as a network error of the mirror.
+    ``missing_hour``: the mirror has no ``.idx`` record for that hour yet (not published).
     """
 
     def __init__(
@@ -104,10 +105,12 @@ class Downloader:
         *,
         kill_on_call: int | None = None,
         fail_hour: int | None = None,
+        missing_hour: int | None = None,
         duplicate_apcp: bool = False,
     ) -> None:
         self.kill_on_call = kill_on_call
         self.fail_hour = fail_hour
+        self.missing_hour = missing_hour
         self.duplicate_apcp = duplicate_apcp
         self.calls: list[int] = []
 
@@ -125,6 +128,8 @@ class Downloader:
             raise Killed(f"killed while fetching f{hour:03d}")
         if hour == self.fail_hour:
             raise gfs_module.NetworkDownloadError(f"mirror failure for f{hour:03d}", attempts=1)
+        if hour == self.missing_hour:
+            raise gfs_module.IdxRecordNotFoundError(f"no .idx for f{hour:03d} yet", attempts=1)
         return idx_text(hour, duplicate_apcp=self.duplicate_apcp).encode("utf-8")
 
 
@@ -143,9 +148,7 @@ def make_adapter(
         workspace_root=store.root,
         source_backends=source_backends,
         mirror_base_urls=dict(mirror_base_urls or MIRROR_BASE_URLS),
-        poll_interval_seconds=0,
         nomads_min_interval_seconds=0,
-        max_wait_seconds=0,
         max_retries=max_retries,
         retry_backoff_seconds=(0,),
         forecast_start_hour=0,
@@ -367,6 +370,46 @@ def test_resumed_pass_fetches_only_the_bundles_the_interrupted_pass_did_not_stor
     assert adapter.verify_manifest(manifest).passed
     assert row_status(adapter) == "raw_complete"
     assert progress_bytes_or_none(adapter) is None
+
+
+def test_unpublished_hour_fails_the_pass_at_once_and_the_next_pass_fetches_only_the_rest(tmp_path: Path) -> None:
+    # #3555: no poll inside the command; the files stored before the unpublished hour stay recorded.
+    adapter = new_adapter(tmp_path)
+    sleeps: list[float] = []
+    adapter.sleeper = sleeps.append
+    first = Downloader(missing_hour=6)
+
+    manifest, first_result = run_pass(adapter, first)
+
+    assert first_result.status == "failed_download"
+    assert (first_result.files[-1].local_key, first_result.files[-1].status, first_result.files[-1].error_code) == (
+        bundle_key(6),
+        "failed",
+        "HTTP_404",
+    )
+    (row,) = adapter.repository.cycles.values()
+    assert (row["status"], row["error_code"], row["retry_count"]) == ("failed_download", "HTTP_404", 0)
+    assert sleeps == []
+    assert first.calls == [0, 3, 6]
+    assert [adapter.object_store.exists(bundle_key(hour)) for hour in HOURS] == [True, True, False, False]
+    document = read_progress(adapter)
+    assert document["source_policy_digest"] == policy_digest(manifest)
+    assert set(document["files"]) == {bundle_key(0), bundle_key(3)}
+
+    second = Downloader()
+    _manifest, result = run_pass(adapter, second)
+
+    assert second.calls == [6, 9]
+    assert result.status == "raw_complete"
+    assert statuses_by_key(result) == {
+        bundle_key(0): {"already_done"},
+        bundle_key(3): {"already_done"},
+        bundle_key(6): {"downloaded"},
+        bundle_key(9): {"downloaded"},
+    }
+    assert row_status(adapter) == "raw_complete"
+    assert progress_bytes_or_none(adapter) is None
+    assert sleeps == []
 
 
 def test_killed_pass_leaves_a_progress_file_recording_exactly_the_stored_bundles(tmp_path: Path) -> None:

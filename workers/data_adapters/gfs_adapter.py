@@ -112,6 +112,12 @@ GFS_IDX_SELECTOR_SCHEMA_VERSION = "gfs-idx-selector-v3"
 GFS_APCP_SELECTOR_POLICY = "prefer_cycle_cumulative_else_unique_interval_bucket"
 
 CDO_CLIP_TIMEOUT_SECONDS = 300
+# The command no longer waits for a file (#3555): a file no source delivers fails at once and the next
+# timer run retries. The source policy identity still carries "max_wait_seconds" at the value production
+# has always written, because that identity is hashed into the raw manifest
+# (source_object_identity.manifest_digest), a raw_complete cycle is trusted only while its policy digest
+# matches, and the #3550 progress file is keyed by the same digest. Removing it needs its own rollout.
+GFS_SOURCE_POLICY_MAX_WAIT_SECONDS = 21600.0
 
 
 class ForecastCycleRepository(Protocol):
@@ -175,10 +181,6 @@ class ForbiddenSourceError(GFSAdapterError):
 
 class NetworkDownloadError(GFSAdapterError):
     error_code = "NETWORK_ERROR"
-
-
-class PollingTimeoutError(GFSAdapterError):
-    error_code = "POLL_TIMEOUT"
 
 
 class ChecksumMismatchError(GFSAdapterError):
@@ -323,8 +325,6 @@ class GFSAdapterConfig:
         default_factory=lambda: parse_resolution_segments(os.getenv("GFS_FORECAST_RESOLUTION_SEGMENTS"))
     )
     variables: tuple[str, ...] = GFS_VARIABLES
-    poll_interval_seconds: float = 300.0
-    max_wait_seconds: float = 21600.0
     max_retries: int = 3
     retry_backoff_seconds: tuple[float, ...] = (1.0, 2.0, 4.0)
     request_timeout_seconds: float = 30.0
@@ -379,8 +379,6 @@ class GFSAdapterConfig:
                 "step": self.forecast_step_hours,
             },
             "variables": list(self.variables),
-            "poll_interval_seconds": self.poll_interval_seconds,
-            "max_wait_seconds": self.max_wait_seconds,
             "max_retries": self.max_retries,
             "download_chunk_size_bytes": self.download_chunk_size_bytes,
             "max_file_size_bytes": self.max_file_size_bytes,
@@ -398,7 +396,6 @@ class GFSAdapter(DataSourceAdapter):
         downloader: Callable[[str], bytes | DownloadedPayload] | None = None,
         availability_checker: Callable[[str], bool] | None = None,
         sleeper: Callable[[float], None] | None = None,
-        clock: Callable[[], float] | None = None,
         wall_clock: Callable[[], datetime] | None = None,
     ) -> None:
         self.config = config or GFSAdapterConfig()
@@ -411,10 +408,9 @@ class GFSAdapter(DataSourceAdapter):
         self.downloader = downloader or self._download_url
         self.availability_checker = availability_checker or self._url_exists
         self.sleeper = sleeper or time.sleep
-        self.clock = clock or time.monotonic
         # Wall-clock is injectable so circuit-breaker cooldown windows are testable;
-        # it is distinct from ``clock`` (monotonic, used for in-process deadlines)
-        # because the breaker state is persisted across sbatch processes.
+        # it is a wall clock (not monotonic) because the breaker state is persisted
+        # across sbatch processes.
         self.wall_clock = wall_clock or (lambda: datetime.now(UTC))
 
     @classmethod
@@ -954,67 +950,57 @@ class GFSAdapter(DataSourceAdapter):
         return VerificationResult(status="passed")
 
     def _download_entry(self, entry: ManifestEntry) -> tuple[DownloadFileResult, int]:
-        deadline = self.clock() + self.config.max_wait_seconds
+        # One fetch attempt per file (#3555): a FileUnavailableError (not published on any
+        # reachable source) propagates unchanged; the next scheduled run retries the file.
         total_retries = 0
 
-        while True:
-            try:
-                payload, retries, all_sources_404 = self._fetch_entry_payload(entry)
-                total_retries += retries
-                checksum = payload.checksum
-                if entry.expected_checksum and checksum != entry.expected_checksum:
-                    raise ChecksumMismatchError(
-                        (
-                            f"Downloaded checksum mismatch for {entry.local_key}: "
-                            f"expected {entry.expected_checksum}, actual {checksum}"
-                        ),
-                        attempts=total_retries,
-                    )
-
-                self.object_store.write_bytes_atomic(entry.local_key, payload.content)
-                return (
-                    DownloadFileResult(
-                        local_key=entry.local_key,
-                        status="downloaded",
-                        checksum=checksum,
-                        bytes_written=payload.bytes_written,
+        try:
+            payload, retries = self._fetch_entry_payload(entry)
+            total_retries += retries
+            checksum = payload.checksum
+            if entry.expected_checksum and checksum != entry.expected_checksum:
+                raise ChecksumMismatchError(
+                    (
+                        f"Downloaded checksum mismatch for {entry.local_key}: "
+                        f"expected {entry.expected_checksum}, actual {checksum}"
                     ),
-                    total_retries,
+                    attempts=total_retries,
                 )
-            except FileUnavailableError as error:
-                # 404 across all sources: the cycle file is not published yet; poll
-                # within the wait budget (preserves the original NOMADS polling loop).
-                total_retries += max(0, error.attempts - 1)
-                if self.clock() >= deadline:
-                    raise PollingTimeoutError(
-                        f"Timed out waiting for {self._safe_text(entry.remote_url)}",
-                        attempts=total_retries,
-                    ) from error
-                self.sleeper(self.config.poll_interval_seconds)
-            except (
-                ForbiddenSourceError,
-                NetworkDownloadError,
-                ChecksumMismatchError,
-                FileTooLargeError,
-                CdoMissingError,
-                CdoClipError,
-                AmbiguousIdxRecordError,
-                IdxSelectorPolicyError,
-                IdxParseError,
-                AllSourcesUnavailableError,
-            ):
-                self._delete_partial(entry.local_key)
-                raise
-            except (OSError, ObjectStoreError, ValueError) as error:
-                self._delete_partial(entry.local_key)
-                raise GFSAdapterError(f"Failed to store {entry.local_key}: {error}", attempts=total_retries) from error
 
-    def _fetch_entry_payload(self, entry: ManifestEntry) -> tuple[DownloadedPayload, int, bool]:
+            self.object_store.write_bytes_atomic(entry.local_key, payload.content)
+            return (
+                DownloadFileResult(
+                    local_key=entry.local_key,
+                    status="downloaded",
+                    checksum=checksum,
+                    bytes_written=payload.bytes_written,
+                ),
+                total_retries,
+            )
+        except (
+            ForbiddenSourceError,
+            NetworkDownloadError,
+            ChecksumMismatchError,
+            FileTooLargeError,
+            CdoMissingError,
+            CdoClipError,
+            AmbiguousIdxRecordError,
+            IdxSelectorPolicyError,
+            IdxParseError,
+            AllSourcesUnavailableError,
+        ):
+            self._delete_partial(entry.local_key)
+            raise
+        except (OSError, ObjectStoreError, ValueError) as error:
+            self._delete_partial(entry.local_key)
+            raise GFSAdapterError(f"Failed to store {entry.local_key}: {error}", attempts=total_retries) from error
+
+    def _fetch_entry_payload(self, entry: ManifestEntry) -> tuple[DownloadedPayload, int]:
         """Try each backend in order; return the first successful payload.
 
-        Returns ``(payload, retries, all_sources_404)``. ``FileUnavailableError`` is
-        raised only when every reachable backend reported 404 (not-yet-published), so
-        the caller can poll. If all sources are unreachable for non-404 reasons (and
+        Returns ``(payload, retries)``. ``FileUnavailableError`` is raised only when
+        every reachable backend reported 404 (not yet published); the caller fails
+        the file at once. If all sources are unreachable for non-404 reasons (and
         NOMADS is circuit-broken), ``AllSourcesUnavailableError`` is raised loud.
         """
         total_retries = 0
@@ -1038,7 +1024,7 @@ class GFSAdapter(DataSourceAdapter):
             tried.append(backend)
             try:
                 payload, retries = self._download_backend(entry, backend)
-                return payload, total_retries + retries, False
+                return payload, total_retries + retries
             except IdxRecordNotFoundError:
                 any_404 = True
                 continue
@@ -1072,8 +1058,8 @@ class GFSAdapter(DataSourceAdapter):
         # Fail loud when no source produced the file and either a backend was skipped
         # (cooldown / pre-open 403 breaker) or NOMADS just tripped its breaker this pass
         # — i.e. cloud mirrors unreachable AND NOMADS unavailable. This precedes the
-        # pollable-404 branch: a 404-only chain is only "not yet published" when every
-        # backend was actually reachable (no skip/circuit gap masking a dead source).
+        # not-yet-published 404 branch: a 404-only chain is only "not yet published" when
+        # every backend was actually reachable (no skip/circuit gap masking a dead source).
         if (any_skipped or nomads_tripped) and (last_error is not None or any_404):
             raise AllSourcesUnavailableError(
                 (
@@ -1724,7 +1710,7 @@ class GFSAdapter(DataSourceAdapter):
                 "f000_keeps_available_instantaneous_variables": True,
             },
             "max_retries": self.config.max_retries,
-            "max_wait_seconds": self.config.max_wait_seconds,
+            "max_wait_seconds": GFS_SOURCE_POLICY_MAX_WAIT_SECONDS,
             "bbox": self.config.bbox.as_dict(),
             "source_backends": list(self.config.source_backends),
             "mirror_base_urls": dict(self.config.mirror_base_urls),

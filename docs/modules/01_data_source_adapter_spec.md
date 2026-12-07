@@ -92,10 +92,15 @@ GFS:
     - nomads
     - ncep_product_server
     - ncei_archive
-  poll_interval_minutes: 10
-  max_wait_minutes: 180
   mirror_required: true
+  max_wait_minutes: 360  # 仅为 source policy 身份值，不是等待时长（见下）
 ```
+
+GFS 下载的现行行为（权威：`openspec/specs/gfs-data-acquisition/spec.md` 的「Raw download」「Error handling」「An unfinished GFS download pass SHALL keep the files it has already stored」；实现 `workers/data_adapters/gfs_adapter.py`）：
+
+- 命令内不等待：所有可达的源都没有某个文件（404）时命令立即失败，由下一次 timer 重试（#3555）。
+- 已存好的文件记在 `download-progress.json`，下一趟只下缺的（#3550）。
+- `max_wait_minutes: 360` 对应 `GFS_SOURCE_POLICY_MAX_WAIT_SECONDS`（21600 s）：只是写进 raw manifest 身份摘要的值，不控制任何等待。
 
 #### IFS Open Data
 
@@ -163,7 +168,7 @@ CLDAS:
 
 ### 7c. 下载轮询与完整性检查
 
-周期发现不依赖固定可用时间假设。Adapter 通过轮询确认文件完整性：
+周期发现不依赖固定可用时间假设。轮询由定时器完成，不在命令内：每一趟命令按下面的步骤走一遍，第 2 步是一次性探测，文件未发布这一趟即失败，由下一次 timer 重试（IFS：#3536；GFS：#3555）。
 
 ```text
 1. discover_cycle → 检测是否存在新周期
@@ -178,7 +183,7 @@ CLDAS:
 
 多通道 fallback 策略：主通道失败时自动切换备用通道，按 `fallback_channels` 顺序尝试。同一周期所有文件应尽量从同一通道下载以保证一致性；仅在主通道超时或不可用时切换。
 
-**IFS 例外**：IFS adapter 不在命令内轮询。第 2 步对 IFS 是一次性探测，文件未发布即失败，由下一次 timer 重试；镜像顺序在命令内也会变，同一周期的文件可能来自不同镜像。见上文 IFS Open Data 小节与 `openspec/specs/ifs-data-adapter/spec.md`。
+IFS 的镜像顺序在命令内也会变，同一周期的文件可能来自不同镜像。见上文 GFS、IFS Open Data 两小节与 `openspec/specs/gfs-data-acquisition/spec.md`、`openspec/specs/ifs-data-adapter/spec.md`。
 
 ## 8. 测试要求
 
