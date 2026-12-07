@@ -16,6 +16,7 @@ import socket
 import threading
 import time
 from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -54,10 +55,26 @@ SINGLE_RANGE_URL = "ecmwf-opendata://srv-a/ifs/2026120600/ifs.t00z.f000.2t.grib2
 SEVERAL_RANGE_URL = "ecmwf-opendata://srv-a/ifs/2026120600/ifs.t00z.f000.2t,2d.grib2"
 CANNED_SAS_TOKEN = "st=2099-01-01&sv=canned-test-token"
 _RANGE_RE = re.compile(r"^bytes=(\d+)-(\d+)$")
+_INDEX_STEP_RE = re.compile(r"-(\d+)h-[^/]*\.index$")
+
+
+@dataclass(frozen=True)
+class Answer:
+    """A non-2xx answer: status, reason phrase (``None`` = the standard one) and extra headers."""
+
+    status: int
+    reason: str | None = None
+    headers: tuple[tuple[str, str], ...] = ()
 
 
 class Mirror:
-    """A local IFS mirror: ``.index``, HEAD and ranged GET of one data object."""
+    """A local IFS mirror: ``.index``, HEAD and ranged GET of one data object.
+
+    ``answers`` maps a path fragment to an ``Answer``: a GET whose path contains the
+    fragment gets that answer instead (first match in insertion order; ``".index"``,
+    ``".grib2"`` and ``"/token"`` select one endpoint, ``"-3h-"`` one forecast step).
+    HEAD is never answered with an error. ``/token`` has no 2xx answer at all.
+    """
 
     def __init__(
         self,
@@ -66,11 +83,15 @@ class Mirror:
         trickle_pieces: int = 0,
         trickle_interval: float = 0.0,
         silent_paths: tuple[str, ...] = (),
+        answers: dict[str, Answer] | None = None,
+        blob: bytes = BLOB,
     ) -> None:
         self.stall_ranges = stall_ranges
         self.trickle_pieces = trickle_pieces
         self.trickle_interval = trickle_interval
         self.silent_paths = silent_paths
+        self.answers = dict(answers or {})
+        self.blob = blob
         self.release = threading.Event()
         self.requests: list[tuple[str, str, str | None]] = []
         self._connections: list[socket.socket] = []
@@ -78,7 +99,8 @@ class Mirror:
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler_class())
         self.server.daemon_threads = True
         self.server.block_on_close = False
-        self._thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        # A short poll interval keeps shutdown() (it waits for the next poll) fast.
+        self._thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
         self._thread.start()
 
     @property
@@ -87,6 +109,13 @@ class Mirror:
 
     def data_gets(self) -> list[str | None]:
         return [rng for method, path, rng in self.requests if method == "GET" and path.endswith(".grib2")]
+
+    def count(self, fragment: str, method: str = "GET") -> int:
+        with self._lock:
+            return sum(1 for seen, path, _rng in self.requests if seen == method and fragment in path)
+
+    def answer_for(self, path: str) -> Answer | None:
+        return next((answer for fragment, answer in self.answers.items() if fragment in path), None)
 
     def close(self) -> None:
         self.release.set()
@@ -138,7 +167,7 @@ class Mirror:
             def do_HEAD(self) -> None:  # noqa: N802 - http.server dispatch name
                 self._record()
                 if self._path().endswith(".grib2"):
-                    self._head(200, len(BLOB))
+                    self._head(200, len(mirror.blob))
                     return
                 self._head(404, 0)
 
@@ -148,8 +177,20 @@ class Mirror:
                 if path in mirror.silent_paths:
                     mirror.release.wait(60)
                     return
+                answer = mirror.answer_for(path)
+                if answer is not None:
+                    self.send_response(answer.status, answer.reason)
+                    self.send_header("Content-Length", "0")
+                    self.send_header("Connection", "close")
+                    for key, value in answer.headers:
+                        self.send_header(key, value)
+                    self.end_headers()
+                    return
                 if path.endswith(".index"):
-                    body = "\n".join(json.dumps(line) for line in INDEX_LINES).encode()
+                    step_match = _INDEX_STEP_RE.search(path)
+                    step = step_match.group(1) if step_match else "0"
+                    lines = [{**line, "step": step} for line in INDEX_LINES]
+                    body = "\n".join(json.dumps(line) for line in lines).encode()
                     self._head(200, len(body))
                     self.wfile.write(body)
                     return
@@ -159,8 +200,8 @@ class Mirror:
                     self._head(404, 0)
                     return
                 start, end = int(match.group(1)), int(match.group(2))
-                body = BLOB[start : end + 1]
-                self._head(206, len(body), {"Content-Range": f"bytes {start}-{end}/{len(BLOB)}"})
+                body = mirror.blob[start : end + 1]
+                self._head(206, len(body), {"Content-Range": f"bytes {start}-{end}/{len(mirror.blob)}"})
                 if byte_range in mirror.stall_ranges:
                     self.wfile.write(body[: len(body) // 2])
                     self.wfile.flush()
@@ -258,8 +299,6 @@ def build_adapter(
         request_timeout_seconds=TIMEOUT,
         max_retries=max_retries,
         retry_backoff_seconds=(1.0, 2.0, 4.0),
-        poll_interval_seconds=0,
-        max_wait_seconds=0,
     )
     recorded = sleeps if sleeps is not None else []
     return IFSAdapter(

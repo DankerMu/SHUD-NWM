@@ -10,7 +10,7 @@ connectivity fault is never recorded as missing data.
 
 ### Requirement: IFS probe failure classification
 
-The system SHALL distinguish IFS source-cycle absence from compute-node DNS, network, timeout, or equivalent probe failures during availability discovery and source-cycle download preflight.
+The system SHALL distinguish IFS source-cycle absence from compute-node DNS, network, timeout, or equivalent probe failures during availability discovery and source-cycle download preflight. A mirror answering HTTP 404 SHALL count as not-found, HTTP 403 as forbidden, HTTP 429 or 503 as rate limited, whichever HTTP library raised the error. A forbidden mirror SHALL NOT end the probe: the remaining mirrors are still asked.
 
 #### Scenario: Published cycle discovered through a mirror
 
@@ -62,11 +62,29 @@ AND `classifier=network_error`
 AND `retryable=true`
 AND evidence preserves both not-found and network/probe attempts.
 
-#### Scenario: Forbidden source remains non-retryable
+#### Scenario: A forbidden mirror does not end the probe
 
-WHEN an IFS availability probe is forbidden by a configured source
-THEN the returned discovery preserves the existing forbidden classification
+WHEN an IFS availability probe is forbidden by a configured mirror
+AND a later configured mirror confirms the object exists
+THEN the returned discovery has `available=true`
+AND `status=discovered`
+AND evidence preserves the forbidden attempt.
+
+#### Scenario: Every mirror forbidden
+
+WHEN every configured IFS mirror forbids the availability probe
+THEN the returned discovery has `available=false`
+AND `status=forbidden`
+AND `reason=source_cycle_forbidden`
+AND `classifier=forbidden`
 AND `retryable=false`.
+
+#### Scenario: Forbidden mixed with other outcomes
+
+WHEN at least one configured IFS mirror forbids the probe
+AND no configured mirror confirms the object exists
+AND at least one other mirror reports not-found, is rate limited, or fails with a network error
+THEN the returned discovery is classified by the other outcomes: `probe_failed` if any mirror failed with a network error, else `rate_limited` if any mirror was rate limited, else `unavailable`.
 
 ### Requirement: IFS probe evidence consumers
 

@@ -69,6 +69,13 @@ IFS_DEFAULT_CYCLE_HOURS_UTC: tuple[int, ...] = (0, 6, 12, 18)
 CDO_CLIP_TIMEOUT_SECONDS = 300
 IFS_DISCOVERY_ATTEMPT_LIMIT = 8
 IFS_DISCOVERY_TEXT_LIMIT = 512
+# The command no longer waits for a file (#3536): a file no mirror delivers fails at once and the
+# next timer run retries. The source policy identity still carries "max_wait_seconds" at the value
+# production has always written, because that identity is hashed into the raw manifest
+# (source_object_identity.manifest_digest), the node-27 runner rewrites the manifest of the latest
+# complete cycle on every tick, and canonical / forcing lineage compare it as a whole: dropping or
+# changing the entry would make that cycle's products stop matching. Removing it needs its own rollout.
+IFS_SOURCE_POLICY_MAX_WAIT_SECONDS = 14400.0
 
 # Process-local per-source rate-limit cooldown table: source -> clock() epoch until
 # which the source must be skipped. Not persisted across processes (future work).
@@ -146,10 +153,6 @@ class NetworkDownloadError(IFSAdapterError):
     error_code = "NETWORK_ERROR"
 
 
-class PollingTimeoutError(IFSAdapterError):
-    error_code = "POLL_TIMEOUT"
-
-
 class RateLimitedError(IFSAdapterError):
     error_code = "RATE_LIMITED"
 
@@ -208,8 +211,6 @@ class IFSAdapterConfig:
         default_factory=lambda: _parse_source_csv(os.getenv("IFS_OPEN_DATA_FALLBACK_SOURCES"))
         or IFS_FALLBACK_SOURCES
     )
-    poll_interval_seconds: float = 600.0
-    max_wait_seconds: float = 14400.0
     rate_limit_cooldown_seconds: int = field(
         default_factory=lambda: int(os.getenv("IFS_SOURCE_COOLDOWN_SECONDS", "1800"))
     )
@@ -301,8 +302,6 @@ class IFSAdapterConfig:
             "variables": list(self.variables),
             "preferred_source": self.preferred_source,
             "fallback_sources": list(self.fallback_sources),
-            "poll_interval_seconds": self.poll_interval_seconds,
-            "max_wait_seconds": self.max_wait_seconds,
             "max_retries": self.max_retries,
             "download_chunk_size_bytes": self.download_chunk_size_bytes,
             "max_file_size_bytes": self.max_file_size_bytes,
@@ -455,22 +454,14 @@ class IFSAdapter(DataSourceAdapter):
                     }
                 attempted_sources.append(self._probe_attempt(source, remote_url, status="unavailable"))
             except ForbiddenSourceError as error:
+                # A forbidden mirror does not end the probe (#3536): the next mirror may have the file.
                 LOGGER.warning(
                     "IFS availability check was forbidden for %s",
                     self._safe_text(remote_url),
                     exc_info=True,
                 )
                 attempted_sources.append(self._probe_attempt(source, remote_url, status="forbidden", error=error))
-                return {
-                    "available": False,
-                    "status": "forbidden",
-                    "reason": "source_cycle_forbidden",
-                    "classifier": "forbidden",
-                    "retryable": False,
-                    "probe_uri": remote_url,
-                    "source": self._safe_source_label(source),
-                    "attempted_sources": attempted_sources,
-                }
+                continue
             except FileUnavailableError as error:
                 attempted_sources.append(self._probe_attempt(source, remote_url, status="unavailable", error=error))
                 continue
@@ -516,6 +507,18 @@ class IFSAdapter(DataSourceAdapter):
                 "reason": "source_cycle_rate_limited",
                 "classifier": "rate_limited",
                 "retryable": True,
+                "probe_uri": last_url,
+                "source": self._safe_source_label(last_source),
+                "attempted_sources": attempted_sources,
+            }
+
+        if attempted_sources and all(attempt.get("status") == "forbidden" for attempt in attempted_sources):
+            return {
+                "available": False,
+                "status": "forbidden",
+                "reason": "source_cycle_forbidden",
+                "classifier": "forbidden",
+                "retryable": False,
                 "probe_uri": last_url,
                 "source": self._safe_source_label(last_source),
                 "attempted_sources": attempted_sources,
@@ -957,130 +960,106 @@ class IFSAdapter(DataSourceAdapter):
         return VerificationResult(status="passed")
 
     def _download_entry(self, entry: ManifestEntry) -> tuple[DownloadFileResult, int]:
-        sources = self.config.sources()
+        # One round over the mirrors, no sleeping (#3536): 404, 403, rate limiting and network
+        # errors all move on to the next mirror; a file no mirror delivered fails at once.
         total_retries = 0
-        waited_seconds = 0.0
-        first_start = self.clock()
         last_network_error: NetworkDownloadError | None = None
-        rate_limited_sources: set[str] = set()
+        rate_limited_sources: list[str] = []
+        saw_unavailable = False
+        saw_forbidden = False
         tried_sources: list[str] = []
 
-        while True:
-            saw_unavailable = False
-            saw_rate_limit = False
-
-            for source in sources:
-                # Skip any source still inside its rate-limit cooldown so a daemon
-                # that just got 503/SlowDown from (e.g.) AWS does not keep hammering
-                # it on the next file or pass. Treat it as a rate-limited source so a
-                # fully-cooling roster still falls through to the bounded wait below.
-                if self.clock() < _IFS_SOURCE_COOLDOWN_UNTIL.get(source, 0.0):
-                    saw_rate_limit = True
-                    rate_limited_sources.add(source)
-                    continue
-                if source not in tried_sources:
-                    tried_sources.append(source)
-                source_url = self._remote_url_for_source(entry, source)
-                try:
-                    payload, retries = self._download_with_retries(source_url)
-                    total_retries += retries
-                    checksum = payload.checksum
-                    if entry.expected_checksum and checksum != entry.expected_checksum:
-                        raise ChecksumMismatchError(
-                            (
-                                f"Downloaded checksum mismatch for {entry.local_key}: "
-                                f"expected {entry.expected_checksum}, actual {checksum}"
-                            ),
-                            attempts=total_retries,
-                        )
-
-                    self.object_store.write_bytes_atomic(entry.local_key, payload.content)
-                    return (
-                        DownloadFileResult(
-                            local_key=entry.local_key,
-                            status="downloaded",
-                            checksum=checksum,
-                            bytes_written=payload.bytes_written,
+        for source in self.config.sources():
+            # A mirror still inside its rate-limit cooldown is not asked; it counts as rate limited.
+            if self.clock() < _IFS_SOURCE_COOLDOWN_UNTIL.get(source, 0.0):
+                rate_limited_sources.append(source)
+                continue
+            tried_sources.append(source)
+            source_url = self._remote_url_for_source(entry, source)
+            try:
+                payload, retries = self._download_with_retries(source_url)
+                total_retries += retries
+                checksum = payload.checksum
+                if entry.expected_checksum and checksum != entry.expected_checksum:
+                    raise ChecksumMismatchError(
+                        (
+                            f"Downloaded checksum mismatch for {entry.local_key}: "
+                            f"expected {entry.expected_checksum}, actual {checksum}"
                         ),
-                        total_retries,
-                    )
-                except FileUnavailableError as error:
-                    total_retries += max(0, error.attempts - 1)
-                    saw_unavailable = True
-                    continue
-                except ForbiddenSourceError:
-                    self._delete_partial(entry.local_key)
-                    raise
-                except RateLimitedError as error:
-                    total_retries += error.attempts
-                    saw_rate_limit = True
-                    rate_limited_sources.add(source)
-                    cooldown_seconds = (
-                        error.retry_after_seconds
-                        if error.retry_after_seconds is not None
-                        else self.config.rate_limit_cooldown_seconds
-                    )
-                    _IFS_SOURCE_COOLDOWN_UNTIL[source] = self.clock() + max(
-                        self.config.rate_limit_cooldown_seconds,
-                        cooldown_seconds,
-                    )
-                    LOGGER.warning("IFS source %s rate limited for %s", source, entry.local_key)
-                    continue
-                except NetworkDownloadError as error:
-                    total_retries += error.attempts
-                    last_network_error = error
-                    LOGGER.warning("IFS source %s failed for %s; trying next mirror", source, entry.local_key)
-                    continue
-                except (ChecksumMismatchError, FileTooLargeError):
-                    self._delete_partial(entry.local_key)
-                    raise
-                except (OSError, ObjectStoreError, ValueError) as error:
-                    self._delete_partial(entry.local_key)
-                    raise IFSAdapterError(
-                        f"Failed to store {entry.local_key}: {error}",
-                        attempts=total_retries,
-                    ) from error
-
-            if saw_rate_limit and len(rate_limited_sources) == len(sources):
-                wait_seconds = self._bounded_wait(self.config.poll_interval_seconds, waited_seconds, first_start)
-                if wait_seconds <= 0:
-                    raise RateLimitedError(
-                        (f"IFS download rate limited across sources {', '.join(tried_sources)} for {entry.local_key}"),
                         attempts=total_retries,
                     )
-                self.sleeper(wait_seconds)
-                waited_seconds += wait_seconds
-                continue
 
-            if saw_unavailable:
-                wait_seconds = self._bounded_wait(self.config.poll_interval_seconds, waited_seconds, first_start)
-                if wait_seconds <= 0:
-                    raise PollingTimeoutError(
-                        f"Timed out waiting for {entry.local_key} from IFS sources {', '.join(tried_sources)}",
-                        attempts=total_retries,
-                    )
-                self.sleeper(wait_seconds)
-                waited_seconds += wait_seconds
-                continue
-
-            if last_network_error is not None:
-                raise NetworkDownloadError(
-                    (
-                        f"Failed to download {entry.local_key} from IFS sources "
-                        f"{', '.join(tried_sources)}: {last_network_error}"
+                self.object_store.write_bytes_atomic(entry.local_key, payload.content)
+                return (
+                    DownloadFileResult(
+                        local_key=entry.local_key,
+                        status="downloaded",
+                        checksum=checksum,
+                        bytes_written=payload.bytes_written,
                     ),
+                    total_retries,
+                )
+            except FileUnavailableError as error:
+                total_retries += max(0, error.attempts - 1)
+                saw_unavailable = True
+            except ForbiddenSourceError as error:
+                # Nothing to delete: this attempt wrote nothing.
+                total_retries += max(0, error.attempts - 1)
+                saw_forbidden = True
+                LOGGER.warning("IFS source %s forbade %s; trying next mirror", source, entry.local_key)
+            except RateLimitedError as error:
+                total_retries += error.attempts
+                rate_limited_sources.append(source)
+                cooldown_seconds = (
+                    error.retry_after_seconds
+                    if error.retry_after_seconds is not None
+                    else self.config.rate_limit_cooldown_seconds
+                )
+                _IFS_SOURCE_COOLDOWN_UNTIL[source] = self.clock() + max(
+                    self.config.rate_limit_cooldown_seconds,
+                    cooldown_seconds,
+                )
+                LOGGER.warning("IFS source %s rate limited for %s", source, entry.local_key)
+            except NetworkDownloadError as error:
+                total_retries += error.attempts
+                last_network_error = error
+                LOGGER.warning("IFS source %s failed for %s; trying next mirror", source, entry.local_key)
+            except (ChecksumMismatchError, FileTooLargeError):
+                self._delete_partial(entry.local_key)
+                raise
+            except (OSError, ObjectStoreError, ValueError) as error:
+                self._delete_partial(entry.local_key)
+                raise IFSAdapterError(
+                    f"Failed to store {entry.local_key}: {error}",
                     attempts=total_retries,
-                ) from last_network_error
+                ) from error
 
-            raise IFSAdapterError(f"Failed to download {entry.local_key}", attempts=total_retries)
-
-    def _bounded_wait(self, requested_seconds: float, waited_seconds: float, start_time: float) -> float:
-        elapsed_clock = max(0.0, self.clock() - start_time)
-        elapsed = max(waited_seconds, elapsed_clock)
-        remaining = self.config.max_wait_seconds - elapsed
-        if remaining <= 0:
-            return 0.0
-        return max(0.0, min(float(requested_seconds), remaining))
+        # No mirror delivered: the first matching line decides (design.md rule 6). A mirror that
+        # did not answer or was not asked keeps the result away from "not published".
+        if last_network_error is not None:
+            raise NetworkDownloadError(
+                (
+                    f"Failed to download {entry.local_key} from IFS sources "
+                    f"{', '.join(tried_sources)}: {last_network_error}"
+                ),
+                attempts=total_retries,
+            ) from last_network_error
+        if rate_limited_sources:
+            raise RateLimitedError(
+                f"IFS download rate limited across sources {', '.join(rate_limited_sources)} for {entry.local_key}",
+                attempts=total_retries,
+            )
+        if saw_unavailable:
+            raise FileUnavailableError(
+                f"{entry.local_key} is not available from IFS sources {', '.join(tried_sources)}",
+                attempts=total_retries,
+            )
+        if saw_forbidden:
+            raise ForbiddenSourceError(
+                f"{entry.local_key} is forbidden by IFS sources {', '.join(tried_sources)}",
+                attempts=total_retries,
+            )
+        raise IFSAdapterError(f"Failed to download {entry.local_key}", attempts=total_retries)
 
     def _remote_url_for_source(self, entry: ManifestEntry, source: str) -> str:
         parsed = urlparse(entry.remote_url)
@@ -1106,34 +1085,12 @@ class IFSAdapter(DataSourceAdapter):
                 CdoClipError,
             ):
                 raise
-            except HTTPError as error:
-                if error.code == 404:
-                    raise FileUnavailableError(
-                        f"Remote IFS file is unavailable: {self._safe_text(remote_url)}",
-                        attempts=attempt,
-                    ) from error
-                if error.code == 403:
-                    raise ForbiddenSourceError(
-                        f"Remote IFS file is forbidden: {self._safe_text(remote_url)}",
-                        attempts=attempt,
-                    ) from error
-                # AWS s3://ecmwf-forecasts is known to emit 503 SlowDown under load;
-                # treat 503 SlowDown / Service Unavailable as rate limiting so it
-                # routes through the source-switch + cooldown path, not a plain
-                # network error.
-                if error.code == 429 or (error.code == 503 and _looks_like_slow_down_text(error)):
-                    raise RateLimitedError(
-                        f"IFS source rate limited while downloading {self._safe_text(remote_url)}",
-                        retry_after_seconds=_retry_after_seconds(error.headers.get("Retry-After")),
-                        attempts=attempt - 1,
-                    ) from error
-                last_error = error
             except Exception as error:
-                if _is_slow_down(error):
-                    raise RateLimitedError(
-                        f"IFS source rate limited while downloading {self._safe_text(remote_url)}",
-                        attempts=attempt - 1,
-                    ) from error
+                # A classified status is not retried; anything else (a NetworkDownloadError from
+                # _download_url carries no status) is retried with backoff.
+                classified = self._classify_http_error(error, remote_url, attempt=attempt)
+                if classified is not None:
+                    raise classified from error
                 last_error = error
 
             if attempt >= max_attempts:
@@ -1213,9 +1170,17 @@ class IFSAdapter(DataSourceAdapter):
 
     def _download_url(self, remote_url: str, *, clip: bool = True) -> DownloadedPayload:
         parsed = _parse_ifs_url(remote_url)
+        # Built outside the classified try: the constructor fetches the Azure SAS token, and an error of
+        # that request is a network error of the mirror whatever its status, never "file missing",
+        # "forbidden" or "rate limited" (#3536).
+        try:
+            client = self._client_for_source(parsed["source"])
+        except IFSAdapterError:
+            raise
+        except Exception as error:
+            raise self._unclassified_download_error(error, remote_url) from error
         with tempfile.NamedTemporaryFile(suffix=".grib2") as target:
             try:
-                client = self._client_for_source(parsed["source"])
                 self._retrieve_with_adapter_retry_policy(client, parsed, target.name)
                 payload_size = Path(target.name).stat().st_size
                 if payload_size > self.config.max_file_size_bytes:
@@ -1229,56 +1194,15 @@ class IFSAdapter(DataSourceAdapter):
                     payload = self._clip_grib_to_bbox(target.name, remote_url)
                 else:
                     payload = Path(target.name).read_bytes()
-            except (FileTooLargeError, CdoMissingError, CdoClipError):
+            except IFSAdapterError:
                 raise
-            except HTTPError as error:
-                if error.code == 404:
-                    raise FileUnavailableError(
-                        f"Remote IFS file is unavailable: {self._safe_text(remote_url)}",
-                        attempts=1,
-                    ) from error
-                if error.code == 403:
-                    raise ForbiddenSourceError(
-                        f"Remote IFS file is forbidden: {self._safe_text(remote_url)}",
-                        attempts=1,
-                    ) from error
-                if error.code == 429 or (error.code == 503 and _looks_like_slow_down_text(error)):
-                    raise RateLimitedError(
-                        f"IFS source rate limited while downloading {self._safe_text(remote_url)}",
-                        retry_after_seconds=_retry_after_seconds(error.headers.get("Retry-After")),
-                        attempts=0,
-                    ) from error
-                raise NetworkDownloadError(
-                    f"HTTP {error.code} while downloading {self._safe_text(remote_url)}: {self._safe_text(str(error))}"
-                ) from error
-            except (URLError, TimeoutError, OSError) as error:
-                raise NetworkDownloadError(
-                    f"Network error while downloading {self._safe_text(remote_url)}: {self._safe_text(str(error))}"
-                ) from error
             except Exception as error:
-                # ecmwf.opendata / requests wrap 503 SlowDown in their own exception
-                # types; surface those as rate limiting too so the mirror switch and
-                # per-source cooldown engage.
-                http_status = _http_status_code(error)
-                if http_status == 404:
-                    raise FileUnavailableError(
-                        f"Remote IFS file is unavailable: {self._safe_text(remote_url)}",
-                        attempts=1,
-                    ) from error
-                if http_status == 403:
-                    raise ForbiddenSourceError(
-                        f"Remote IFS file is forbidden: {self._safe_text(remote_url)}",
-                        attempts=1,
-                    ) from error
-                if http_status == 429 or _is_slow_down(error):
-                    raise RateLimitedError(
-                        f"IFS source rate limited while downloading {self._safe_text(remote_url)}",
-                        retry_after_seconds=_retry_after_seconds(_http_retry_after(error)),
-                        attempts=0,
-                    ) from error
-                raise NetworkDownloadError(
-                    f"Failed to retrieve IFS Open Data {self._safe_text(remote_url)}: {self._safe_text(str(error))}"
-                ) from error
+                # The status is looked at first, for urllib and requests errors alike
+                # (requests.HTTPError is an OSError).
+                classified = self._classify_http_error(error, remote_url, attempt=1)
+                if classified is not None:
+                    raise classified from error
+                raise self._unclassified_download_error(error, remote_url) from error
 
         if len(payload) > self.config.max_file_size_bytes:
             raise FileTooLargeError(
@@ -1287,6 +1211,40 @@ class IFSAdapter(DataSourceAdapter):
             )
         checksum = hashlib.sha256(payload).hexdigest()
         return DownloadedPayload(content=payload, checksum=checksum, bytes_written=len(payload))
+
+    def _classify_http_error(self, error: BaseException, remote_url: str, *, attempt: int) -> IFSAdapterError | None:
+        """Classify a download error by its HTTP status alone; ``None`` means a network error.
+
+        404 -> not available, 403 -> forbidden, 429 and every 503 -> rate limited (with Retry-After).
+        Reason phrases and message text are never consulted (#3536).
+        """
+        status = _http_status_code(error)
+        if status == 404:
+            return FileUnavailableError(
+                f"Remote IFS file is unavailable: {self._safe_text(remote_url)}",
+                attempts=attempt,
+            )
+        if status == 403:
+            return ForbiddenSourceError(
+                f"Remote IFS file is forbidden: {self._safe_text(remote_url)}",
+                attempts=attempt,
+            )
+        if status in (429, 503):
+            return RateLimitedError(
+                f"IFS source rate limited while downloading {self._safe_text(remote_url)}",
+                retry_after_seconds=_retry_after_seconds(_http_retry_after(error)),
+                attempts=attempt - 1,
+            )
+        return None
+
+    def _unclassified_download_error(self, error: BaseException, remote_url: str) -> NetworkDownloadError:
+        safe_url = self._safe_text(remote_url)
+        safe_error = self._safe_text(str(error))
+        if isinstance(error, HTTPError):
+            return NetworkDownloadError(f"HTTP {error.code} while downloading {safe_url}: {safe_error}")
+        if isinstance(error, (URLError, TimeoutError, OSError)):
+            return NetworkDownloadError(f"Network error while downloading {safe_url}: {safe_error}")
+        return NetworkDownloadError(f"Failed to retrieve IFS Open Data {safe_url}: {safe_error}")
 
     def _retrieve_with_adapter_retry_policy(self, client: Any, parsed: Mapping[str, Any], target: str) -> None:
         """Retrieve one IFS GRIB while leaving retry and mirror switching to this adapter."""
@@ -1490,7 +1448,7 @@ class IFSAdapter(DataSourceAdapter):
             "preferred_source": self.config.preferred_source,
             "fallback_sources": list(self.config.fallback_sources),
             "max_retries": self.config.max_retries,
-            "max_wait_seconds": self.config.max_wait_seconds,
+            "max_wait_seconds": IFS_SOURCE_POLICY_MAX_WAIT_SECONDS,
             "bbox": self.config.bbox.as_dict(),
         }
 
@@ -1855,27 +1813,12 @@ def _parse_ifs_url(remote_url: str) -> dict[str, Any]:
     }
 
 
-def _looks_like_slow_down_text(error: BaseException) -> bool:
-    text = str(error).lower()
-    return "slowdown" in text or "slow down" in text or "service unavailable" in text
-
-
-def _is_slow_down(error: BaseException) -> bool:
-    """Detect a 503 SlowDown / Service Unavailable signal on a wrapped error.
-
-    Used for the generic ``except Exception`` paths where ecmwf.opendata / requests
-    hide the status: a ``response.status_code == 503`` or a SlowDown / Service
-    Unavailable message both qualify as rate limiting.
-    """
-    response = getattr(error, "response", None)
-    if response is not None and getattr(response, "status_code", None) == 503:
-        return True
-    return _looks_like_slow_down_text(error)
-
-
 def _http_status_code(error: BaseException) -> int | None:
-    response = getattr(error, "response", None)
-    status = getattr(response, "status_code", None)
+    """The HTTP status of a urllib ``HTTPError`` (``.code``) or of an error carrying a ``requests`` response."""
+    if isinstance(error, HTTPError):
+        status = error.code
+    else:
+        status = getattr(getattr(error, "response", None), "status_code", None)
     try:
         return int(status)
     except (TypeError, ValueError):
@@ -1883,8 +1826,10 @@ def _http_status_code(error: BaseException) -> int | None:
 
 
 def _http_retry_after(error: BaseException) -> str | None:
-    response = getattr(error, "response", None)
-    headers = getattr(response, "headers", None)
+    if isinstance(error, HTTPError):
+        headers = error.headers
+    else:
+        headers = getattr(getattr(error, "response", None), "headers", None)
     if headers is None:
         return None
     value = headers.get("Retry-After")
