@@ -104,9 +104,9 @@ ls -lt /home/ghdc/nwm/object-store/raw/<gfs|IFS>/<cycle>/ | head
 ```
 
 raw 目录用的是存储名：GFS 是小写 `raw/gfs/`，IFS 是大写 `raw/IFS/`；日志文件名两个源都是小写。
-目录里除数据文件外还有 `manifest.json`；IFS 另有 `download-progress.json`（只在一趟没下完时存在）和
-`delivery.json`（每个文件由哪个镜像交付，每下完一个文件重写一次，cycle 完成后保留）。`ls -lt` 的
-第一行常常是这两个 JSON：它们刚被重写，同样说明下载在走。
+目录里除数据文件外还有 `manifest.json`；两个源在 cycle 没下完时都另有 `download-progress.json`
+（每存好一个文件重写一次，文件齐全后删除）；IFS 还有 `delivery.json`（每个文件由哪个镜像交付，
+每下完一个文件重写一次，cycle 完成后保留）。`ls -lt` 的第一行常常是这些 JSON：它们刚被重写，同样说明下载在走。
 
 - 日志和 raw 目录在最近几分钟内还有新文件 → 慢但在走，不用动；这封信的意思只是"这一趟超过了
   上限"。上限是 owner 定的 90 分钟：2026-11-25 … 12-07 的 24 次真实 IFS 下载里有 2 次超过 90

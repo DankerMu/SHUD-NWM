@@ -33,6 +33,7 @@ from packages.common.met_store import PsycopgMetStore
 from packages.common.object_store import LocalObjectStore, ObjectStoreError, sha256_bytes
 from packages.common.redaction import redact_payload
 
+from . import download_progress
 from .base import (
     CycleDiscovery,
     DataSourceAdapter,
@@ -712,15 +713,42 @@ class GFSAdapter(DataSourceAdapter):
         trusted_source_object_identity = self._trusted_prior_source_object_identity(manifest, existing_cycle)
         already_done_by_key: dict[str, DownloadFileResult] = {}
         needs_download = False
+        # #3550: decided once per pass from the row read above; None = progress file neither read nor written.
+        progress_header = download_progress.progress_header(manifest, existing_cycle, GFS_PROGRESS_FORMAT)
+        progress_key = f"raw/{self.config.source_id}/{format_cycle_time(cycle_time)}/{download_progress.FILENAME}"
+        progress_records = download_progress.read_progress(
+            self.object_store, progress_key, progress_header, GFS_PROGRESS_FORMAT
+        )
+        progress_map: dict[str, dict[str, Any]] = {}
+        # Rule 8 keys off the start-of-pass decision; progress_header is cleared when rule 7 stops recording.
+        progress_in_use = progress_header is not None
+        # Rule 9: the entry the fetch would annotate is the first entry of its local_key.
+        first_entry_by_key: dict[str, ManifestEntry] = {}
+        metadata_restored = False
 
         for entry in manifest.entries:
             try:
                 if entry.local_key in already_done_by_key:
                     continue
+                first_entry_by_key.setdefault(entry.local_key, entry)
                 already_done = self._already_done_result(
                     entry,
                     trusted_source_object_identity=trusted_source_object_identity,
                 )
+                if already_done is None and entry.local_key in progress_records:
+                    record = progress_records[entry.local_key]
+                    already_done = download_progress.progress_already_done_result(
+                        self.object_store,
+                        entry,
+                        record,
+                        minimum_size=entry.expected_size_bytes or self.config.min_file_size_bytes,
+                        maximum_size=self.config.max_file_size_bytes,
+                        progress_format=GFS_PROGRESS_FORMAT,
+                    )
+                    if already_done is not None:
+                        progress_map[entry.local_key] = record
+                        if _restore_progress_entry_metadata(first_entry_by_key[entry.local_key], record):
+                            metadata_restored = True
             except FileTooLargeError as error:
                 self._record_download_failure(cycle_time, error.error_code, str(error), retry_count=0)
                 return DownloadPlanResult(
@@ -752,6 +780,11 @@ class GFSAdapter(DataSourceAdapter):
                     retry_count=0,
                 )
 
+            if metadata_restored:
+                # Rule 9: restored selectors reach manifest.json before the record that carried them is deleted.
+                self._persist_manifest_metadata(manifest)
+            if progress_in_use:
+                download_progress.delete_progress(self.object_store, progress_key, GFS_PROGRESS_FORMAT)
             verification = self.verify_manifest(manifest)
             if not verification.passed:
                 message = "; ".join(failure.error_message for failure in verification.failures)
@@ -787,6 +820,13 @@ class GFSAdapter(DataSourceAdapter):
                 retry_count += retries
                 total_bytes_written += result.bytes_written
                 completed_by_key[entry.local_key] = result
+                if progress_header is not None and result.status == "downloaded":
+                    # Bytes are under the final key; record them second (design.md rules 5-7, 9).
+                    progress_map[entry.local_key] = _progress_record(entry, result)
+                    if not download_progress.write_progress(
+                        self.object_store, progress_key, progress_header, progress_map, GFS_PROGRESS_FORMAT
+                    ):
+                        progress_header = None
                 results.append(result)
                 self._persist_manifest_metadata(manifest)
             except GFSAdapterError as error:
@@ -823,6 +863,12 @@ class GFSAdapter(DataSourceAdapter):
                     retry_count=retry_count,
                 )
 
+        if metadata_restored:
+            # Rule 9: the loop may have stored nothing (a record check that failed once for the key's first entry).
+            self._persist_manifest_metadata(manifest)
+        if progress_in_use:
+            # Rule 8: every file is in place; from here on nothing is trusted through the progress file.
+            download_progress.delete_progress(self.object_store, progress_key, GFS_PROGRESS_FORMAT)
         verification = self.verify_manifest(manifest)
         if not verification.passed:
             message = "; ".join(failure.error_message for failure in verification.failures)
@@ -2221,6 +2267,42 @@ def _select_idx_byte_range(
 
 def _stable_digest(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
+
+
+# #3550: evidence, written by the download path, of which raw bundles a pass of an unfinished cycle
+# stored under which source_policy, with the idx selector metadata each fetch produced. Rules 1-9 of
+# openspec/changes/archive/2026-12-07-resume-interrupted-gfs-download/design.md; helpers in download_progress.py.
+GFS_DOWNLOAD_PROGRESS_SCHEMA = "nhms.gfs.download_progress.v1"
+GFS_PROGRESS_ENTRY_METADATA_KEYS: tuple[str, ...] = ("idx_selectors", "idx_selector")
+GFS_PROGRESS_FORMAT = download_progress.ProgressFormat(
+    schema=GFS_DOWNLOAD_PROGRESS_SCHEMA,
+    label="GFS",
+    logger=LOGGER,
+    digest=_stable_digest,
+    entry_metadata_keys=GFS_PROGRESS_ENTRY_METADATA_KEYS,
+)
+
+
+def _progress_record(entry: ManifestEntry, result: DownloadFileResult) -> dict[str, Any]:
+    """Rules 5 and 9: the stored bytes' size and sha256, plus the selector keys the fetch left on the entry."""
+
+    record: dict[str, Any] = {"size_bytes": result.bytes_written, "checksum": result.checksum}
+    entry_metadata = {name: entry.metadata[name] for name in GFS_PROGRESS_ENTRY_METADATA_KEYS if name in entry.metadata}
+    if entry_metadata:
+        record["entry_metadata"] = entry_metadata
+    return record
+
+
+def _restore_progress_entry_metadata(entry: ManifestEntry, record: Mapping[str, Any]) -> bool:
+    """Rule 9: put a trusted record's selector keys (only those) back on the entry; True when any was put."""
+
+    entry_metadata = record.get("entry_metadata") or {}
+    restored = False
+    for name in GFS_PROGRESS_ENTRY_METADATA_KEYS:
+        if name in entry_metadata:
+            entry.metadata[name] = dict(entry_metadata[name])
+            restored = True
+    return restored
 
 
 def _mapping_value(value: Any) -> Mapping[str, Any]:
