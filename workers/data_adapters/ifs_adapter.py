@@ -714,6 +714,13 @@ class IFSAdapter(DataSourceAdapter):
         trusted_source_object_identity = self._trusted_prior_source_object_identity(manifest, existing_cycle)
         already_done_by_key: dict[str, DownloadFileResult] = {}
         needs_download = False
+        # #3533: decided once per pass from the row read above; None = progress file neither read nor written.
+        progress_header = _download_progress_header(manifest, existing_cycle)
+        progress_key = f"raw/{self.config.source_id}/{format_cycle_time(cycle_time)}/{IFS_DOWNLOAD_PROGRESS_FILENAME}"
+        progress_records = _read_download_progress(self.object_store, progress_key, progress_header)
+        progress_map: dict[str, dict[str, Any]] = {}
+        # Rule 8 keys off the start-of-pass decision; progress_header is cleared when rule 7 stops recording.
+        progress_in_use = progress_header is not None
 
         for entry in manifest.entries:
             try:
@@ -723,6 +730,16 @@ class IFSAdapter(DataSourceAdapter):
                     entry,
                     trusted_source_object_identity=trusted_source_object_identity,
                 )
+                if already_done is None and entry.local_key in progress_records:
+                    already_done = _download_progress_already_done_result(
+                        self.object_store,
+                        entry,
+                        progress_records[entry.local_key],
+                        minimum_size=entry.expected_size_bytes or self.config.min_file_size_bytes,
+                        maximum_size=self.config.max_file_size_bytes,
+                    )
+                    if already_done is not None:
+                        progress_map[entry.local_key] = progress_records[entry.local_key]
             except FileTooLargeError as error:
                 self._record_download_failure(cycle_time, error.error_code, str(error), retry_count=0)
                 return DownloadPlanResult(
@@ -754,6 +771,8 @@ class IFSAdapter(DataSourceAdapter):
                     retry_count=0,
                 )
 
+            if progress_in_use:
+                _delete_download_progress(self.object_store, progress_key)
             verification = self.verify_manifest(manifest)
             if not verification.passed:
                 message = "; ".join(failure.error_message for failure in verification.failures)
@@ -789,6 +808,11 @@ class IFSAdapter(DataSourceAdapter):
                 retry_count += retries
                 total_bytes_written += result.bytes_written
                 completed_by_key[entry.local_key] = result
+                if progress_header is not None and result.status == "downloaded":
+                    # Bytes are under the final key; record them second (design.md rules 5-7).
+                    progress_map[entry.local_key] = {"size_bytes": result.bytes_written, "checksum": result.checksum}
+                    if not _write_download_progress(self.object_store, progress_key, progress_header, progress_map):
+                        progress_header = None
                 results.append(result)
             except IFSAdapterError as error:
                 retry_count += error.attempts
@@ -824,6 +848,9 @@ class IFSAdapter(DataSourceAdapter):
                     retry_count=retry_count,
                 )
 
+        if progress_in_use:
+            # Rule 8: every file is in place; from here on nothing is trusted through the progress file.
+            _delete_download_progress(self.object_store, progress_key)
         verification = self.verify_manifest(manifest)
         if not verification.passed:
             message = "; ".join(failure.error_message for failure in verification.failures)
@@ -1870,3 +1897,138 @@ def _retry_after_seconds(value: str | None) -> float | None:
         return max(0.0, float(value))
     except ValueError:
         return None
+
+
+# #3533: evidence, written by the download path, of which raw files a pass of an
+# unfinished cycle stored under which source_policy. See
+# openspec/changes/resume-interrupted-ifs-download/design.md (rules 1-8).
+IFS_DOWNLOAD_PROGRESS_SCHEMA = "nhms.ifs.download_progress.v1"
+IFS_DOWNLOAD_PROGRESS_FILENAME = "download-progress.json"
+IFS_DOWNLOAD_PROGRESS_READ_LIMIT_BYTES = 256 * 1024
+IFS_DOWNLOAD_PROGRESS_STATUSES = frozenset({"discovered", "downloading", "failed_download"})
+
+
+def _download_progress_header(
+    manifest: DownloadManifest,
+    existing_cycle: Mapping[str, Any] | None,
+) -> dict[str, str] | None:
+    """Rule 1: the progress file is used only for an unfinished cycle whose manifest carries a source_policy."""
+
+    source_policy = manifest.metadata.get("source_policy")
+    if not isinstance(source_policy, Mapping):
+        return None
+    if existing_cycle is not None and existing_cycle.get("status") not in IFS_DOWNLOAD_PROGRESS_STATUSES:
+        return None
+    return {
+        "schema": IFS_DOWNLOAD_PROGRESS_SCHEMA,
+        "source_id": manifest.source_id,
+        "cycle_time": manifest.cycle_time.isoformat(),
+        "source_policy_digest": _stable_digest(source_policy),
+    }
+
+
+def _read_download_progress(
+    object_store: LocalObjectStore,
+    key: str,
+    header: Mapping[str, str] | None,
+) -> dict[str, dict[str, Any]]:
+    """Rule 2: the records of a usable progress file; an unusable one counts as absent (no records)."""
+
+    if header is None:
+        return {}
+    try:
+        if not object_store.exists(key):
+            return {}
+        payload = json.loads(
+            object_store.read_bytes_limited(key, max_bytes=IFS_DOWNLOAD_PROGRESS_READ_LIMIT_BYTES).decode("utf-8")
+        )
+    except (OSError, ObjectStoreError, ValueError, RecursionError) as error:
+        LOGGER.warning("Ignoring unreadable IFS download progress file %s: %s", key, type(error).__name__)
+        return {}
+    records = _usable_download_progress_records(payload, header)
+    if records is None:
+        LOGGER.warning("Ignoring IFS download progress file %s of another pass identity or format", key)
+        return {}
+    return records
+
+
+def _usable_download_progress_records(
+    payload: Any,
+    header: Mapping[str, str],
+) -> dict[str, dict[str, Any]] | None:
+    if not isinstance(payload, dict):
+        return None
+    if any(payload.get(field_name) != value for field_name, value in header.items()):
+        return None
+    files = payload.get("files")
+    if not isinstance(files, dict):
+        return None
+    records: dict[str, dict[str, Any]] = {}
+    for local_key, record in files.items():
+        if not isinstance(record, dict):
+            return None
+        size_bytes = record.get("size_bytes")
+        checksum = record.get("checksum")
+        if type(size_bytes) is not int or not isinstance(checksum, str):
+            return None
+        records[local_key] = {"size_bytes": size_bytes, "checksum": checksum}
+    return records
+
+
+def _download_progress_already_done_result(
+    object_store: LocalObjectStore,
+    entry: ManifestEntry,
+    record: Mapping[str, Any],
+    *,
+    minimum_size: int,
+    maximum_size: int,
+) -> DownloadFileResult | None:
+    """Rule 3: a stored file is done only when its size and sha256 equal its record."""
+
+    try:
+        if not object_store.exists(entry.local_key):
+            return None
+        size_bytes = object_store.size(entry.local_key)
+        if size_bytes == 0 or size_bytes < minimum_size or size_bytes > maximum_size:
+            return None
+        if size_bytes != record["size_bytes"]:
+            return None
+        stored_size_bytes, checksum = object_store.size_and_checksum(entry.local_key)
+    except (OSError, ObjectStoreError, ValueError):
+        LOGGER.warning("Failed to check recorded IFS raw object %s; fetching it again", entry.local_key, exc_info=True)
+        return None
+    if stored_size_bytes != record["size_bytes"] or checksum != record["checksum"]:
+        return None
+    if entry.expected_checksum is not None and checksum != entry.expected_checksum:
+        return None
+    return DownloadFileResult(local_key=entry.local_key, status="already_done", checksum=checksum)
+
+
+def _write_download_progress(
+    object_store: LocalObjectStore,
+    key: str,
+    header: Mapping[str, str],
+    records: Mapping[str, Mapping[str, Any]],
+) -> bool:
+    """Rules 5-7: rewrite the progress file atomically; a failure is logged and never fails the download."""
+
+    document = {**header, "files": {local_key: dict(record) for local_key, record in records.items()}}
+    try:
+        object_store.write_bytes_atomic(key, json.dumps(document, indent=2, sort_keys=True).encode("utf-8"))
+    except (OSError, ObjectStoreError, ValueError):
+        LOGGER.warning(
+            "Failed to write IFS download progress file %s; this pass stops recording",
+            key,
+            exc_info=True,
+        )
+        return False
+    return True
+
+
+def _delete_download_progress(object_store: LocalObjectStore, key: str) -> None:
+    """Rule 8: drop the progress file before verification; a delete error is logged and never fails the pass."""
+
+    try:
+        object_store.delete(key)
+    except (OSError, ObjectStoreError, ValueError):
+        LOGGER.warning("Failed to delete IFS download progress file %s", key, exc_info=True)
