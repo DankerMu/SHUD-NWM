@@ -5,7 +5,7 @@ size and sha256 in ``raw/IFS/<cycle>/download-progress.json``; the next pass of 
 cycle that is absent / ``discovered`` / ``downloading`` / ``failed_download``
 trusts a stored bundle only when that progress file belongs to the same schema,
 source, cycle and ``source_policy`` digest and the bundle's size and sha256 equal
-its record. Contract: ``openspec/changes/resume-interrupted-ifs-download``.
+its record. Contract: ``openspec/changes/archive/2026-12-06-resume-interrupted-ifs-download``.
 
 Counts ("n bundles", "k stored") are per distinct ``local_key``; every forecast
 hour is one bundle shared by the eight IFS variables.

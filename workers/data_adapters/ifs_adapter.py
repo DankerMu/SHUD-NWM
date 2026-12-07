@@ -331,6 +331,8 @@ class IFSAdapter(DataSourceAdapter):
         self.availability_checker = availability_checker or self._url_exists
         self.sleeper = sleeper or time.sleep
         self.clock = clock or time.monotonic
+        # #3535: mirrors that exhausted their network retries in this instance (one command), in that order.
+        self._network_failed_sources: list[str] = []
 
     @classmethod
     def from_env(cls) -> IFSAdapter:
@@ -969,7 +971,11 @@ class IFSAdapter(DataSourceAdapter):
         saw_forbidden = False
         tried_sources: list[str] = []
 
-        for source in self.config.sources():
+        # #3535: unlisted mirrors in configured order, then listed ones in listing order; nothing is skipped.
+        configured = self.config.sources()
+        walk = [source for source in configured if source not in self._network_failed_sources]
+        walk += [source for source in self._network_failed_sources if source in configured]
+        for source in walk:
             # A mirror still inside its rate-limit cooldown is not asked; it counts as rate limited.
             if self.clock() < _IFS_SOURCE_COOLDOWN_UNTIL.get(source, 0.0):
                 rate_limited_sources.append(source)
@@ -1024,6 +1030,13 @@ class IFSAdapter(DataSourceAdapter):
                 total_retries += error.attempts
                 last_network_error = error
                 LOGGER.warning("IFS source %s failed for %s; trying next mirror", source, entry.local_key)
+                if source not in self._network_failed_sources:
+                    self._network_failed_sources.append(source)
+                    LOGGER.warning(
+                        "IFS source %s exhausted its retries on %s; tried last for the rest of this command",
+                        source,
+                        entry.local_key,
+                    )
             except (ChecksumMismatchError, FileTooLargeError):
                 self._delete_partial(entry.local_key)
                 raise
@@ -1847,7 +1860,7 @@ def _retry_after_seconds(value: str | None) -> float | None:
 
 # #3533: evidence, written by the download path, of which raw files a pass of an
 # unfinished cycle stored under which source_policy. See
-# openspec/changes/resume-interrupted-ifs-download/design.md (rules 1-8).
+# openspec/changes/archive/2026-12-06-resume-interrupted-ifs-download/design.md (rules 1-8).
 IFS_DOWNLOAD_PROGRESS_SCHEMA = "nhms.ifs.download_progress.v1"
 IFS_DOWNLOAD_PROGRESS_FILENAME = "download-progress.json"
 IFS_DOWNLOAD_PROGRESS_READ_LIMIT_BYTES = 256 * 1024
