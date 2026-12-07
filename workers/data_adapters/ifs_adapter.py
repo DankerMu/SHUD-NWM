@@ -1345,6 +1345,7 @@ class IFSAdapter(DataSourceAdapter):
             maximum_retries=1,
             retry_after=0,
             timeout=self.config.request_timeout_seconds,
+            progress_bar=_SilentProgressBar,
             **known_headers,
         )
 
@@ -1771,6 +1772,30 @@ class IFSAdapter(DataSourceAdapter):
             f"ecmwf-opendata://{selected_source}/ifs/{parsed_cycle_time:%Y%m%d%H}/"
             f"ifs.t{parsed_cycle_time:%H}z.f{forecast_hour:03d}.{param}.grib2"
         )
+
+
+class _SilentProgressBar:
+    """The ``progress_bar`` of every ``multiurl.download`` call of the adapter: writes nothing (#3565).
+
+    multiurl's default bar is a tqdm bar written to stderr, tty or not, described by the basename of
+    the data URL; on the azure mirror that URL carries the SAS query, and the line starts with the file
+    name, so the runner's redaction does not recognise it. Same interface as ``multiurl.base.NoBar``.
+    """
+
+    def __init__(self, *args: object, **kwargs: object) -> None:
+        pass
+
+    def __enter__(self) -> _SilentProgressBar:
+        return self
+
+    def __exit__(self, *args: object, **kwargs: object) -> None:
+        return None
+
+    def update(self, *args: object, **kwargs: object) -> None:
+        return None
+
+    def close(self, *args: object, **kwargs: object) -> None:
+        return None
 
 
 @functools.cache
