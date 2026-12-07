@@ -112,14 +112,22 @@ IFS_OPEN_DATA:
     "06": "0-144h"
     "18": "0-144h"
   preferred_client: ecmwf-opendata
-  preferred_source: ecmwf
+  preferred_source: aws
   fallback_sources:
-    - aws
     - azure
     - google
+    - ecmwf  # 直连 ECMWF 门户，固定在末位
   mirror_required: true
-  max_wait_minutes: 240
+  max_wait_minutes: 240  # 仅为 source policy 身份值，不是等待时长（见下）
 ```
+
+IFS 下载的现行行为（权威：`openspec/specs/ifs-data-adapter/spec.md` 的「IFS GRIB2 下载」「IFS 下载的 HTTP 错误 SHALL 按状态码分类」「网络重试耗尽的镜像源 SHALL 在本次命令的后续文件中排到最后」；实现 `workers/data_adapters/ifs_adapter.py`）：
+
+- 镜像顺序默认 aws → azure → google → ecmwf。四个源发布的是同一份数据；直连 ECMWF 门户有并发上限，只要配置里有它，就排在末位。
+- 命令内不等待：每个文件对每个镜像只试一轮，没有镜像能给出就立即失败，由下一次 timer 重试。
+- 错误按 HTTP 状态码分类：404（未发布）、403（被拒）、429 / 503（限流，该镜像进入冷却，换下一个），其余算网络错误。
+- 网络重试耗尽的镜像，在本次命令余下的文件里排到最后，所以同一 cycle 的文件可能来自不同镜像。
+- `max_wait_minutes: 240` 对应 `IFS_SOURCE_POLICY_MAX_WAIT_SECONDS`（14400 s）：只是写进 raw manifest 身份摘要的值，不控制任何等待。
 
 #### ERA5
 
@@ -169,6 +177,8 @@ CLDAS:
 ```
 
 多通道 fallback 策略：主通道失败时自动切换备用通道，按 `fallback_channels` 顺序尝试。同一周期所有文件应尽量从同一通道下载以保证一致性；仅在主通道超时或不可用时切换。
+
+**IFS 例外**：IFS adapter 不在命令内轮询。第 2 步对 IFS 是一次性探测，文件未发布即失败，由下一次 timer 重试；镜像顺序在命令内也会变，同一周期的文件可能来自不同镜像。见上文 IFS Open Data 小节与 `openspec/specs/ifs-data-adapter/spec.md`。
 
 ## 8. 测试要求
 
