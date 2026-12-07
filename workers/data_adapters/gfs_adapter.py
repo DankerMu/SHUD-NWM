@@ -706,7 +706,11 @@ class GFSAdapter(DataSourceAdapter):
     def download_plan(self, manifest: DownloadManifest) -> DownloadPlanResult:
         cycle_time = manifest.cycle_time
         existing_cycle = self._get_cycle(cycle_time)
-        trusted_source_object_identity = self._trusted_prior_source_object_identity(manifest, existing_cycle)
+        prior_manifest = self._trusted_prior_manifest(manifest, existing_cycle)
+        trusted_source_object_identity = _source_object_identity_of(prior_manifest)
+        # #3567: entries grouped by storage key once per pass; the trusted stored manifest's, for rule 2.
+        entries_by_key = _entries_by_key(manifest.entries)
+        prior_entries_by_key = _entries_by_key(prior_manifest.entries) if prior_manifest is not None else {}
         already_done_by_key: dict[str, DownloadFileResult] = {}
         needs_download = False
         # #3550: decided once per pass from the row read above; None = progress file neither read nor written.
@@ -731,6 +735,10 @@ class GFSAdapter(DataSourceAdapter):
                     entry,
                     trusted_source_object_identity=trusted_source_object_identity,
                 )
+                if already_done is not None and entry.local_key in prior_entries_by_key:
+                    # #3567 rule 2: done through the trusted stored manifest -> its selections, in memory only.
+                    _inherit_idx_selectors(first_entry_by_key[entry.local_key], prior_entries_by_key[entry.local_key])
+                    _distribute_idx_selectors(entries_by_key[entry.local_key])
                 if already_done is None and entry.local_key in progress_records:
                     record = progress_records[entry.local_key]
                     already_done = download_progress.progress_already_done_result(
@@ -745,6 +753,8 @@ class GFSAdapter(DataSourceAdapter):
                         progress_map[entry.local_key] = record
                         if _restore_progress_entry_metadata(first_entry_by_key[entry.local_key], record):
                             metadata_restored = True
+                        # #3567 rule 1: the siblings get their selection from the restored idx_selectors.
+                        _distribute_idx_selectors(entries_by_key[entry.local_key])
             except FileTooLargeError as error:
                 self._record_download_failure(cycle_time, error.error_code, str(error), retry_count=0)
                 return DownloadPlanResult(
@@ -844,6 +854,8 @@ class GFSAdapter(DataSourceAdapter):
                             self.object_store, delivery_key, manifest, delivery_map, GFS_DELIVERY_FORMAT
                         )
                 results.append(result)
+                # #3567 rule 1: after the progress record was built (its content is unchanged), on every pass.
+                _distribute_idx_selectors(entries_by_key[entry.local_key])
                 self._persist_manifest_metadata(manifest)
             except GFSAdapterError as error:
                 retry_count += error.attempts
@@ -1882,6 +1894,16 @@ class GFSAdapter(DataSourceAdapter):
         manifest: DownloadManifest,
         existing_cycle: Mapping[str, Any] | None,
     ) -> dict[str, Any] | None:
+        return _source_object_identity_of(self._trusted_prior_manifest(manifest, existing_cycle))
+
+    def _trusted_prior_manifest(
+        self,
+        manifest: DownloadManifest,
+        existing_cycle: Mapping[str, object] | None,
+    ) -> DownloadManifest | None:
+        """The stored manifest whose source_object_identity is trusted; #3567: also the source of the selections
+        inherited by the files already done through that identity."""
+
         if existing_cycle is None or existing_cycle.get("status") != "raw_complete":
             return None
         manifest_uri = existing_cycle.get("manifest_uri")
@@ -1903,7 +1925,7 @@ class GFSAdapter(DataSourceAdapter):
             return None
         if str(prior_identity.get("cycle_time") or "") != manifest.cycle_time.isoformat():
             return None
-        return dict(prior_identity)
+        return prior_manifest
 
     def _get_cycle(self, cycle_time: datetime) -> dict[str, Any] | None:
         if self.repository is None:
@@ -2318,6 +2340,58 @@ def _restore_progress_entry_metadata(entry: ManifestEntry, record: Mapping[str, 
             entry.metadata[name] = dict(entry_metadata[name])
             restored = True
     return restored
+
+
+def _source_object_identity_of(prior_manifest: DownloadManifest | None) -> dict[str, Any] | None:
+    if prior_manifest is None:
+        return None
+    return dict(prior_manifest.metadata["source_object_identity"])
+
+
+def _entries_by_key(entries: tuple[ManifestEntry, ...]) -> dict[str, list[ManifestEntry]]:
+    """The entries of each storage key, in manifest order (first entry first)."""
+
+    grouped: dict[str, list[ManifestEntry]] = {}
+    for entry in entries:
+        grouped.setdefault(entry.local_key, []).append(entry)
+    return grouped
+
+
+def _distribute_idx_selectors(entries: list[ManifestEntry]) -> None:
+    """#3567 rule 1: each entry of one file gets a copy of its own variable's selection as ``idx_selector``.
+
+    The selections are the ``idx_selectors`` mapping on the file's first entry, which keeps it; an entry whose
+    variable has no selection mapping gets nothing.
+    """
+
+    selectors = entries[0].metadata.get("idx_selectors")
+    if not isinstance(selectors, Mapping):
+        return
+    for entry in entries:
+        selector = selectors.get(entry.variable)
+        if isinstance(selector, Mapping):
+            entry.metadata["idx_selector"] = dict(selector)
+
+
+def _inherit_idx_selectors(entry: ManifestEntry, stored_entries: list[ManifestEntry]) -> None:
+    """#3567 rule 2: the first entry of a file already done takes copies of its stored selections.
+
+    The source is the stored entry of the same storage key that holds an ``idx_selectors`` mapping; its
+    ``idx_selector`` is taken too where it is a mapping. Other shapes are ignored.
+    """
+
+    for stored in stored_entries:
+        selectors = stored.metadata.get("idx_selectors")
+        if not isinstance(selectors, Mapping):
+            continue
+        entry.metadata["idx_selectors"] = {
+            variable: dict(selector) if isinstance(selector, Mapping) else selector
+            for variable, selector in selectors.items()
+        }
+        selector = stored.metadata.get("idx_selector")
+        if isinstance(selector, Mapping):
+            entry.metadata["idx_selector"] = dict(selector)
+        return
 
 
 def _mapping_value(value: Any) -> Mapping[str, Any]:
