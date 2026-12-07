@@ -425,7 +425,7 @@ def test_killed_pass_leaves_a_progress_file_recording_exactly_the_stored_bundles
         files[bundle_key(hour)] = {
             "size_bytes": len(stored),
             "checksum": hashlib.sha256(stored).hexdigest(),
-            "entry_metadata": reference[bundle_key(hour)],
+            "entry_metadata": {"idx_selectors": reference[bundle_key(hour)]["idx_selectors"]},
         }
     assert reference[bundle_key(3)]["idx_selectors"]
     assert document == {
@@ -994,14 +994,15 @@ def test_raw_complete_cycle_with_nothing_to_download_leaves_a_matching_progress_
 
 
 def test_untrusted_record_restores_none_of_its_selector_metadata(tmp_path: Path) -> None:
-    # 2.8b: f000's bytes changed after its record, and the record carries `idx_selector`, a key the fetch never
-    # sets for a multi-variable bundle; fetched again, the manifest must not carry anything from that record.
+    # 2.8b: f000's bytes changed after its record, and the record carries `idx_selectors["zz_planted"]`, a key
+    # neither the fetch nor the #3567 distribution writes (a planted `idx_selector` would now be overwritten by
+    # the distribution and prove nothing); fetched again, the manifest must not carry anything from that record.
     reference = single_pass_manifest(tmp_path)
-    assert "idx_selector" not in selector_metadata_by_key(reference)[bundle_key(0)]
+    assert "zz_planted" not in selector_metadata_by_key(reference)[bundle_key(0)]["idx_selectors"]
     adapter = new_adapter(tmp_path / "resumed")
     run_killed_pass(adapter, Downloader(kill_on_call=3))
     document = read_progress(adapter)
-    document["files"][bundle_key(0)]["entry_metadata"]["idx_selector"] = {"step_range": "planted"}
+    document["files"][bundle_key(0)]["entry_metadata"]["idx_selectors"]["zz_planted"] = {"step_range": "planted"}
     write_progress(adapter, document)
     adapter.object_store.write_bytes_atomic(bundle_key(0), OTHER_BYTES_SAME_SIZE)
 
