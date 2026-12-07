@@ -814,7 +814,7 @@ class IFSAdapter(DataSourceAdapter):
                         local_key=entry.local_key,
                         status="failed",
                         error_code="UNEXPECTED_DOWNLOAD_ERROR",
-                        error_message=str(error),
+                        error_message=self._safe_text(str(error)),
                     )
                 )
                 return DownloadPlanResult(

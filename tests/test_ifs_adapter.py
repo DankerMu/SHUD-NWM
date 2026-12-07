@@ -1567,3 +1567,116 @@ def test_rate_limited_source_is_skipped_until_cooldown_expires(tmp_path: Path) -
     )
     assert third.status == "raw_complete"
     assert "://aws/" in calls[0]
+
+
+# #3537: urllib3 puts the request target without scheme into connection errors;
+# the Azure SAS signature in its query must not reach any IFS evidence.
+SIGNED_REQUEST_TARGET = "/c/f.grib2?a=1&sig=FAKESIG0000&se=2099-01-01"
+SIGNED_CONNECTION_ERROR_TEXT = (
+    "HTTPSConnectionPool(host='mirror.example.invalid', port=443): Max retries exceeded with url: "
+    f"{SIGNED_REQUEST_TARGET} (Caused by ConnectTimeoutError())"
+)
+
+
+def _assert_signed_target_redacted(text: str | None) -> None:
+    assert text
+    assert "FAKESIG0000" not in text
+    assert "se=2099-01-01" not in text
+
+
+class _SignedUrlFakeClient:
+    use_sas_token = False
+    verify = True
+    session = object()
+    preserve_request_order = False
+
+    def _get_urls(self, _request: dict[str, Any], *, target: str, use_index: bool) -> Any:
+        return SimpleNamespace(urls=["https://mirror.example.invalid/c/f.grib2"], target=target)
+
+
+@pytest.mark.parametrize(
+    ("raised", "message_prefix"),
+    [
+        pytest.param(
+            requests.ConnectionError(SIGNED_CONNECTION_ERROR_TEXT),
+            "Network error while downloading ",
+            id="oserror-clause",
+        ),
+        pytest.param(
+            Exception(SIGNED_CONNECTION_ERROR_TEXT),
+            "Failed to retrieve IFS Open Data ",
+            id="generic-clause",
+        ),
+    ],
+)
+def test_download_url_network_errors_drop_signed_request_target_query(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    raised: Exception,
+    message_prefix: str,
+) -> None:
+    repository = FakeMetRepository()
+    adapter = build_adapter(tmp_path, repository=repository, max_retries=0)
+    adapter.downloader = adapter._download_url  # type: ignore[method-assign]
+    adapter._client_for_source = lambda _source: _SignedUrlFakeClient()  # type: ignore[method-assign]
+
+    def failing_download(_urls: Any, target: str, **_kwargs: Any) -> int:
+        raise raised
+
+    monkeypatch.setattr("multiurl.download", failing_download)
+
+    with pytest.raises(NetworkDownloadError) as excinfo:
+        adapter._download_url("ecmwf-opendata://azure/ifs/2026050100/ifs.t00z.f000.2t.grib2", clip=False)
+    assert str(excinfo.value).startswith(message_prefix)
+    _assert_signed_target_redacted(str(excinfo.value))
+    assert "/c/f.grib2" in str(excinfo.value)
+
+    manifest = _single_entry_manifest(adapter)
+    result = adapter.download_plan(manifest)
+
+    assert result.status == "failed_download"
+    assert result.files[0].error_code == "NETWORK_ERROR"
+    _assert_signed_target_redacted(result.files[0].error_message)
+    assert "/c/f.grib2" in (result.files[0].error_message or "")
+    cycle = repository.cycles[("IFS", manifest.cycle_time)]
+    assert cycle["status"] == "failed_download"
+    _assert_signed_target_redacted(cycle["error_message"])
+    assert "/c/f.grib2" in cycle["error_message"]
+
+
+def test_download_plan_unexpected_error_result_drops_signed_request_target_query(tmp_path: Path) -> None:
+    repository = FakeMetRepository()
+    adapter = build_adapter(tmp_path, repository=repository)
+
+    def unexpected(_entry: Any) -> Any:
+        raise RuntimeError(SIGNED_CONNECTION_ERROR_TEXT)
+
+    adapter._download_entry = unexpected  # type: ignore[method-assign]
+    manifest = _single_entry_manifest(adapter)
+
+    result = adapter.download_plan(manifest)
+
+    assert result.status == "failed_download"
+    assert result.files[0].error_code == "UNEXPECTED_DOWNLOAD_ERROR"
+    _assert_signed_target_redacted(result.files[0].error_message)
+    assert "/c/f.grib2" in (result.files[0].error_message or "")
+    cycle = repository.cycles[("IFS", manifest.cycle_time)]
+    _assert_signed_target_redacted(cycle["error_message"])
+    assert "/c/f.grib2" in cycle["error_message"]
+
+
+def test_discovery_probe_error_evidence_drops_signed_request_target_query(tmp_path: Path) -> None:
+    def checker(_url: str) -> bool:
+        raise RuntimeError(SIGNED_CONNECTION_ERROR_TEXT)
+
+    adapter = build_adapter(tmp_path, availability_checker=checker)
+
+    discovery = next(cycle for cycle in adapter.discover_cycles("2026-06-08") if cycle.cycle_hour == 0)
+
+    assert discovery.status == "probe_failed"
+    attempts = discovery.evidence["attempted_sources"]
+    assert attempts
+    for attempt in attempts:
+        _assert_signed_target_redacted(attempt["error_message"])
+        assert "/c/f.grib2" in attempt["error_message"]
+    assert "FAKESIG0000" not in json.dumps(discovery.as_dict())

@@ -1474,3 +1474,57 @@ def test_wrapper_inserts_source_into_explicit_log_file(tmp_path: Path) -> None:
     assert run.return_code == 0
     assert (run.logs / "custom-gfs.log").is_file()
     assert not (run.logs / "custom.log").exists()
+
+
+# #3537: the runner passes its child's output through the redaction helper; a
+# signed request target without scheme in that output must lose its query.
+SIGNED_CONNECTION_ERROR_TEXT = (
+    "HTTPSConnectionPool(host='mirror.example.invalid', port=443): Max retries exceeded with url: "
+    "/c/f.grib2?a=1&sig=FAKESIG0000&se=2099-01-01 (Caused by ConnectTimeoutError())"
+)
+
+
+def _signed_failure_run(calls: list[list[str]]) -> Any:
+    real_run = subprocess.run
+
+    def fake_run(command: Any, **kwargs: Any) -> Any:
+        argv = [str(part) for part in command]
+        if len(argv) >= 2 and Path(argv[0]).name == "nhms-ifs" and argv[1] == "download":
+            calls.append(argv)
+            stdout = "progress\n" + json.dumps(
+                {"status": "failed_download", "error_message": SIGNED_CONNECTION_ERROR_TEXT}
+            ) + "\n"
+            stderr = f"requests.exceptions.ConnectionError: {SIGNED_CONNECTION_ERROR_TEXT}\n"
+            return subprocess.CompletedProcess(command, 1, stdout=stdout, stderr=stderr)
+        return real_run(command, **kwargs)
+
+    return fake_run
+
+
+def test_runner_tails_and_summary_drop_signed_request_target_query(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _prepare_env(monkeypatch, tmp_path)
+    calls: list[list[str]] = []
+    monkeypatch.setattr(downloader.subprocess, "run", _signed_failure_run(calls))
+
+    result = downloader.run_source_download("IFS", "2026-07-02T12:00:00Z", dict(os.environ)).as_dict()
+
+    assert result["status"] == "failed"
+    assert result["return_code"] == 1
+    assert "FAKESIG0000" not in json.dumps(result)
+    assert "/c/f.grib2" in result["stderr_tail"]
+    assert "/c/f.grib2" in result["stdout_tail"]
+    assert "/c/f.grib2" in result["result"]["error_message"]
+
+    summary_path = tmp_path / "logs" / "signed-summary.json"
+    rc, summary, rendered = _run_main(
+        capsys, [*_lock_main_args(tmp_path, "IFS"), "--summary-path", str(summary_path)]
+    )
+
+    assert rc == 1
+    assert summary["status"] == "completed_with_failures"
+    assert len(calls) == 2
+    assert "FAKESIG0000" not in rendered
+    assert "/c/f.grib2" in summary["downloads"]["details"][0]["stderr_tail"]
+    assert "FAKESIG0000" not in summary_path.read_text(encoding="utf-8")
