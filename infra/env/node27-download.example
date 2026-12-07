@@ -25,14 +25,14 @@ OBJECT_STORE_ROOT=/home/ghdc/nwm/object-store
 OBJECT_STORE_PREFIX=s3://nhms
 WORKSPACE_ROOT=/home/nwm/node27-download-work
 
-# Optional explicit cycle. Leave empty for production automation: a cycle
-# counts as downloaded when its raw files are complete for every selected
-# source (a manifest alone does not count). Up to the latest allowed UTC
-# business cycle older than the delay, the runner serves the latest allowed
-# cycle first when it is incomplete, then the oldest incomplete cycle from the
-# start of the raw chain. To get past a cycle the upstream no longer serves,
-# set NODE27_DOWNLOAD_CONTINUITY_START_TIME to a later cycle; it ignores the
-# lookback window, so unset it again once that cycle has left the window.
+# Optional explicit cycle; it always starts the download command, even for a
+# complete cycle. Leave empty for production: a cycle counts as downloaded when
+# its raw files (not just a manifest) are complete for every selected source.
+# The runner serves the latest allowed UTC cycle older than the delay first when
+# it is incomplete, then the oldest incomplete one from the raw chain start; over
+# a complete chain it starts no download command (summary: skipped_ready). To get
+# past a cycle the upstream no longer serves, set NODE27_DOWNLOAD_CONTINUITY_START_TIME
+# to a later cycle; it ignores the lookback, so unset it once that cycle left it.
 NODE27_DOWNLOAD_CYCLE_TIME=
 NODE27_DOWNLOAD_CYCLE_DELAY_HOURS=8
 # Delay per source: NODE27_DOWNLOAD_CYCLE_DELAY_HOURS_<SOURCE> when set, else

@@ -558,8 +558,13 @@ Node-27 download role:
   oldest incomplete cycle is served; otherwise the latest allowed cycle. When no
   raw seed exists in the lookback window, it selects the latest allowed cycle
   as the first seed. The pass summary lists the incomplete cycles with the
-  status and reason per source under `cycle_time_selection_detail`. Set
-  `NODE27_DOWNLOAD_CYCLE_TIME` only for explicit operator-directed runs.
+  status and reason per source under `cycle_time_selection_detail`. A source
+  for which the selected cycle is already complete gets no download command in
+  that pass: its entry under `downloads.details` reads `skipped_ready`, and a
+  pass over a complete chain ends `completed` with `processed` 0. Set
+  `NODE27_DOWNLOAD_CYCLE_TIME` only for explicit operator-directed runs; an
+  explicit cycle always runs the command, which is how a complete cycle is
+  re-run.
 - Each unit instance passes its source to the wrapper. The wrapper then runs
   that source only and writes `download-<source>.log` and
   `last-summary-<source>.json` next to the configured log and summary files.

@@ -3,10 +3,10 @@
 #
 # Source infra/env/node27-download.env, then run one GFS/IFS download pass
 # through scripts/node27_download_cycles.py. NODE27_DOWNLOAD_CYCLE_TIME may be
-# set for an explicit backfill; when it is empty, the Python runner selects
-# automatically: a cycle counts as downloaded when its raw files are complete for
-# every selected source, and the runner serves the latest allowed cycle first when
-# it is incomplete, then the oldest incomplete cycle.
+# set for an explicit backfill or re-run; it always starts the download command.
+# Empty, the Python runner selects: a cycle counts as downloaded when its raw files
+# are complete for every selected source; the latest allowed cycle first when it is
+# incomplete, then the oldest incomplete one. A complete chain starts no command.
 #
 # Usage: node27_download_once.sh [GFS|IFS]
 # The optional argument (any letter case) runs one source: the runner gets

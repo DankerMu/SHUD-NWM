@@ -550,7 +550,13 @@ def _select_automatic_cycle(
     selected_sources = tuple(sources or _normalize_sources(None, env))
     latest_allowed = _latest_allowed_cycle(env, now=now, sources=selected_sources)
     not_ready: list[dict[str, Any]] = []
-    detail = {"latest_allowed_cycle_time": _format_cycle_time(latest_allowed), "not_ready_cycles": not_ready}
+    detail = {
+        "latest_allowed_cycle_time": _format_cycle_time(latest_allowed),
+        "not_ready_cycles": not_ready,
+        # #3551: the per-source readiness of the returned cycle, or None when the
+        # window below did not judge it; the pass skips a source only on this value.
+        "selected_cycle_readiness": None,
+    }
     object_store_root_value = (env.get("OBJECT_STORE_ROOT") or "").strip()
     if not object_store_root_value:
         return _format_cycle_time(latest_allowed), detail
@@ -568,17 +574,21 @@ def _select_automatic_cycle(
 
     # The adapters started by this pass write manifest URIs with this prefix.
     object_store_prefix = env.get("OBJECT_STORE_PREFIX") or ""
+    judged = {}
     for cycle_time in _iter_allowed_cycles(continuity_start, latest_allowed, allowed_hours):
         readiness = {
             source: _raw_cycle_readiness(object_store_root, source, cycle_time, object_store_prefix=object_store_prefix)
             for source in selected_sources
         }
+        judged[_format_cycle_time(cycle_time)] = readiness
         if any(item["status"] != "ready" for item in readiness.values()):
             not_ready.append({"cycle_time": _format_cycle_time(cycle_time), "sources": readiness})
 
     latest_text = _format_cycle_time(latest_allowed)
     if not not_ready or not_ready[-1]["cycle_time"] == latest_text:
+        detail["selected_cycle_readiness"] = judged.get(latest_text)
         return latest_text, detail
+    detail["selected_cycle_readiness"] = judged.get(not_ready[0]["cycle_time"])
     return not_ready[0]["cycle_time"], detail
 
 
@@ -872,7 +882,13 @@ def _write_summary_if_requested(summary: dict[str, Any], path: Path | None) -> N
 def _download_counts(details: list[dict[str, Any]]) -> dict[str, int]:
     failed = sum(1 for item in details if item.get("status") == "failed")
     downloaded = sum(1 for item in details if item.get("status") == "downloaded")
-    return {"downloaded": downloaded, "failed": failed, "processed": len(details)}
+    skipped_ready = sum(1 for item in details if item.get("status") == "skipped_ready")
+    return {
+        "downloaded": downloaded,
+        "failed": failed,
+        "skipped_ready": skipped_ready,
+        "processed": len(details) - skipped_ready,
+    }
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -1048,7 +1064,21 @@ def main(argv: Sequence[str] | None = None) -> int:
             return LOCK_BLOCKED_RC
 
         download_env = _env_with_grib_toolchain(env)
-        details = [run_source_download(source, cycle_time, download_env).as_dict() for source in sources]
+        # #3551: with automatic selection, a source is skipped only when the
+        # readiness judgement made in this pass, for the selected cycle, answered
+        # ``ready``. Not judged (None, no key) or any other answer: the command runs.
+        selected_readiness = None
+        if selected_by == "automatic" and selection_detail is not None:
+            selected_readiness = selection_detail.get("selected_cycle_readiness")
+        details = []
+        for source in sources:
+            source_readiness = selected_readiness.get(source) if isinstance(selected_readiness, dict) else None
+            if isinstance(source_readiness, dict) and source_readiness.get("status") == "ready":
+                details.append(
+                    {"source": source, "cycle_time": cycle_time, "status": "skipped_ready", "reason": "raw_cycle_ready"}
+                )
+                continue
+            details.append(run_source_download(source, cycle_time, download_env).as_dict())
 
     counts = _download_counts(details)
     return_code = 1 if counts["failed"] else 0
