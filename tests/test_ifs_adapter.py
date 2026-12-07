@@ -118,8 +118,6 @@ def build_adapter(
     downloader: Any | None = None,
     availability_checker: Any | None = None,
     max_retries: int = 1,
-    max_wait_seconds: float = 0,
-    poll_interval_seconds: float = 0,
     max_file_size_bytes: int = 500 * 1024 * 1024,
     sleeper: Any | None = None,
     clock: Any | None = None,
@@ -127,8 +125,6 @@ def build_adapter(
 ) -> IFSAdapter:
     config = IFSAdapterConfig(
         workspace_root=tmp_path,
-        poll_interval_seconds=poll_interval_seconds,
-        max_wait_seconds=max_wait_seconds,
         max_retries=max_retries,
         retry_backoff_seconds=(0,),
         max_file_size_bytes=max_file_size_bytes,
@@ -290,7 +286,6 @@ def test_discover_cycles_switches_source_when_primary_probe_fails(tmp_path: Path
     adapter = build_adapter(
         tmp_path,
         availability_checker=checker,
-        max_wait_seconds=0,
     )
 
     cycles = adapter.discover_cycles("2026-05-01")
@@ -355,8 +350,6 @@ def test_discover_cycles_sanitizes_probe_source_labels_and_bounds_attempt_eviden
         fallback_sources=unsafe_sources,
         max_retries=1,
         retry_backoff_seconds=(0,),
-        max_wait_seconds=0,
-        poll_interval_seconds=0,
     )
     adapter = IFSAdapter(
         config=config,
@@ -460,10 +453,12 @@ def test_discover_cycles_mixed_unpublished_and_dns_failure_is_probe_failed(tmp_p
 
 
 def test_discover_cycles_forbidden_source_remains_non_retryable(tmp_path: Path) -> None:
+    # #3536: a forbidden mirror no longer ends the probe; only "every mirror forbidden" is forbidden.
+    calls: list[str] = []
+
     def checker(url: str) -> bool:
-        if "://aws/" in url:
-            raise ForbiddenSourceError(f"Remote IFS file is forbidden: {url}")
-        raise AssertionError("forbidden discovery must stop at the forbidden source")
+        calls.append(url)
+        raise ForbiddenSourceError(f"Remote IFS file is forbidden: {url}")
 
     adapter = build_adapter(tmp_path, availability_checker=checker)
 
@@ -474,14 +469,16 @@ def test_discover_cycles_forbidden_source_remains_non_retryable(tmp_path: Path) 
     assert discovery.reason == "source_cycle_forbidden"
     assert discovery.classifier == "forbidden"
     assert discovery.retryable is False
+    assert [urlparse(call).netloc for call in calls[:4]] == ["aws", "azure", "google", "ecmwf"]
     assert discovery.evidence["attempted_sources"] == [
         {
-            "source": "aws",
-            "uri": "ecmwf-opendata://aws/ifs/2026060800/ifs.t00z.f000.2t.grib2",
+            "source": source,
+            "uri": f"ecmwf-opendata://{source}/ifs/2026060800/ifs.t00z.f000.2t.grib2",
             "status": "forbidden",
             "error_class": "ForbiddenSourceError",
-            "error_message": "Remote IFS file is forbidden: ecmwf-opendata://aws/ifs/2026060800/ifs.t00z.f000.2t.grib2",
+            "error_message": f"Remote IFS file is forbidden: ecmwf-opendata://{source}/ifs/2026060800/ifs.t00z.f000.2t.grib2",
         }
+        for source in ("aws", "azure", "google", "ecmwf")
     ]
 
 
@@ -854,8 +851,6 @@ def test_download_plan_normal_idempotent_retry_and_mirror_switch(tmp_path: Path)
         workspace_root=tmp_path,
         max_retries=2,
         retry_backoff_seconds=(0,),
-        max_wait_seconds=0,
-        poll_interval_seconds=0,
     )
 
     result = adapter.download_plan(manifest)
@@ -1200,8 +1195,6 @@ def test_download_plan_rate_limit_switches_mirror_without_sleeping_first(tmp_pat
     adapter = build_adapter(
         tmp_path,
         downloader=downloader,
-        max_wait_seconds=300,
-        poll_interval_seconds=60,
         sleeper=sleeps.append,
     )
     manifest = adapter.build_manifest("2026050100", forecast_hours=[0])
@@ -1215,8 +1208,10 @@ def test_download_plan_rate_limit_switches_mirror_without_sleeping_first(tmp_pat
     assert "://azure/" in calls[1]
 
 
-def test_download_plan_polling_timeout_records_failure(tmp_path: Path) -> None:
+def test_download_plan_every_mirror_unavailable_records_http_404(tmp_path: Path) -> None:
+    # #3536: no polling any more; a file no mirror has fails at once with HTTP_404, without sleeping.
     repository = FakeMetRepository()
+    sleeps: list[float] = []
 
     def unavailable(_url: str) -> bytes:
         raise FileUnavailableError("not published", attempts=1)
@@ -1224,17 +1219,19 @@ def test_download_plan_polling_timeout_records_failure(tmp_path: Path) -> None:
     adapter, manifest = one_entry_manifest(tmp_path)
     adapter.repository = repository
     adapter.downloader = unavailable
+    adapter.sleeper = sleeps.append
 
     result = adapter.download_plan(manifest)
 
     cycle = repository.cycles[("IFS", manifest.cycle_time)]
     assert result.status == "failed_download"
     assert cycle["status"] == "failed_download"
-    assert cycle["error_code"] == "POLL_TIMEOUT"
+    assert cycle["error_code"] == "HTTP_404"
+    assert sleeps == []
 
 
 def test_download_plan_persistent_rate_limit_records_failure(tmp_path: Path) -> None:
-    adapter = build_adapter(tmp_path, downloader=lambda _url: (_ for _ in ()).throw(http_429("10")), max_wait_seconds=0)
+    adapter = build_adapter(tmp_path, downloader=lambda _url: (_ for _ in ()).throw(http_429("10")))
     manifest = adapter.build_manifest("2026050100", forecast_hours=[0])
     single = DownloadManifest(source_id="IFS", cycle_time=manifest.cycle_time, entries=(manifest.entries[0],))
 
@@ -1359,14 +1356,20 @@ def test_sources_omits_ecmwf_when_not_configured() -> None:
 
 
 @pytest.mark.parametrize(
-    "raise_value",
+    ("raise_value", "aws_attempts", "cools"),
     [
-        http_503("SlowDown"),
-        requests_http_error(503, "Slow Down"),
-        RuntimeError("503 SlowDown: please reduce your request rate"),
+        # #3536: any 503 is rate limiting, by status, whatever its reason phrase: one request, cooldown.
+        (http_503("SlowDown"), 1, True),
+        (requests_http_error(503, "Slow Down"), 1, True),
+        (http_503("Backend Busy"), 1, True),
+        (requests_http_error(503, ""), 1, True),
+        # "503 SlowDown" only as message text, no status: a network error (retried, no cooldown).
+        (RuntimeError("503 SlowDown: please reduce your request rate"), 2, False),
     ],
 )
-def test_http_503_or_slowdown_text_switches_mirror(tmp_path: Path, raise_value: Exception) -> None:
+def test_http_503_or_slowdown_text_switches_mirror(
+    tmp_path: Path, raise_value: Exception, aws_attempts: int, cools: bool
+) -> None:
     calls: list[str] = []
 
     def downloader(url: str) -> bytes:
@@ -1378,16 +1381,15 @@ def test_http_503_or_slowdown_text_switches_mirror(tmp_path: Path, raise_value: 
     adapter = build_adapter(
         tmp_path,
         downloader=downloader,
-        max_retries=0,
-        max_wait_seconds=300,
-        poll_interval_seconds=1,
+        max_retries=1,
     )
 
     result = adapter.download_plan(_single_entry_manifest(adapter))
 
     assert result.status == "raw_complete"
-    assert "://aws/" in calls[0]
-    assert "://azure/" in calls[1]
+    assert ["://aws/" in call for call in calls] == [True] * aws_attempts + [False]
+    assert "://azure/" in calls[-1]
+    assert ("aws" in ifs_module._IFS_SOURCE_COOLDOWN_UNTIL) is cools
 
 
 def test_real_download_path_caps_multiurl_retries_for_outer_mirror_switch(
@@ -1470,8 +1472,6 @@ def test_all_cloud_mirrors_rate_limited_falls_back_to_ecmwf(tmp_path: Path) -> N
         tmp_path,
         downloader=downloader,
         max_retries=0,
-        max_wait_seconds=300,
-        poll_interval_seconds=1,
     )
 
     result = adapter.download_plan(_single_entry_manifest(adapter))
@@ -1481,7 +1481,7 @@ def test_all_cloud_mirrors_rate_limited_falls_back_to_ecmwf(tmp_path: Path) -> N
     assert any("://aws/" in url for url in calls)
 
 
-def test_all_sources_rate_limited_sleeps_once_before_failure(tmp_path: Path) -> None:
+def test_all_sources_rate_limited_fails_without_sleeping(tmp_path: Path) -> None:
     now = {"t": 1000.0}
     sleeps: list[float] = []
 
@@ -1500,8 +1500,6 @@ def test_all_sources_rate_limited_sleeps_once_before_failure(tmp_path: Path) -> 
         preferred_source="aws",
         fallback_sources=("azure",),
         max_retries=0,
-        poll_interval_seconds=1,
-        max_wait_seconds=1,
     )
     adapter = IFSAdapter(
         config=config,
@@ -1514,9 +1512,10 @@ def test_all_sources_rate_limited_sleeps_once_before_failure(tmp_path: Path) -> 
 
     result = adapter.download_plan(_single_entry_manifest(adapter))
 
+    # #3536: no wait inside the command; every mirror rate limited fails the file at once.
     assert result.status == "failed_download"
     assert result.files[0].error_code == "RATE_LIMITED"
-    assert sleeps == [1.0]
+    assert sleeps == []
 
 
 def test_rate_limited_source_is_skipped_until_cooldown_expires(tmp_path: Path) -> None:
@@ -1537,8 +1536,6 @@ def test_rate_limited_source_is_skipped_until_cooldown_expires(tmp_path: Path) -
         tmp_path,
         downloader=downloader,
         max_retries=0,
-        max_wait_seconds=300,
-        poll_interval_seconds=1,
         clock=clock,
         rate_limit_cooldown_seconds=1800,
     )

@@ -277,8 +277,6 @@ def _build_ifs_adapter(
             workspace_root=object_root,
             object_store_prefix="s3://nhms",
             max_retries=1,
-            max_wait_seconds=0,
-            poll_interval_seconds=0,
         ),
         repository=repository,
         object_store=store,
