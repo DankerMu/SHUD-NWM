@@ -470,7 +470,14 @@ def test_automatic_selection_complete_chain_selects_latest(monkeypatch: pytest.M
     _write_complete_for_both(object_store_root, LATEST_MINUS_3, LATEST_MINUS_2, LATEST_MINUS_1, LATEST)
 
     assert _select() == _iso(LATEST)
-    assert _select_with_detail() == (_iso(LATEST), {"latest_allowed_cycle_time": _iso(LATEST), "not_ready_cycles": []})
+    assert _select_with_detail() == (
+        _iso(LATEST),
+        {
+            "latest_allowed_cycle_time": _iso(LATEST),
+            "not_ready_cycles": [],
+            "selected_cycle_readiness": {"GFS": READY, "IFS": READY},
+        },
+    )
 
 
 def _write_older_cycle_not_ready_for_ifs_only(object_store_root: Path) -> None:
@@ -684,9 +691,15 @@ def test_pass_summary_lists_not_ready_cycles_of_automatic_selection(
     assert summary["status"] == "completed"
     assert summary["cycle_time"] == "2026-07-02T00:00:00Z"
     assert summary["cycle_time_selection"] == "automatic"
-    assert downloaded == [("GFS", "2026-07-02T00:00:00Z"), ("IFS", "2026-07-02T00:00:00Z")]
+    assert downloaded == [("IFS", "2026-07-02T00:00:00Z")]
     assert summary[SELECTION_DETAIL_KEY] == ONE_NOT_READY_DETAIL
     assert _last_summary(tmp_path)[SELECTION_DETAIL_KEY] == ONE_NOT_READY_DETAIL
+    details = summary["downloads"]["details"]
+    assert details[0] == _skipped_ready_entry("GFS", "2026-07-02T00:00:00Z")
+    assert (details[1]["source"], details[1]["status"]) == ("IFS", "downloaded")
+    assert len(details) == 2
+    counts = {key: summary["downloads"][key] for key in ("skipped_ready", "processed", "downloaded", "failed")}
+    assert counts == {"skipped_ready": 1, "processed": 1, "downloaded": 1, "failed": 0}
 
 
 def test_pass_summary_of_complete_chain_lists_no_not_ready_cycle(
@@ -695,7 +708,15 @@ def test_pass_summary_of_complete_chain_lists_no_not_ready_cycle(
     object_store_root = _prepare_selection_env(monkeypatch, tmp_path)
     _write_complete_for_both(object_store_root, LATEST_MINUS_3, LATEST_MINUS_2, LATEST_MINUS_1, LATEST)
     _pin_latest_allowed_cycle(monkeypatch)
-    monkeypatch.setattr(downloader, "run_source_download", _fake_download_ok)
+    calls: list[str] = []
+    monkeypatch.setattr(downloader, "run_source_download", _recording_download(calls))
+    probed: list[tuple[str, datetime]] = []
+
+    def recording_readiness(**kwargs: Any) -> dict[str, Any]:
+        probed.append((kwargs["source_id"], kwargs["cycle_time"]))
+        return nfs_raw_manifest_readiness(**kwargs)
+
+    monkeypatch.setattr(downloader, "nfs_raw_manifest_readiness", recording_readiness)
 
     rc, summary, _rendered = _run_main(capsys, _automatic_main_args(tmp_path, object_store_root))
 
@@ -704,13 +725,32 @@ def test_pass_summary_of_complete_chain_lists_no_not_ready_cycle(
         "not_ready_cycle_count": 0,
         "not_ready_cycles": [],
     }
+    expected_downloads = {
+        "downloaded": 0,
+        "failed": 0,
+        "skipped_ready": 2,
+        "processed": 0,
+        "details": [
+            _skipped_ready_entry("GFS", "2026-07-02T12:00:00Z"),
+            _skipped_ready_entry("IFS", "2026-07-02T12:00:00Z"),
+        ],
+    }
     assert rc == 0
     assert summary["status"] == "completed"
     assert summary["cycle_time"] == "2026-07-02T12:00:00Z"
     assert summary["cycle_time_selection"] == "automatic"
-    assert summary["downloads"]["processed"] == 2
+    assert summary["downloads"] == expected_downloads
     assert summary[SELECTION_DETAIL_KEY] == expected_detail
     assert _last_summary(tmp_path)[SELECTION_DETAIL_KEY] == expected_detail
+    assert calls == []
+    assert _last_summary(tmp_path)["downloads"] == expected_downloads
+    assert (_last_summary(tmp_path)["status"], _last_summary(tmp_path)["return_code"]) == ("completed", 0)
+    window = [
+        datetime.strptime(compact, "%Y%m%d%H").replace(tzinfo=UTC)
+        for compact in (LATEST_MINUS_3, LATEST_MINUS_2, LATEST_MINUS_1, LATEST)
+    ]
+    # Rule 2: one readiness call per (cycle of the window, selected source), none under the lock.
+    assert sorted(probed) == sorted((source, cycle) for cycle in window for source in ("GFS", "IFS"))
 
 
 def test_preflight_only_summary_lists_not_ready_cycles_of_automatic_selection(
@@ -1528,3 +1568,437 @@ def test_runner_tails_and_summary_drop_signed_request_target_query(
     assert "FAKESIG0000" not in rendered
     assert "/c/f.grib2" in summary["downloads"]["details"][0]["stderr_tail"]
     assert "FAKESIG0000" not in summary_path.read_text(encoding="utf-8")
+
+
+# ---------------------------------------------------------------------------
+# #3551: an automatic pass does not start the command of a source that the
+# pass's own readiness judgement found ready for the selected cycle.
+# ---------------------------------------------------------------------------
+
+
+def _skipped_ready_entry(source: str, cycle_time: str) -> dict[str, str]:
+    return {"source": source, "cycle_time": cycle_time, "status": "skipped_ready", "reason": "raw_cycle_ready"}
+
+
+def _automatic_main_args_for(tmp_path: Path, object_store_root: Path, *sources: str) -> list[str]:
+    """``_automatic_main_args`` with the given sources instead of GFS and IFS."""
+    source_args = [arg for source in sources for arg in ("--source", source)]
+    return [
+        *source_args,
+        "--database-url",
+        "postgresql://node27_download_rw:writer-secret@127.0.0.1:55432/nhms",
+        "--object-store-root",
+        str(object_store_root),
+        "--workspace-root",
+        str(tmp_path / "workspace"),
+        "--log-root",
+        str(tmp_path / "logs"),
+        "--lock-path",
+        str(tmp_path / "download.lock"),
+        "--summary-path",
+        str(tmp_path / "logs" / "last-summary.json"),
+    ]
+
+
+def _recording_cycle_download(calls: list[tuple[str, str]], *, failing: str | None = None) -> Any:
+    def fake_download(source: str, cycle_time: str, env: dict[str, str]) -> downloader.SourceDownloadResult:
+        calls.append((source, cycle_time))
+        if source == failing:
+            return downloader.SourceDownloadResult(
+                source=source,
+                cycle_time=cycle_time,
+                status="failed",
+                return_code=1,
+                command=[f"nhms-{source.lower()}", "download"],
+                result={"error_code": "HTTP_503"},
+                stdout_tail="",
+                stderr_tail="upstream unavailable",
+            )
+        return _fake_download_ok(source, cycle_time, env)
+
+    return fake_download
+
+
+def test_one_source_pass_of_a_ready_source_starts_no_command(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    object_store_root = _prepare_selection_env(monkeypatch, tmp_path)
+    _write_complete_for_both(object_store_root, LATEST_MINUS_1)
+    _write_complete_cycle(object_store_root, "IFS", LATEST)
+    _write_complete_cycle(object_store_root, "GFS", LATEST)[0].unlink()
+    _pin_latest_allowed_cycle(monkeypatch)
+    calls: list[tuple[str, str]] = []
+    monkeypatch.setattr(downloader, "run_source_download", _recording_cycle_download(calls))
+
+    rc, summary, _rendered = _run_main(capsys, _automatic_main_args_for(tmp_path, object_store_root, "IFS"))
+
+    assert (rc, summary["status"]) == (0, "completed")
+    assert summary["sources"] == ["IFS"]
+    assert summary["cycle_time"] == _iso(LATEST)
+    assert calls == []
+    assert summary["downloads"]["details"] == [_skipped_ready_entry("IFS", _iso(LATEST))]
+    assert (summary["downloads"]["skipped_ready"], summary["downloads"]["processed"]) == (1, 0)
+
+
+def test_one_source_pass_of_a_not_ready_source_runs_on_the_same_store(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    object_store_root = _prepare_selection_env(monkeypatch, tmp_path)
+    _write_complete_for_both(object_store_root, LATEST_MINUS_1)
+    _write_complete_cycle(object_store_root, "IFS", LATEST)
+    _write_complete_cycle(object_store_root, "GFS", LATEST)[0].unlink()
+    _pin_latest_allowed_cycle(monkeypatch)
+    calls: list[tuple[str, str]] = []
+    monkeypatch.setattr(downloader, "run_source_download", _recording_cycle_download(calls))
+
+    rc, summary, _rendered = _run_main(capsys, _automatic_main_args_for(tmp_path, object_store_root, "GFS"))
+
+    assert (rc, summary["status"]) == (0, "completed")
+    assert summary["sources"] == ["GFS"]
+    assert summary["cycle_time"] == _iso(LATEST)
+    assert calls == [("GFS", _iso(LATEST))]
+
+
+def test_first_automatic_pass_on_an_empty_store_runs_every_source(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    object_store_root = _prepare_selection_env(monkeypatch, tmp_path)
+    _pin_latest_allowed_cycle(monkeypatch)
+    calls: list[tuple[str, str]] = []
+    monkeypatch.setattr(downloader, "run_source_download", _recording_cycle_download(calls))
+
+    rc, summary, _rendered = _run_main(capsys, _automatic_main_args(tmp_path, object_store_root))
+
+    assert (rc, summary["status"]) == (0, "completed")
+    assert summary["cycle_time"] == _iso(LATEST)
+    assert calls == [("GFS", _iso(LATEST)), ("IFS", _iso(LATEST))]
+    assert [item["status"] for item in summary["downloads"]["details"]] == ["downloaded", "downloaded"]
+    assert summary["downloads"]["processed"] == 2
+    assert summary["downloads"]["skipped_ready"] == 0
+
+
+def test_continuity_start_after_the_latest_allowed_cycle_runs_every_source(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    object_store_root = _prepare_selection_env(monkeypatch, tmp_path)
+    _write_complete_for_both(object_store_root, LATEST_MINUS_1, LATEST)
+    monkeypatch.setenv("NODE27_DOWNLOAD_CONTINUITY_START_TIME", "2026-07-03T00:00:00Z")
+    _pin_latest_allowed_cycle(monkeypatch)
+    calls: list[tuple[str, str]] = []
+    monkeypatch.setattr(downloader, "run_source_download", _recording_cycle_download(calls))
+
+    rc, summary, _rendered = _run_main(capsys, _automatic_main_args(tmp_path, object_store_root))
+
+    assert (rc, summary["status"]) == (0, "completed")
+    assert summary["cycle_time"] == _iso(LATEST)
+    assert summary[SELECTION_DETAIL_KEY]["not_ready_cycles"] == []
+    assert calls == [("GFS", _iso(LATEST)), ("IFS", _iso(LATEST))]
+    assert [item["status"] for item in summary["downloads"]["details"]] == ["downloaded", "downloaded"]
+
+
+@pytest.mark.parametrize("given_by", ["argument", "environment"])
+def test_explicit_cycle_time_runs_every_source_of_a_ready_cycle(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str], given_by: str
+) -> None:
+    object_store_root = _prepare_selection_env(monkeypatch, tmp_path)
+    _write_complete_for_both(object_store_root, LATEST_MINUS_3, LATEST_MINUS_2, LATEST_MINUS_1, LATEST)
+    _pin_latest_allowed_cycle(monkeypatch)
+    calls: list[tuple[str, str]] = []
+    monkeypatch.setattr(downloader, "run_source_download", _recording_cycle_download(calls))
+    extra: tuple[str, ...] = ()
+    if given_by == "argument":
+        extra = ("--cycle-time", _iso(LATEST))
+    else:
+        monkeypatch.setenv("NODE27_DOWNLOAD_CYCLE_TIME", _iso(LATEST))
+
+    rc, summary, _rendered = _run_main(capsys, _automatic_main_args(tmp_path, object_store_root, *extra))
+
+    assert (rc, summary["status"]) == (0, "completed")
+    assert summary["cycle_time_selection"] == "explicit"
+    assert calls == [("GFS", _iso(LATEST)), ("IFS", _iso(LATEST))]
+    assert [item["status"] for item in summary["downloads"]["details"]] == ["downloaded", "downloaded"]
+    assert SELECTION_DETAIL_KEY not in summary
+
+
+def test_failed_command_next_to_a_skipped_source_fails_the_pass(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    object_store_root = _prepare_selection_env(monkeypatch, tmp_path)
+    _write_older_cycle_not_ready_for_ifs_only(object_store_root)
+    _pin_latest_allowed_cycle(monkeypatch)
+    calls: list[tuple[str, str]] = []
+    monkeypatch.setattr(downloader, "run_source_download", _recording_cycle_download(calls, failing="IFS"))
+
+    rc, summary, _rendered = _run_main(capsys, _automatic_main_args(tmp_path, object_store_root))
+
+    assert rc == 1
+    assert summary["status"] == "completed_with_failures"
+    assert summary["cycle_time"] == _iso(LATEST_MINUS_1)
+    assert calls == [("IFS", _iso(LATEST_MINUS_1))]
+    counts = {key: summary["downloads"][key] for key in ("downloaded", "failed", "skipped_ready", "processed")}
+    assert counts == {"downloaded": 0, "failed": 1, "skipped_ready": 1, "processed": 1}
+    details = summary["downloads"]["details"]
+    assert details[0] == _skipped_ready_entry("GFS", _iso(LATEST_MINUS_1))
+    assert (details[1]["source"], details[1]["status"], details[1]["return_code"]) == ("IFS", "failed", 1)
+    assert (_last_summary(tmp_path)["status"], _last_summary(tmp_path)["return_code"]) == (
+        "completed_with_failures",
+        1,
+    )
+
+
+@pytest.mark.parametrize("held", ["gfs", "ifs"])
+def test_complete_chain_with_a_held_source_lock_is_lock_blocked(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str], held: str
+) -> None:
+    object_store_root = _prepare_selection_env(monkeypatch, tmp_path)
+    _write_complete_for_both(object_store_root, LATEST_MINUS_3, LATEST_MINUS_2, LATEST_MINUS_1, LATEST)
+    _pin_latest_allowed_cycle(monkeypatch)
+    calls: list[tuple[str, str]] = []
+    monkeypatch.setattr(downloader, "run_source_download", _recording_cycle_download(calls))
+
+    with _held_lock(_source_lock_file(tmp_path, held)):
+        rc, summary, _rendered = _run_main(capsys, _automatic_main_args(tmp_path, object_store_root))
+
+    _assert_lock_blocked(rc, summary)
+    assert calls == []
+    assert summary["downloads"] == {"downloaded": 0, "failed": 0, "processed": 0, "details": []}
+    assert _last_summary(tmp_path)["downloads"] == {"downloaded": 0, "failed": 0, "processed": 0, "details": []}
+
+
+def test_preflight_only_over_a_complete_chain_is_unchanged(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    object_store_root = _prepare_selection_env(monkeypatch, tmp_path)
+    _write_complete_for_both(object_store_root, LATEST_MINUS_3, LATEST_MINUS_2, LATEST_MINUS_1, LATEST)
+    _pin_latest_allowed_cycle(monkeypatch)
+    monkeypatch.setattr(downloader, "run_source_download", _fail_if_called)
+
+    rc, summary, _rendered = _run_main(capsys, _automatic_main_args(tmp_path, object_store_root, "--preflight-only"))
+
+    assert (rc, summary["status"], summary["return_code"]) == (0, "preflight_ready", 0)
+    assert summary["cycle_time"] == _iso(LATEST)
+    assert summary["sources"] == ["GFS", "IFS"]
+    assert summary["downloads"] == {"downloaded": 0, "failed": 0, "processed": 0, "details": []}
+    assert _last_summary(tmp_path)["downloads"] == {"downloaded": 0, "failed": 0, "processed": 0, "details": []}
+
+
+def test_readiness_error_on_the_selected_cycle_runs_that_source_and_skips_the_ready_one(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    object_store_root = _prepare_selection_env(monkeypatch, tmp_path)
+    _write_complete_for_both(object_store_root, LATEST_MINUS_2, LATEST_MINUS_1, LATEST)
+    broken_cycle = datetime(2026, 7, 2, 0, tzinfo=UTC)
+
+    def readiness_raising_for_one_cycle(**kwargs: Any) -> dict[str, Any]:
+        if kwargs["cycle_time"] == broken_cycle and kwargs["source_id"] == "IFS":
+            raise OSError("stale NFS handle")
+        return nfs_raw_manifest_readiness(**kwargs)
+
+    monkeypatch.setattr(downloader, "nfs_raw_manifest_readiness", readiness_raising_for_one_cycle)
+    _pin_latest_allowed_cycle(monkeypatch)
+    calls: list[tuple[str, str]] = []
+    monkeypatch.setattr(downloader, "run_source_download", _recording_cycle_download(calls))
+
+    rc, summary, _rendered = _run_main(capsys, _automatic_main_args(tmp_path, object_store_root))
+
+    assert (rc, summary["status"]) == (0, "completed")
+    assert summary["cycle_time"] == _iso(LATEST_MINUS_1)
+    (judged,) = summary[SELECTION_DETAIL_KEY]["not_ready_cycles"]
+    assert judged["sources"]["IFS"] == {"status": "error", "reason": "readiness_error"}
+    # The source whose judgement raised runs (green on the unmodified runner too) ...
+    assert ("IFS", _iso(LATEST_MINUS_1)) in calls
+    # ... and the source judged ready is skipped (new).
+    assert calls == [("IFS", _iso(LATEST_MINUS_1))]
+    assert summary["downloads"]["details"][0] == _skipped_ready_entry("GFS", _iso(LATEST_MINUS_1))
+
+
+def test_selected_cycle_readiness_is_the_latest_cycle_mapping_when_the_latest_is_not_ready(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    object_store_root = _prepare_selection_env(monkeypatch, tmp_path)
+    _write_latest_not_ready_for_ifs_only(object_store_root)
+
+    selected, detail = _select_with_detail()
+
+    assert selected == _iso(LATEST)
+    assert detail["selected_cycle_readiness"] == {
+        "GFS": READY,
+        "IFS": {"status": "invalid", "reason": "raw_files_missing"},
+    }
+
+
+def test_selected_cycle_readiness_is_the_mapping_of_the_returned_older_cycle(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    object_store_root = _prepare_selection_env(monkeypatch, tmp_path)
+    _write_older_cycle_not_ready_for_ifs_only(object_store_root)
+
+    selected, detail = _select_with_detail()
+
+    # The latest cycle is ready for both sources; the returned older one is not ready for IFS.
+    assert selected == _iso(LATEST_MINUS_1)
+    assert detail["selected_cycle_readiness"] == {
+        "GFS": READY,
+        "IFS": {"status": "invalid", "reason": "raw_files_missing"},
+    }
+    assert detail["selected_cycle_readiness"] != {"GFS": READY, "IFS": READY}
+
+
+@pytest.mark.parametrize("unjudged", ["no-raw-seed", "empty-object-store-root", "continuity-start-after-latest"])
+def test_selected_cycle_readiness_is_none_when_the_returned_cycle_was_not_judged(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, unjudged: str
+) -> None:
+    object_store_root = _prepare_selection_env(monkeypatch, tmp_path)
+    if unjudged != "no-raw-seed":
+        _write_complete_for_both(object_store_root, LATEST_MINUS_1, LATEST)
+    env = dict(os.environ)
+    if unjudged == "empty-object-store-root":
+        env["OBJECT_STORE_ROOT"] = ""
+    if unjudged == "continuity-start-after-latest":
+        env["NODE27_DOWNLOAD_CONTINUITY_START_TIME"] = "2026-07-03T00:00:00Z"
+
+    selected, detail = downloader._select_automatic_cycle(env, now=SELECTION_NOW)
+
+    assert selected == _iso(LATEST)
+    assert detail["selected_cycle_readiness"] is None
+
+
+def test_skipped_entry_keeps_its_source_position_after_a_command_entry(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    object_store_root = _prepare_selection_env(monkeypatch, tmp_path)
+    _write_complete_for_both(object_store_root, LATEST_MINUS_1)
+    _write_complete_cycle(object_store_root, "IFS", LATEST)
+    _write_complete_cycle(object_store_root, "GFS", LATEST)[0].unlink()
+    _pin_latest_allowed_cycle(monkeypatch)
+    calls: list[tuple[str, str]] = []
+    monkeypatch.setattr(downloader, "run_source_download", _recording_cycle_download(calls))
+
+    rc, summary, _rendered = _run_main(capsys, _automatic_main_args(tmp_path, object_store_root))
+
+    assert (rc, summary["status"]) == (0, "completed")
+    assert calls == [("GFS", _iso(LATEST))]
+    details = summary["downloads"]["details"]
+    assert [(item["source"], item["status"]) for item in details] == [("GFS", "downloaded"), ("IFS", "skipped_ready")]
+    assert details[1] == _skipped_ready_entry("IFS", _iso(LATEST))
+
+
+MISSING_MANIFEST = {"status": "missing", "reason": "manifest_not_found"}
+RAW_FILES_MISSING = {"status": "invalid", "reason": "raw_files_missing"}
+
+
+def _write_latest_without_gfs_manifest(object_store_root: Path) -> None:
+    """A raw seed for both sources; the latest cycle has IFS complete and no GFS manifest at all."""
+    _write_complete_for_both(object_store_root, LATEST_MINUS_2, LATEST_MINUS_1)
+    _write_complete_cycle(object_store_root, "IFS", LATEST)
+
+
+def test_selected_cycle_judged_missing_runs_that_source_and_skips_the_ready_one(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    object_store_root = _prepare_selection_env(monkeypatch, tmp_path)
+    _write_latest_without_gfs_manifest(object_store_root)
+    _pin_latest_allowed_cycle(monkeypatch)
+    calls: list[tuple[str, str]] = []
+    monkeypatch.setattr(downloader, "run_source_download", _recording_cycle_download(calls))
+
+    rc, summary, _rendered = _run_main(capsys, _automatic_main_args(tmp_path, object_store_root))
+
+    assert (rc, summary["status"], summary["cycle_time"]) == (0, "completed", _iso(LATEST))
+    assert summary[SELECTION_DETAIL_KEY]["not_ready_cycles"] == [
+        {"cycle_time": _iso(LATEST), "sources": {"GFS": MISSING_MANIFEST, "IFS": READY}}
+    ]
+    assert calls == [("GFS", _iso(LATEST))]
+    details = summary["downloads"]["details"]
+    assert (details[0]["source"], details[0]["status"]) == ("GFS", "downloaded")
+    assert details[1] == _skipped_ready_entry("IFS", _iso(LATEST))
+
+
+def test_one_source_pass_of_a_source_judged_missing_runs_its_command(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    object_store_root = _prepare_selection_env(monkeypatch, tmp_path)
+    _write_latest_without_gfs_manifest(object_store_root)
+    _pin_latest_allowed_cycle(monkeypatch)
+    calls: list[tuple[str, str]] = []
+    monkeypatch.setattr(downloader, "run_source_download", _recording_cycle_download(calls))
+
+    rc, summary, _rendered = _run_main(capsys, _automatic_main_args_for(tmp_path, object_store_root, "GFS"))
+
+    assert (rc, summary["status"], summary["cycle_time"]) == (0, "completed", _iso(LATEST))
+    assert calls == [("GFS", _iso(LATEST))]
+    assert [item["status"] for item in summary["downloads"]["details"]] == ["downloaded"]
+
+
+def _write_two_older_gaps_latest_ready(object_store_root: Path) -> None:
+    """LATEST ready; LATEST_MINUS_2 not ready for GFS only; LATEST_MINUS_1 not ready for IFS only."""
+    _write_complete_for_both(object_store_root, LATEST)
+    _write_complete_cycle(object_store_root, "GFS", LATEST_MINUS_2)[0].unlink()
+    _write_complete_cycle(object_store_root, "IFS", LATEST_MINUS_2)
+    _write_complete_cycle(object_store_root, "GFS", LATEST_MINUS_1)
+    _write_complete_cycle(object_store_root, "IFS", LATEST_MINUS_1)[0].unlink()
+
+
+def _write_latest_and_older_gap_not_ready(object_store_root: Path) -> None:
+    """LATEST not ready for IFS only; LATEST_MINUS_1 not ready for GFS only."""
+    _write_complete_cycle(object_store_root, "GFS", LATEST_MINUS_1)[0].unlink()
+    _write_complete_cycle(object_store_root, "IFS", LATEST_MINUS_1)
+    _write_complete_cycle(object_store_root, "GFS", LATEST)
+    _write_complete_cycle(object_store_root, "IFS", LATEST)[0].unlink()
+
+
+def test_selected_cycle_readiness_is_the_oldest_of_two_not_ready_cycles(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    object_store_root = _prepare_selection_env(monkeypatch, tmp_path)
+    _write_two_older_gaps_latest_ready(object_store_root)
+
+    selected, detail = _select_with_detail()
+
+    assert [item["cycle_time"] for item in detail["not_ready_cycles"]] == [_iso(LATEST_MINUS_2), _iso(LATEST_MINUS_1)]
+    assert selected == _iso(LATEST_MINUS_2)
+    assert detail["selected_cycle_readiness"] == {"GFS": RAW_FILES_MISSING, "IFS": READY}
+
+
+def test_selected_cycle_readiness_is_the_latest_when_it_and_an_older_cycle_are_not_ready(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    object_store_root = _prepare_selection_env(monkeypatch, tmp_path)
+    _write_latest_and_older_gap_not_ready(object_store_root)
+
+    selected, detail = _select_with_detail()
+
+    assert [item["cycle_time"] for item in detail["not_ready_cycles"]] == [_iso(LATEST_MINUS_1), _iso(LATEST)]
+    assert selected == _iso(LATEST)
+    assert detail["selected_cycle_readiness"] == {"GFS": READY, "IFS": RAW_FILES_MISSING}
+
+
+@pytest.mark.parametrize(
+    ("write_store", "selected", "expected_calls", "skipped"),
+    [
+        (_write_two_older_gaps_latest_ready, LATEST_MINUS_2, [("GFS", _iso(LATEST_MINUS_2))], "IFS"),
+        (_write_latest_and_older_gap_not_ready, LATEST, [("IFS", _iso(LATEST))], "GFS"),
+    ],
+    ids=["oldest-of-two-older-gaps", "latest-before-older-gap"],
+)
+def test_pass_with_two_not_ready_cycles_skips_by_the_returned_cycle(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    write_store: Any,
+    selected: str,
+    expected_calls: list[tuple[str, str]],
+    skipped: str,
+) -> None:
+    object_store_root = _prepare_selection_env(monkeypatch, tmp_path)
+    write_store(object_store_root)
+    _pin_latest_allowed_cycle(monkeypatch)
+    calls: list[tuple[str, str]] = []
+    monkeypatch.setattr(downloader, "run_source_download", _recording_cycle_download(calls))
+
+    rc, summary, _rendered = _run_main(capsys, _automatic_main_args(tmp_path, object_store_root))
+
+    assert (rc, summary["status"], summary["cycle_time"]) == (0, "completed", _iso(selected))
+    assert calls == expected_calls
+    assert _skipped_ready_entry(skipped, _iso(selected)) in summary["downloads"]["details"]
+    assert (summary["downloads"]["skipped_ready"], summary["downloads"]["processed"]) == (1, 1)

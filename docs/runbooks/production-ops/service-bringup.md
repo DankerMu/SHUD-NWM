@@ -20,6 +20,11 @@ node-27 source download 使用用户级 systemd timer，每个 source 一个实�
 文件对所选的每个 source 都齐全才算下载完成（只有 manifest 不算）；最新允许的 00/12 UTC
 业务 cycle 未完成时先下它，否则补最老的未完成 cycle。pass summary 的
 `cycle_time_selection_detail` 列出未完成的 cycle 及各 source 的状态与原因。
+所选 cycle 对某个 source 已齐全时，这一趟不为它起下载命令（不探测上游、不写 object store、不写库）：
+summary 的 `downloads.details` 里它是一条 `status: skipped_ready`，`downloads.skipped_ready` 计数，
+`downloads.processed` 只数真正跑了的命令；全链齐全的 tick 因此是 `completed`、rc 0、`processed: 0`。
+要重跑一个已齐全的 cycle（例如库里那一行没到 `raw_complete`、或怀疑某个 raw 文件坏了），显式给
+`NODE27_DOWNLOAD_CYCLE_TIME`：显式 cycle 总是执行命令。
 "最新允许"按 source 计算：`NODE27_DOWNLOAD_CYCLE_DELAY_HOURS_<SOURCE>` 优先，否则用共享的
 `NODE27_DOWNLOAD_CYCLE_DELAY_HOURS`（模板：GFS 6 小时，其余 8 小时）：
 
