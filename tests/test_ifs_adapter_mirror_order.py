@@ -1,6 +1,8 @@
 """A mirror that exhausted its network retries is tried last for the rest of the command (#3535).
 
 Contract: ``openspec/changes/archive/2026-12-07-order-failed-ifs-mirrors-last`` (design.md, tasks.md).
+#3554 (``openspec/changes/archive/2026-12-07-ask-ecmwf-last-and-listed-ifs-mirrors-once``): ``ecmwf`` is asked
+last, listed or not, and a listed mirror gets one attempt per later file.
 Most tests inject a scripted ``downloader`` that records every call as ``(mirror, forecast hour)``;
 one test runs the real path against local ``Mirror`` servers on 127.0.0.1. Adapters come from
 ``build_adapter`` of ``tests/test_ifs_adapter_http_status.py`` (fixed clock, recorded sleeps, no
@@ -234,7 +236,8 @@ def test_listed_mirrors_are_walked_in_the_order_they_were_listed(tmp_path: Path)
     assert script.walk(0) == ["srv-a", "srv-b", "srv-c"]
     assert script.walk(3) == ["srv-a", "srv-c"]  # srv-b listed: not reached, srv-c delivered
     assert script.walk(6) == ["srv-c", "srv-b", "srv-a"]
-    assert [script.attempts(source, 6) for source in ("srv-a", "srv-b", "srv-c")] == [ATTEMPTS] * 3
+    # #3554 R2: the listed srv-a and srv-b get one attempt, the unlisted srv-c its retries.
+    assert [script.attempts(source, 6) for source in ("srv-a", "srv-b", "srv-c")] == [1, 1, ATTEMPTS]
     assert result.status == "failed_download"
     assert [file.status for file in result.files] == ["downloaded", "downloaded", "failed"]
     assert result.files[2].error_code == "NETWORK_ERROR"
@@ -244,17 +247,41 @@ def test_listed_mirrors_are_walked_in_the_order_they_were_listed(tmp_path: Path)
 PRODUCTION_SOURCES = ("aws", "azure", "google", "ecmwf")
 
 
-def test_unlisted_ecmwf_is_asked_before_listed_cloud_mirrors(tmp_path: Path) -> None:
+def test_ecmwf_is_asked_last_after_every_cloud_mirror_is_listed(tmp_path: Path) -> None:
+    # #3554 task 2.1. (a) The cloud mirrors keep failing: each is asked once more, ecmwf last delivers.
+    cloud = ("aws", "azure", "google")
+    still_dead = Script({"aws": "net", "azure": "net", "google": "net", "ecmwf": "ok"})
+    sleeps: list[float] = []
+    adapter = scripted_adapter(tmp_path / "dead", PRODUCTION_SOURCES, still_dead, sleeps=sleeps)
+
+    result = adapter.download_plan(adapter.build_manifest(CYCLE, forecast_hours=[0, 3]))
+
+    assert result.status == "raw_complete"
+    assert still_dead.walk(0) == list(PRODUCTION_SOURCES)
+    assert [still_dead.attempts(source, 0) for source in cloud] == [ATTEMPTS] * 3
+    assert still_dead.walk(3) == ["aws", "azure", "google", "ecmwf"]
+    assert [still_dead.attempts(source, 3) for source in cloud] == [1, 1, 1]
+    assert still_dead.attempts("ecmwf", 3) == 1
+    assert adapter.object_store.read_bytes(result.files[1].local_key) == b"GRIB ecmwf f003 7777"
+    assert sleeps == [1.0, 2.0] * 3  # the backoffs of file 1 only
+    assert adapter._network_failed_sources == list(cloud)
+    assert cooldowns() == {}
+
+    # (b) Fresh adapter, same file 1; on file 2 aws has recovered: it is asked first, once, and ecmwf not at all.
     # build_adapter sets preferred_source="aws", fallback_sources=("azure", "google", "ecmwf") explicitly.
     script = Script({"aws": {0: "net"}, "azure": {0: "net"}, "google": {0: "net"}, "ecmwf": "ok"})
-    adapter = scripted_adapter(tmp_path, PRODUCTION_SOURCES, script)
+    adapter = scripted_adapter(tmp_path / "recovered", PRODUCTION_SOURCES, script)
     assert (adapter.config.preferred_source, adapter.config.fallback_sources) == ("aws", ("azure", "google", "ecmwf"))
 
     result = adapter.download_plan(adapter.build_manifest(CYCLE, forecast_hours=[0, 3]))
 
     assert result.status == "raw_complete"
     assert script.walk(0) == list(PRODUCTION_SOURCES)
-    assert script.walk(3) == ["ecmwf"]
+    assert [script.attempts(source, 0) for source in ("aws", "azure", "google")] == [ATTEMPTS] * 3
+    assert script.walk(3) == ["aws"]
+    assert script.attempts("aws", 3) == 1
+    assert script.attempts("ecmwf", 3) == 0
+    assert adapter.object_store.read_bytes(result.files[1].local_key) == b"GRIB aws f003 7777"
     assert adapter._network_failed_sources == ["aws", "azure", "google"]
 
 
@@ -276,7 +303,8 @@ def test_every_mirror_failing_is_network_error_and_the_next_file_walks_the_listi
         adapter._download_entry(manifest.entries[1])
 
     assert script.walk(3) == adapter._network_failed_sources
-    assert [script.attempts(source, 3) for source in PRODUCTION_SOURCES] == [ATTEMPTS] * 4
+    # #3554 R2: every mirror is listed on file 2, so each gets one attempt.
+    assert [script.attempts(source, 3) for source in PRODUCTION_SOURCES] == [1] * 4
     assert cooldowns() == {}
 
 
@@ -302,14 +330,183 @@ def test_listing_order_differs_from_the_configured_order_when_mirrors_fail_in_tu
 
     assert result.status == "downloaded"
     assert script.walk(0) == ["aws", "azure", "google", "ecmwf"]
-    assert script.walk(3) == ["aws", "ecmwf", "azure", "google"]
+    # #3554 R1: ecmwf, unlisted on file 2, is still asked after the listed azure and google.
+    assert script.walk(3) == ["aws", "azure", "google", "ecmwf"]
     assert excinfo.value.error_code == "NETWORK_ERROR"
-    assert [script.attempts(source, 3) for source in PRODUCTION_SOURCES] == [ATTEMPTS] * 4
+    # #3554 R2: the unlisted aws and ecmwf get their retries, the listed azure and google one attempt.
+    assert [script.attempts(source, 3) for source in PRODUCTION_SOURCES] == [ATTEMPTS, 1, 1, ATTEMPTS]
     assert script.walk(6) == ["azure", "google", "aws", "ecmwf"]
-    assert [script.attempts(source, 6) for source in PRODUCTION_SOURCES] == [ATTEMPTS] * 4
+    assert [script.attempts(source, 6) for source in PRODUCTION_SOURCES] == [1] * 4
     assert listed_after_first == ["azure", "google"]
     assert listed_after_second == ["azure", "google", "aws", "ecmwf"]
     assert script.walk(6) == listed_after_second
+    assert cooldowns() == {}
+
+
+# --- #3554 2.3 - 2.6, 2.9: ecmwf last, one attempt on a listed mirror --------------------------------
+
+
+def test_listed_ecmwf_stays_last_and_is_asked_once(tmp_path: Path) -> None:
+    # ecmwf is listed first (file 1), aws second (file 2); on file 3 every mirror fails.
+    script = Script(
+        {
+            "aws": {0: "404", 3: "net", 6: "net"},
+            "azure": {0: "404", 3: "404", 6: "net"},
+            "google": {0: "404", 3: "404", 6: "net"},
+            "ecmwf": {0: "net", 3: "404", 6: "net"},
+        }
+    )
+    adapter = scripted_adapter(tmp_path, PRODUCTION_SOURCES, script)
+
+    for hour in (0, 3, 6):
+        with pytest.raises(NetworkDownloadError):
+            adapter._download_entry(entry_for(hour))
+
+    assert script.walk(0) == list(PRODUCTION_SOURCES)
+    assert script.walk(3) == list(PRODUCTION_SOURCES)
+    assert script.attempts("ecmwf", 3) == 1
+    assert script.walk(6) == ["azure", "google", "aws", "ecmwf"]
+    assert {source: script.attempts(source, 6) for source in PRODUCTION_SOURCES} == {
+        "aws": 1,
+        "azure": ATTEMPTS,
+        "google": ATTEMPTS,
+        "ecmwf": 1,
+    }
+    assert adapter._network_failed_sources == ["ecmwf", "aws", "azure", "google"]
+    assert cooldowns() == {}
+
+
+def test_listed_mirror_gets_one_attempt_without_backoff(tmp_path: Path) -> None:
+    script = Script({"srv-a": "net", "srv-b": {0: "ok", 3: "404"}})
+    sleeps: list[float] = []
+    adapter = scripted_adapter(tmp_path, ("srv-a", "srv-b"), script, sleeps=sleeps)
+
+    result = adapter.download_plan(adapter.build_manifest(CYCLE, forecast_hours=[0, 3]))
+
+    assert script.attempts("srv-a", 0) == ATTEMPTS
+    assert script.walk(3) == ["srv-b", "srv-a"]
+    assert script.attempts("srv-a", 3) == 1
+    assert sleeps == [1.0, 2.0]  # file 1's backoffs; none after the single attempt on file 2
+    assert result.status == "failed_download"
+    assert [file.status for file in result.files] == ["downloaded", "failed"]
+    assert result.files[1].error_code == "NETWORK_ERROR"
+    assert cycle_row(adapter)["error_code"] == "NETWORK_ERROR"
+    assert result.retry_count == MAX_RETRIES  # file 1's retries; file 2 adds 0
+
+    with pytest.raises(NetworkDownloadError) as excinfo:
+        adapter._download_entry(entry_for(3))
+
+    assert excinfo.value.attempts == 0
+    assert script.attempts("srv-a", 3) == 2
+    assert sleeps == [1.0, 2.0]
+    assert cooldowns() == {}
+
+
+def test_listed_mirror_delivers_on_its_single_attempt_and_stays_listed(tmp_path: Path) -> None:
+    script = Script({"srv-a": {0: "net", 3: "ok", 6: "net"}, "srv-b": {0: "ok", 3: "404", 6: "404"}})
+    adapter = scripted_adapter(tmp_path, ("srv-a", "srv-b"), script)
+    adapter._download_entry(entry_for(0))
+
+    result, retries = adapter._download_entry(entry_for(3))
+
+    assert result.status == "downloaded"
+    assert retries == 0
+    assert adapter.object_store.read_bytes(entry_for(3).local_key) == b"GRIB srv-a f003 7777"
+    assert script.walk(3) == ["srv-b", "srv-a"]
+    assert script.attempts("srv-a", 3) == 1
+    assert adapter._network_failed_sources == ["srv-a"]
+
+    with pytest.raises(NetworkDownloadError):
+        adapter._download_entry(entry_for(6))
+
+    assert script.walk(6) == ["srv-b", "srv-a"]
+    assert script.attempts("srv-a", 6) == 1
+    assert adapter._network_failed_sources == ["srv-a"]
+
+
+@pytest.mark.parametrize(
+    ("status", "error_class", "error_code"),
+    [
+        ("429", RateLimitedError, "RATE_LIMITED"),
+        ("503", RateLimitedError, "RATE_LIMITED"),
+        ("404", ifs_module.FileUnavailableError, "HTTP_404"),
+        ("403", ifs_module.ForbiddenSourceError, "HTTP_403"),
+    ],
+)
+def test_classified_answer_on_the_single_attempt_is_handled_as_for_any_mirror(
+    tmp_path: Path, status: str, error_class: type[Exception], error_code: str
+) -> None:
+    # srv-b answers 403, the lowest line of the final-error table, so srv-a's answer decides the code.
+    script = Script({"srv-a": {0: "net", 3: status, 6: "ok"}, "srv-b": {0: "ok", 3: "403", 6: "403"}})
+    adapter = scripted_adapter(tmp_path, ("srv-a", "srv-b"), script)
+    adapter._download_entry(entry_for(0))
+    assert cooldowns() == {}
+
+    with pytest.raises(error_class) as excinfo:
+        adapter._download_entry(entry_for(3))
+
+    assert excinfo.value.error_code == error_code
+    assert script.walk(3) == ["srv-b", "srv-a"]
+    assert script.attempts("srv-a", 3) == 1
+    assert adapter._network_failed_sources == ["srv-a"]
+    if status in ("429", "503"):
+        assert cooldowns() == {"srv-a": NOW + COOLDOWN}
+        # Cooling and listed: no request while it cools; the file counts as rate limited.
+        with pytest.raises(RateLimitedError) as cooling:
+            adapter._download_entry(entry_for(6))
+        assert cooling.value.error_code == "RATE_LIMITED"
+        assert script.attempts("srv-a", 6) == 0
+    else:
+        assert cooldowns() == {}
+
+
+def test_listings_leave_config_identity_discovery_and_the_warning_count_unchanged(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.WARNING, logger=ifs_module.LOGGER.name)
+    # Listing order google, ecmwf, aws, azure differs from the configured order; listed mirrors fail again on file 3.
+    script = Script(
+        {
+            "aws": {0: "404", 3: "net", 6: "net"},
+            "azure": {0: "404", 3: "net", 6: "net"},
+            "google": "net",
+            "ecmwf": "net",
+        }
+    )
+    adapter = scripted_adapter(tmp_path / "listed", PRODUCTION_SOURCES, script)
+    sources_before = adapter.config.sources()
+    policy_before = adapter.source_policy_identity(CYCLE, [0, 3, 6])
+
+    for hour in (0, 3, 6):
+        with pytest.raises(NetworkDownloadError):
+            adapter._download_entry(entry_for(hour))
+
+    assert adapter._network_failed_sources == ["google", "ecmwf", "aws", "azure"]
+    assert adapter.config.sources() == sources_before
+    assert adapter.source_policy_identity(CYCLE, [0, 3, 6]) == policy_before
+    messages = [record.getMessage() for record in caplog.records if record.levelno == logging.WARNING]
+    listing = [message for message in messages if LISTING_PHRASE in message]
+    assert listing == [
+        f"IFS source google exhausted its retries on {entry_for(0).local_key}; {LISTING_PHRASE}",
+        f"IFS source ecmwf exhausted its retries on {entry_for(0).local_key}; {LISTING_PHRASE}",
+        f"IFS source aws exhausted its retries on {entry_for(3).local_key}; {LISTING_PHRASE}",
+        f"IFS source azure exhausted its retries on {entry_for(3).local_key}; {LISTING_PHRASE}",
+    ]
+    per_failure = [message for message in messages if "trying next mirror" in message]
+    assert len(per_failure) == 2 + 4 + 4
+
+    # Discovery on the listed instance probes exactly as on a fresh one: configured order, one probe each.
+    outcomes = {"aws": "net", "azure": "net", "google": "net", "ecmwf": "ok"}
+    probes: list[str] = []
+    adapter.availability_checker = _recording_checker(outcomes, probes)
+    fresh = scripted_adapter(tmp_path / "fresh", PRODUCTION_SOURCES, Script({s: "ok" for s in PRODUCTION_SOURCES}))
+    fresh_probes: list[str] = []
+    fresh.availability_checker = _recording_checker(outcomes, fresh_probes)
+
+    assert discover(adapter).available is True
+    assert discover(fresh).available is True
+    assert probes == fresh_probes == list(PRODUCTION_SOURCES)
+    assert adapter._network_failed_sources == ["google", "ecmwf", "aws", "azure"]
     assert cooldowns() == {}
 
 
@@ -476,13 +673,17 @@ def test_new_instance_starts_from_the_configured_order(tmp_path: Path) -> None:
     assert adapter.config.sources() == sources_before
     assert adapter.source_policy_identity(CYCLE, [0, 3]) == policy_before
 
-    fresh_script = Script({"srv-a": "ok", "srv-b": "ok"})
+    fresh_script = Script({"srv-a": {3: "net"}, "srv-b": "ok"})
     fresh = scripted_adapter(tmp_path / "second", ("srv-a", "srv-b"), fresh_script)
     assert getattr(fresh, "_network_failed_sources", []) == []
     fresh._download_entry(entry_for(0))
 
     assert fresh_script.walk(0) == ["srv-a"]
     assert fresh.source_policy_identity(CYCLE, [0, 3]) == policy_before
+
+    # #3554: srv-a, listed on the old instance, gets its full retries on the new one.
+    fresh._download_entry(entry_for(3))
+    assert fresh_script.attempts("srv-a", 3) == ATTEMPTS
 
 
 def _recording_checker(outcomes: dict[str, str], probes: list[str]) -> Callable[[str], bool]:

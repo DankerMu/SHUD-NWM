@@ -972,9 +972,14 @@ class IFSAdapter(DataSourceAdapter):
         tried_sources: list[str] = []
 
         # #3535: unlisted mirrors in configured order, then listed ones in listing order; nothing is skipped.
+        # #3554: ecmwf, when configured, is moved to the very end whether listed or not; a mirror that is
+        # listed when its turn comes gets one attempt (no retry, no backoff), an unlisted one its retries.
         configured = self.config.sources()
         walk = [source for source in configured if source not in self._network_failed_sources]
         walk += [source for source in self._network_failed_sources if source in configured]
+        if IFS_TERMINAL_FALLBACK_SOURCE in walk:
+            walk.remove(IFS_TERMINAL_FALLBACK_SOURCE)
+            walk.append(IFS_TERMINAL_FALLBACK_SOURCE)
         for source in walk:
             # A mirror still inside its rate-limit cooldown is not asked; it counts as rate limited.
             if self.clock() < _IFS_SOURCE_COOLDOWN_UNTIL.get(source, 0.0):
@@ -982,8 +987,9 @@ class IFSAdapter(DataSourceAdapter):
                 continue
             tried_sources.append(source)
             source_url = self._remote_url_for_source(entry, source)
+            max_attempts = 1 if source in self._network_failed_sources else None
             try:
-                payload, retries = self._download_with_retries(source_url)
+                payload, retries = self._download_with_retries(source_url, max_attempts=max_attempts)
                 total_retries += retries
                 checksum = payload.checksum
                 if entry.expected_checksum and checksum != entry.expected_checksum:
@@ -1083,9 +1089,13 @@ class IFSAdapter(DataSourceAdapter):
             return self.remote_url(cycle_time, entry.forecast_hour, entry.variable, source=source)
         return entry.remote_url
 
-    def _download_with_retries(self, remote_url: str) -> tuple[DownloadedPayload, int]:
+    def _download_with_retries(
+        self, remote_url: str, *, max_attempts: int | None = None
+    ) -> tuple[DownloadedPayload, int]:
+        # max_attempts None: the configured 1 + max_retries; _download_entry passes 1 for a listed mirror (#3554).
         last_error: Exception | None = None
-        max_attempts = 1 + max(0, self.config.max_retries)
+        if max_attempts is None:
+            max_attempts = 1 + max(0, self.config.max_retries)
         for attempt in range(1, max_attempts + 1):
             try:
                 return self._normalize_payload(self.downloader(remote_url)), attempt - 1
