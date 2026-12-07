@@ -75,7 +75,7 @@ legacy `idw` 插值到原模型固定站点，`direct_grid` 按 binding 的 `gri
 
 | 源 | 文件 | 抓取变量（原生短名） |
 |---|---|---|
-| IFS（ECMWF） | `workers/data_adapters/ifs_adapter.py:50` | `2t, 2d, 10u, 10v, tp, sp, ssr, str` |
+| IFS（ECMWF） | `workers/data_adapters/ifs_adapter.py:51` | `2t, 2d, 10u, 10v, tp, sp, ssr, str` |
 | GFS（NOAA） | `workers/data_adapters/gfs_adapter.py:47` | `tmp2m, apcp, rh2m, u10m, v10m, pressfc, dswrf` |
 | ERA5（兜底） | `workers/data_adapters/era5_adapter.py` | 同上对应再分析变量（NetCDF） |
 
@@ -372,7 +372,7 @@ role boundary 同步调整为“display 可以只读 `OBJECT_STORE_ROOT`”：`a
 
 | 主题 | 文件:行 |
 |---|---|
-| IFS 抓取变量 | `workers/data_adapters/ifs_adapter.py:50` |
+| IFS 抓取变量 | `workers/data_adapters/ifs_adapter.py:51` |
 | GFS 抓取变量 | `workers/data_adapters/gfs_adapter.py:47` |
 | 规范变量映射 | `workers/canonical_converter/converter.py:46-94` |
 | 单位换算/去累积/湿度反演 | `workers/canonical_converter/converter.py:687-999` |

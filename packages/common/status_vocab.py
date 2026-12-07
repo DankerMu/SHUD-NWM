@@ -210,6 +210,9 @@ CYCLE_UPSERT_PRESERVED: tuple[str, ...] = (
     "parsed_partial",
     "complete",
 ) + CYCLE_TERMINAL_UPSERT
+# IFS download progress file (#3533, workers/data_adapters/ifs_adapter.py): the cycle
+# statuses in which a raw download is unfinished; only a pass starting in one uses it.
+CYCLE_DOWNLOAD_UNFINISHED_STATUSES = frozenset({"discovered", "downloading", "failed_download"})
 
 # --- Slurm ---------------------------------------------------------------------------
 
