@@ -1283,3 +1283,161 @@ def test_nested_fragment_decode_work_is_fixed_and_does_not_recurse(
     redacted = redaction._redact_sensitive_assignments(hostile)
     assert "bounded-secret" not in redacted
     assert calls <= redaction.MAX_FRAGMENT_DECODE_LAYERS - 1
+
+
+# #3537: a request target without scheme (`/path?query`, the form urllib3 puts
+# into `Max retries exceeded with url: ...`) loses its query and fragment when a
+# key of the query is `sig` or a key the module already treats as sensitive.
+SIGNED_REQUEST_TARGET_CASES = [
+    pytest.param(
+        "Max retries exceeded with url: /ecmwf/x.grib2?a=1&sig=FAKESIG0000&se=2099-01-01 "
+        "(Caused by ConnectTimeoutError())",
+        "Max retries exceeded with url: /ecmwf/x.grib2 (Caused by ConnectTimeoutError())",
+        id="max-retries",
+    ),
+    pytest.param(
+        "HTTPSConnectionPool(host='h', port=443): Max retries exceeded with url: "
+        "/c/f.grib2?a=1&sig=FAKESIG0000 (Caused by X)",
+        "HTTPSConnectionPool(host='h', port=443): Max retries exceeded with url: /c/f.grib2 (Caused by X)",
+        id="connection-pool",
+    ),
+    pytest.param("/p?sig=FAKESIG0000 tail", "/p tail", id="start-of-text"),
+    pytest.param("failed for /p?sig=FAKESIG0000", "failed for /p", id="end-of-text"),
+    pytest.param("url='/p?sig=FAKESIG0000' next", "url='/p' next", id="single-quotes"),
+    pytest.param("x (/p?sig=FAKESIG0000) y", "x (/p y", id="parentheses"),
+    pytest.param("x [/p?sig=FAKESIG0000], y", "x [/p y", id="brackets-and-comma"),
+    pytest.param("url=/p?sig=FAKESIG0000 next", "url=/p next", id="after-url-equals"),
+    pytest.param(r'{"u": "\/p?sig=FAKESIG0000"}', r'{"u": "\/p"}', id="json-escaped-slash"),
+    pytest.param(
+        "a /p?sig=FAKESIG0000 b /q?source=GFS&limit=1 c",
+        "a /p b /q?source=GFS&limit=1 c",
+        id="two-targets-only-signed-one-dropped",
+    ),
+    pytest.param("/?sig=FAKESIG0000", "/", id="root-path"),
+    pytest.param("/p?sig=", "/p", id="empty-sig-value"),
+    pytest.param("/p?a&sig=FAKESIG0000", "/p", id="first-parameter-without-value"),
+    pytest.param("/p?SIG=FAKESIG0000", "/p", id="upper-case-sig"),
+    pytest.param("/p?a=1;sig=FAKESIG0000", "/p", id="semicolon-separator"),
+    pytest.param("/p?a=1&sig=FAKESIG0000#frag", "/p", id="fragment"),
+    pytest.param("/p?part=1&X-Amz-Signature=FAKESIG0000", "/p", id="module-sensitive-key"),
+    pytest.param("/a?x=1,/b?sig=FAKESIG0000", "/a", id="nested-target-after-comma"),
+    pytest.param("/login?next=/b?sig=FAKESIG0000", "/login", id="nested-target-in-value"),
+]
+
+
+@pytest.mark.parametrize(("raw", "expected"), SIGNED_REQUEST_TARGET_CASES)
+def test_signed_request_target_without_scheme_loses_its_query(raw: str, expected: str) -> None:
+    assert redact_text(raw) == expected
+    assert redact_payload(raw) == expected
+    assert redact_payload({"message": raw}) == {"message": expected}
+    assert redact_payload([raw]) == [expected]
+
+
+ROUTE_SMOKE_PATH = "/api/v1/runs?source=GFS&cycle_time=2026-12-06T00:00:00Z&limit=1"
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        pytest.param(ROUTE_SMOKE_PATH, id="route-smoke-path"),
+        pytest.param("/data/gfs.t??z.pgrb2", id="glob-question-marks"),
+        pytest.param("/a/b?.txt", id="glob-single-question-mark"),
+        pytest.param("is /tmp/x ready? yes", id="question"),
+        pytest.param("/path/only", id="path-without-query"),
+        pytest.param("plain text a=1 b=2", id="plain-assignments"),
+        pytest.param("design=x", id="design"),
+        pytest.param("signal: y", id="signal"),
+        pytest.param("assigned=z", id="assigned"),
+        pytest.param("/p?design=1&signal=2&assigned=3", id="sig-substring-keys"),
+        pytest.param("ratio a/b?sig=1", id="not-a-start-after-letter"),
+        pytest.param("host.example/path?sig=1", id="not-a-start-host-path"),
+    ],
+)
+def test_request_target_without_sensitive_key_and_ordinary_text_stay_unchanged(raw: str) -> None:
+    assert redact_text(raw) == raw
+    assert redact_payload(raw) == raw
+    assert redact_payload({"k": raw}) == {"k": raw}
+    assert redact_payload([raw]) == [raw]
+
+
+def test_route_smoke_path_under_path_key_stays_unchanged() -> None:
+    payload = {"routes": [{"name": "latest_runs", "path": ROUTE_SMOKE_PATH}]}
+
+    assert redact_payload({"path": ROUTE_SMOKE_PATH}) == {"path": ROUTE_SMOKE_PATH}
+    assert redact_payload(payload) == payload
+
+
+def _best_of_three_seconds(raw: str) -> float:
+    from time import perf_counter
+
+    timings = []
+    for _attempt in range(3):
+        started = perf_counter()
+        redact_text(raw)
+        timings.append(perf_counter() - started)
+    return min(timings)
+
+
+@pytest.mark.parametrize(
+    ("unit", "full_repetitions", "small_repetitions"),
+    [
+        pytest.param("(/", 100_000, 25_000, id="many-starts-without-query"),
+        pytest.param("(/a?", 50_000, 12_500, id="many-starts-with-query"),
+    ],
+)
+def test_request_target_step_is_linear_on_many_starts(
+    unit: str, full_repetitions: int, small_repetitions: int
+) -> None:
+    from time import perf_counter
+
+    raw = unit * full_repetitions
+    started = perf_counter()
+    redacted = redact_text(raw)
+    elapsed = perf_counter() - started
+
+    assert redacted == raw
+    assert elapsed < 2.0
+    small = _best_of_three_seconds(unit * small_repetitions)
+    large = _best_of_three_seconds(unit * (4 * small_repetitions))
+    assert large < 8 * small, (small, large)
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        pytest.param("/p?token='FAKEVALUE'", "/p", id="single-quoted-value"),
+        pytest.param('/p?token="FAKEVALUE"', "/p", id="double-quoted-value"),
+        pytest.param("/p?token=<FAKEVALUE>", "/p", id="angle-bracketed-value"),
+        pytest.param("/p?password= FAKEVALUE", "/p [redacted]", id="value-after-space"),
+    ],
+)
+def test_sensitive_value_starting_with_stop_character_stays_redacted(raw: str, expected: str) -> None:
+    assert redact_text(raw) == expected
+    assert redact_payload({"message": raw}) == {"message": expected}
+    assert "FAKEVALUE" not in redact_text(raw)
+
+
+def test_request_target_step_is_linear_on_long_backslash_query_key() -> None:
+    from time import perf_counter
+
+    raw = "/p?" + "\\" * 100_000
+    started = perf_counter()
+    redact_text(raw)
+    elapsed = perf_counter() - started
+
+    assert elapsed < 2.0
+    small = _best_of_three_seconds("/p?" + "\\" * 25_000)
+    large = _best_of_three_seconds("/p?" + "\\" * 100_000)
+    assert large < 8 * small, (small, large)
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        pytest.param("https://h/p?sig=FAKESIG0000", "https://h/p", id="scheme"),
+        pytest.param("//h/p?sig=FAKESIG0000", "//h/p", id="protocol-relative"),
+    ],
+)
+def test_full_url_output_is_unchanged_by_request_target_step(raw: str, expected: str) -> None:
+    assert redact_text(raw) == expected
+    assert redact_text(f"url: {raw} (Caused by X)") == f"url: {expected} (Caused by X)"

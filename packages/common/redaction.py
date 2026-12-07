@@ -160,7 +160,8 @@ def redact_text(value: str) -> str:
     redacted = SURROGATE_RE.sub("\ufffd", value)
     redacted = URL_RE.sub(lambda match: _redact_url(match.group(0)), redacted)
     redacted = _redact_authorization_schemes(redacted)
-    return _redact_sensitive_assignments(redacted)
+    redacted = _redact_sensitive_assignments(redacted)
+    return REQUEST_TARGET_RE.sub(lambda match: _redact_request_target(match.group(0)), redacted)
 
 
 def redact_database_dsn(value: str, dsn: str | None) -> str:
@@ -1034,3 +1035,25 @@ def _redact_authorization_schemes(value: str) -> str:
         cursor = credential_end
     pieces.append(value[emitted:])
     return "".join(pieces)
+
+
+# A request target without scheme (`/path?query`, as urllib3 writes it into
+# `Max retries exceeded with url: ...`). It starts at a `/` that does not follow
+# `[A-Za-z0-9/._-]` and runs to the stop set of URL_RE. The match is consumed as a
+# whole, so the scan resumes at the token end and never restarts inside a token.
+# The step runs last in `redact_text`: a sensitive value that starts with a stop
+# character has already been replaced by the assignment scan.
+REQUEST_TARGET_RE = re.compile(r"(?<![A-Za-z0-9/._-])/[^\s\"'<>]*")
+REQUEST_TARGET_QUERY_SEPARATOR_RE = re.compile(r"[?&;]")
+
+
+def _redact_request_target(value: str) -> str:
+    """Drop query and fragment when a query key is `sig` or matches SENSITIVE_KEY_RE."""
+    query_start = value.find("?")
+    if query_start < 0:
+        return value
+    for parameter in REQUEST_TARGET_QUERY_SEPARATOR_RE.split(value[query_start + 1 :]):
+        key = parameter.partition("=")[0]
+        if key.lower() == "sig" or SENSITIVE_KEY_RE.search(key):
+            return value[:query_start]
+    return value
