@@ -141,9 +141,7 @@ def make_adapter(
     config = GFSAdapterConfig(
         workspace_root=store.root,
         source_backends=("s3",),
-        poll_interval_seconds=0,
         nomads_min_interval_seconds=0,
-        max_wait_seconds=0,
         max_retries=1,
         retry_backoff_seconds=(0,),
         forecast_start_hour=0,

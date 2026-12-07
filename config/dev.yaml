@@ -20,8 +20,6 @@ gfs_adapter:
     end: 168
     step: 3
   variables: [tmp2m, apcp, rh2m, u10m, v10m, pressfc, dswrf]
-  poll_interval_seconds: 300
-  max_wait_seconds: 21600
   min_file_size_bytes: 1
 
 era5_adapter:

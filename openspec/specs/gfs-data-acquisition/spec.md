@@ -2,7 +2,7 @@
 
 ## Purpose
 Define the GFS adapter's acquisition contract: discovery of the four daily cycles and their availability, a download
-manifest covering the seven required variables across the forecast hours, latency-aware raw GRIB2 download into object
+manifest covering the seven required variables across the forecast hours, raw GRIB2 download into object
 storage, and checksum verification. Guarantee idempotent re-runs, and failure handling that records cycle status and
 retry counts without committing partial files.
 
@@ -62,7 +62,7 @@ The GFS adapter SHALL implement `build_manifest()` to produce a download manifes
 
 ### Requirement: Raw download
 
-The GFS adapter SHALL implement `download_plan()` to download GRIB2 files from NOAA servers according to a manifest. Raw files MUST be stored at `raw/{source}/{cycle_time}/` in the configured S3-compatible object storage. The adapter SHALL poll until all required forecast hours are available, respecting the GFS publication latency.
+The GFS adapter SHALL implement `download_plan()` to download GRIB2 files from NOAA servers according to a manifest. Raw files MUST be stored at `raw/{source}/{cycle_time}/` in the configured S3-compatible object storage. The adapter SHALL NOT wait inside a download command for a file that is not published yet: when no source can deliver a file, the download fails at once and the next scheduled run retries it.
 
 #### Scenario: Download all files in a manifest
 
@@ -71,19 +71,18 @@ The GFS adapter SHALL implement `download_plan()` to download GRIB2 files from N
 - **THEN** each GRIB2 file listed in the manifest is downloaded and stored at `raw/gfs/{cycle_time}/{filename}`
 - **THEN** the download progress is trackable (files completed / total files)
 
-#### Scenario: Latency-aware polling for incomplete publications
+#### Scenario: A forecast hour is not published yet (fails at once)
 
-- **WHEN** `download_plan()` is called and some forecast hours are not yet published on the NOAA server
-- **THEN** the adapter polls at a configurable interval (default 5 minutes) until the required files appear
-- **THEN** polling times out after a configurable maximum wait (default 6 hours) and raises a descriptive error
+- **WHEN** `download_plan()` is called and every source that was asked answers that a file does not exist yet, and no source was skipped or circuit-broken
+- **THEN** the adapter does not wait for the file to be published
+- **THEN** the pass ends with `status='failed_download'` and `error_code='HTTP_404'`
+- **THEN** the files stored earlier in the pass stay stored, and the next download of the cycle fetches only the missing files (see "An unfinished GFS download pass SHALL keep the files it has already stored")
 
 #### Scenario: Forecast cycle record is written to database
 
 - **WHEN** all files for a cycle are successfully downloaded
 - **THEN** a `met.forecast_cycle` record is created or updated with `cycle_id` (PK), `source_id` (FK to met.data_source), `cycle_time`, `issue_time`, `status='raw_complete'` (met.cycle_status ENUM), and `manifest_uri`
 - **THEN** `retry_count` is set to 0 on success
-
----
 
 ### Requirement: Download verification
 
@@ -167,10 +166,10 @@ The GFS adapter MUST handle common failure modes gracefully: source unavailabili
 
 #### Scenario: HTTP 404 for expected file
 
-- **WHEN** a specific GRIB2 file returns HTTP 404 during download
-- **THEN** the adapter logs a warning with the file URL and forecast hour
-- **THEN** the file is marked as `unavailable` in the download status
-- **THEN** the `met.forecast_cycle` record is updated with `status='failed_download'`, `error_code='HTTP_404'`, and `error_message` including the missing file URL
+- **WHEN** every source that could be asked answers HTTP 404 (or has no index record) for a specific GRIB2 file during download, and no source was skipped or circuit-broken
+- **THEN** the file's result is `failed` with `error_code='HTTP_404'`
+- **THEN** the `met.forecast_cycle` record is updated with `status='failed_download'`, `error_code='HTTP_404'`, and an `error_message` that names the file (its storage key, which carries the forecast hour) and the sources that were asked
+- **THEN** the download command exits non-zero and reports that error on stderr
 
 ### Requirement: An unfinished GFS download pass SHALL keep the files it has already stored
 

@@ -106,19 +106,16 @@ def build_adapter(
     downloader: Any | None = None,
     availability_checker: Any | None = None,
     max_retries: int = 1,
-    max_wait_seconds: float = 0,
     download_chunk_size_bytes: int = 8 * 1024 * 1024,
     max_file_size_bytes: int = 500 * 1024 * 1024,
 ) -> GFSAdapter:
     config = GFSAdapterConfig(
         workspace_root=tmp_path,
         # NOMADS-only chain keeps these tests focused on the grib-filter download
-        # semantics (server-side subset, polling, retries). The cloud-mirror idx+Range
+        # semantics (server-side subset, retries). The cloud-mirror idx+Range
         # path is exercised by the dedicated mirror tests below.
         source_backends=("nomads",),
-        poll_interval_seconds=0,
         nomads_min_interval_seconds=0,
-        max_wait_seconds=max_wait_seconds,
         max_retries=max_retries,
         retry_backoff_seconds=(0,),
         download_chunk_size_bytes=download_chunk_size_bytes,
@@ -457,19 +454,22 @@ def test_verify_manifest_checksum_match_and_mismatch(tmp_path: Path) -> None:
     assert result.failures[0].error_code == "CHECKSUM_MISMATCH"
 
 
-def test_download_plan_polling_timeout_records_failure(tmp_path: Path) -> None:
+def test_download_plan_fails_at_once_when_file_is_not_published(tmp_path: Path) -> None:
     repository = FakeMetRepository()
+    calls: list[str] = []
+    sleeps: list[float] = []
 
-    def unavailable(_url: str) -> bytes:
+    def unavailable(url: str) -> bytes:
+        calls.append(url)
         raise FileUnavailableError("not published", attempts=1)
 
     adapter = build_adapter(
         tmp_path,
         repository=repository,
         downloader=unavailable,
-        max_retries=1,
-        max_wait_seconds=0,
+        max_retries=3,
     )
+    adapter.sleeper = sleeps.append
     manifest = adapter.build_manifest("2026050700", forecast_hours=[3])
 
     result = adapter.download_plan(
@@ -478,9 +478,14 @@ def test_download_plan_polling_timeout_records_failure(tmp_path: Path) -> None:
 
     cycle = repository.cycles[("gfs", manifest.cycle_time)]
     assert result.status == "failed_download"
+    assert [(file.status, file.error_code) for file in result.files] == [("failed", "HTTP_404")]
     assert cycle["status"] == "failed_download"
-    assert cycle["error_code"] == "POLL_TIMEOUT"
-    assert "Timed out" in cycle["error_message"]
+    assert cycle["error_code"] == "HTTP_404"
+    assert cycle["retry_count"] == 0
+    assert manifest.entries[0].local_key in cycle["error_message"]
+    assert "across sources nomads for" in cycle["error_message"]
+    assert sleeps == []
+    assert len(calls) == 1
 
 
 def test_download_plan_is_idempotent_when_checksum_matches(tmp_path: Path) -> None:
@@ -671,7 +676,6 @@ def test_network_failure_records_error_code_and_retry_count(tmp_path: Path) -> N
         repository=repository,
         downloader=failing_downloader,
         max_retries=2,
-        max_wait_seconds=0,
     )
     manifest = adapter.build_manifest("2026050700", forecast_hours=[3])
 
@@ -960,7 +964,7 @@ def test_cli_download_exits_nonzero_on_failed_download(
     def failing_downloader(_url: str) -> bytes:
         raise RuntimeError("connection refused")
 
-    adapter = build_adapter(tmp_path, downloader=failing_downloader, max_retries=1, max_wait_seconds=0)
+    adapter = build_adapter(tmp_path, downloader=failing_downloader, max_retries=1)
     monkeypatch.setattr(cli_module.GFSAdapter, "from_env", staticmethod(lambda: adapter))
 
     with pytest.raises(SystemExit) as error:
@@ -968,6 +972,32 @@ def test_cli_download_exits_nonzero_on_failed_download(
 
     assert error.value.code == 1
     assert "Download failed for gfs 2026050700: NETWORK_ERROR" in capsys.readouterr().err
+
+
+def test_cli_download_exits_nonzero_at_once_when_file_is_not_published(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    sleeps: list[float] = []
+
+    def unavailable(_url: str) -> bytes:
+        raise FileUnavailableError("not published", attempts=1)
+
+    adapter = build_adapter(tmp_path, downloader=unavailable, max_retries=3)
+    adapter.sleeper = sleeps.append
+    monkeypatch.setattr(cli_module.GFSAdapter, "from_env", staticmethod(lambda: adapter))
+
+    with pytest.raises(SystemExit) as error:
+        cli_module._download("gfs", "2026050700")
+
+    captured = capsys.readouterr()
+    assert error.value.code == 1
+    assert "Download failed for gfs 2026050700: HTTP_404 GFS file not yet published across sources nomads" in (
+        captured.err
+    )
+    assert captured.out == ""
+    assert sleeps == []
 
 
 # --------------------------------------------------------------------------- cloud mirror chain
@@ -1106,9 +1136,7 @@ def _cloud_adapter(
     config = GFSAdapterConfig(
         workspace_root=tmp_path,
         source_backends=backends,
-        poll_interval_seconds=0,
         nomads_min_interval_seconds=0,
-        max_wait_seconds=0,
         max_retries=1,
         retry_backoff_seconds=(0,),
     )
@@ -1422,9 +1450,7 @@ def test_nomads_403_trips_breaker_without_retry_or_backoff(tmp_path: Path) -> No
     config = GFSAdapterConfig(
         workspace_root=tmp_path,
         source_backends=("s3", "nomads"),
-        poll_interval_seconds=0,
         nomads_min_interval_seconds=0,
-        max_wait_seconds=0,
         max_retries=3,
         retry_backoff_seconds=(5, 5, 5),
     )
@@ -1469,10 +1495,8 @@ def test_breaker_open_skips_nomads_until_cooldown_expires(tmp_path: Path) -> Non
     config = GFSAdapterConfig(
         workspace_root=tmp_path,
         source_backends=("s3", "nomads"),
-        poll_interval_seconds=0,
         nomads_min_interval_seconds=0,
         nomads_cooldown_minutes=60,
-        max_wait_seconds=0,
         max_retries=1,
         retry_backoff_seconds=(0,),
     )

@@ -2675,23 +2675,6 @@ def test_orchestrator_config_coerces_explicit_poll_interval_to_float(
     assert isinstance(numeric_string.poll_interval_seconds, float)
 
 
-def test_sibling_poll_interval_configs_are_untouched_by_the_orchestrator_floor(
-    tmp_path: Path,
-) -> None:
-    """The same-named field on the adapter config class is unaffected.
-
-    ``poll_interval_seconds`` exists on unrelated dataclasses.  Only
-    ``OrchestratorConfig``'s ever floored, and this change moved only that one,
-    so the sibling must still take an explicit value verbatim.  Asserted here
-    so a reader can see it was considered rather than overlooked.
-    ``IFSAdapterConfig`` no longer has the field (#3536: the IFS download does
-    not wait inside the command any more).
-    """
-    from workers.data_adapters.gfs_adapter import GFSAdapterConfig
-
-    assert GFSAdapterConfig(workspace_root=tmp_path, poll_interval_seconds=0).poll_interval_seconds == 0
-
-
 # ---------------------------------------------------------------------------
 # #3094: the gateway client timeout is configurable via
 # ``SLURM_GATEWAY_CLIENT_TIMEOUT_SECONDS``.  Unset/blank keeps the 60 s default

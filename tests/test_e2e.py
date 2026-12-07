@@ -778,7 +778,6 @@ def _run_gfs_adapter(
             forecast_step_hours=24,
             native_format="GRIB2",
             max_retries=1,
-            poll_interval_seconds=0,
             # #1412: the mocked payload oracle covers exactly the NOMADS
             # bundle URLs from the manifest. The default backend chain tries
             # cloud mirrors first (idx + Range GET + local cdo clip), which
