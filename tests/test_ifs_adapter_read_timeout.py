@@ -73,7 +73,13 @@ class Mirror:
     ``answers`` maps a path fragment to an ``Answer``: a GET whose path contains the
     fragment gets that answer instead (first match in insertion order; ``".index"``,
     ``".grib2"`` and ``"/token"`` select one endpoint, ``"-3h-"`` one forecast step).
-    HEAD is never answered with an error. ``/token`` has no 2xx answer at all.
+    ``/token`` has no 2xx answer at all.
+
+    Three switches for the HEAD before a transfer (#3562), all off by default:
+    ``silent_head_paths`` (exact paths) never answer a HEAD; ``head_statuses`` maps a path
+    fragment to the status a HEAD gets instead of 200 (the answer still carries ``Accept-Ranges``);
+    ``whole_object_get`` answers a data GET without ``Range`` with 200 and the whole object
+    instead of 404.
     """
 
     def __init__(
@@ -85,6 +91,9 @@ class Mirror:
         silent_paths: tuple[str, ...] = (),
         answers: dict[str, Answer] | None = None,
         blob: bytes = BLOB,
+        silent_head_paths: tuple[str, ...] = (),
+        head_statuses: dict[str, int] | None = None,
+        whole_object_get: bool = False,
     ) -> None:
         self.stall_ranges = stall_ranges
         self.trickle_pieces = trickle_pieces
@@ -92,6 +101,9 @@ class Mirror:
         self.silent_paths = silent_paths
         self.answers = dict(answers or {})
         self.blob = blob
+        self.silent_head_paths = silent_head_paths
+        self.head_statuses = dict(head_statuses or {})
+        self.whole_object_get = whole_object_get
         self.release = threading.Event()
         self.requests: list[tuple[str, str, str | None]] = []
         self._connections: list[socket.socket] = []
@@ -109,6 +121,9 @@ class Mirror:
 
     def data_gets(self) -> list[str | None]:
         return [rng for method, path, rng in self.requests if method == "GET" and path.endswith(".grib2")]
+
+    def data_heads(self) -> int:
+        return sum(1 for method, path, _rng in self.requests if method == "HEAD" and path.endswith(".grib2"))
 
     def count(self, fragment: str, method: str = "GET") -> int:
         with self._lock:
@@ -166,7 +181,15 @@ class Mirror:
 
             def do_HEAD(self) -> None:  # noqa: N802 - http.server dispatch name
                 self._record()
-                if self._path().endswith(".grib2"):
+                path = self._path()
+                if path in mirror.silent_head_paths:
+                    mirror.release.wait(60)
+                    return
+                status = next((code for fragment, code in mirror.head_statuses.items() if fragment in path), None)
+                if status is not None:
+                    self._head(status, 0)
+                    return
+                if path.endswith(".grib2"):
                     self._head(200, len(mirror.blob))
                     return
                 self._head(404, 0)
@@ -195,6 +218,10 @@ class Mirror:
                     self.wfile.write(body)
                     return
                 byte_range = self.headers.get("Range")
+                if mirror.whole_object_get and byte_range is None and path.endswith(".grib2"):
+                    self._head(200, len(mirror.blob))
+                    self.wfile.write(mirror.blob)
+                    return
                 match = _RANGE_RE.match(byte_range or "")
                 if not path.endswith(".grib2") or match is None:
                     self._head(404, 0)
@@ -528,3 +555,137 @@ def test_silent_sas_token_endpoint_surfaces_as_network_error_in_download_url(
     assert isinstance(error, NetworkDownloadError), repr(outcome)
     assert_read_timeout_cause(error)
     assert mirror.requests == [("GET", "/token", None)]
+
+
+# --- #3562: one HEAD per attempt, sent by the adapter --------------------------------------------------
+# Contract: openspec/changes/archive/2026-12-07-bound-ifs-attempt-to-one-timeout
+# (design.md rules 1-8, tasks.md 2.1-2.4, 2.12).
+# The library's own HEAD is swallowed when it fails and is sent again by the downloader object
+# ``mutate()`` builds; the adapter now sends one HEAD and hands its headers on as ``fake_headers``,
+# so a HEAD reaching the mirror from the library shows up as a second HEAD here.
+
+FileUnavailableError = ifs_module.FileUnavailableError
+INDEX_PATH = "/20261206/00z/ifs/0p25/oper/20261206000000-0h-oper-fc.index"
+DATA_PATH = "/20261206/00z/ifs/0p25/oper/20261206000000-0h-oper-fc.grib2"
+
+
+def test_silent_data_object_costs_one_timeout_one_head_and_no_get(
+    tmp_path: Path, mirrors: Callable[..., Mirror]
+) -> None:
+    # .index answers; HEAD and GET of the data object never answer.
+    mirror = mirrors(silent_head_paths=(DATA_PATH,), silent_paths=(DATA_PATH,))
+    adapter = build_adapter(tmp_path)
+    route_sources(adapter, {"srv-a": mirror.base_url})
+
+    outcome, elapsed = run_capped(lambda: adapter._download_url(SINGLE_RANGE_URL, clip=False))
+
+    error = outcome.get("error")
+    evidence = f"{mirror.requests} in {elapsed:.2f}s"
+    assert isinstance(error, NetworkDownloadError), repr(outcome)
+    assert_read_timeout_cause(error)
+    assert str(error).startswith("Network error while downloading "), str(error)
+    assert TIMEOUT * 0.8 <= elapsed < 2.5 * TIMEOUT, evidence
+    assert mirror.requests == [("GET", INDEX_PATH, None), ("HEAD", DATA_PATH, None)], evidence
+
+
+def test_answered_head_and_silent_data_get_cost_one_timeout_and_one_head(
+    tmp_path: Path, mirrors: Callable[..., Mirror], downloader_spy: list[str]
+) -> None:
+    mirror = mirrors(silent_paths=(DATA_PATH,))
+    adapter = build_adapter(tmp_path)
+    route_sources(adapter, {"srv-a": mirror.base_url})
+
+    outcome, elapsed = run_capped(lambda: adapter._download_url(SINGLE_RANGE_URL, clip=False))
+
+    error = outcome.get("error")
+    evidence = f"{mirror.requests} in {elapsed:.2f}s"
+    assert isinstance(error, NetworkDownloadError), repr(outcome)
+    assert_read_timeout_cause(error)
+    assert TIMEOUT * 0.8 <= elapsed < 2.5 * TIMEOUT, evidence
+    assert mirror.data_heads() == 1, evidence
+    assert mirror.data_gets() == [FIRST_RANGE], evidence
+    assert downloader_spy == ["SinglePartHTTPDownloader"]
+
+
+def test_healthy_single_range_sends_one_head_and_stores_the_range(
+    tmp_path: Path, mirrors: Callable[..., Mirror], downloader_spy: list[str]
+) -> None:
+    mirror = mirrors()
+    adapter = build_adapter(tmp_path)
+    route_sources(adapter, {"srv-a": mirror.base_url})
+
+    outcome, _elapsed = run_capped(lambda: adapter._download_url(SINGLE_RANGE_URL, clip=False))
+
+    assert "error" not in outcome, repr(outcome)
+    assert outcome["value"].content == BLOB[0:100]
+    assert outcome["value"].checksum == sha256_bytes(BLOB[0:100])
+    assert downloader_spy == ["SinglePartHTTPDownloader"]
+    assert mirror.requests == [
+        ("GET", INDEX_PATH, None),
+        ("HEAD", DATA_PATH, None),
+        ("GET", DATA_PATH, FIRST_RANGE),
+    ]
+
+
+def test_healthy_several_ranges_on_amazon_s3_send_one_head_and_the_same_gets(
+    tmp_path: Path, mirrors: Callable[..., Mirror], downloader_spy: list[str]
+) -> None:
+    # Control: the unmodified adapter also sends one HEAD here (PartHTTPDownloader keeps itself).
+    mirror = mirrors()
+    adapter = build_adapter(tmp_path)
+    route_sources(adapter, {"srv-a": mirror.base_url})
+
+    outcome, _elapsed = run_capped(lambda: adapter._download_url(SEVERAL_RANGE_URL, clip=False))
+
+    assert "error" not in outcome, repr(outcome)
+    assert outcome["value"].content == BLOB[0:100] + BLOB[200:300]
+    assert downloader_spy == ["PartHTTPDownloader", "S3Streamer"]
+    assert mirror.requests == [
+        ("GET", INDEX_PATH, None),
+        ("HEAD", DATA_PATH, None),
+        ("GET", DATA_PATH, FIRST_RANGE),
+        ("GET", DATA_PATH, SECOND_RANGE),
+    ]
+
+
+@pytest.mark.parametrize("head_status", [405, 403, 404, 503])
+def test_head_error_status_falls_back_to_the_whole_file_get_and_classifies_nothing(
+    tmp_path: Path, mirrors: Callable[..., Mirror], head_status: int
+) -> None:
+    mirror = mirrors(head_statuses={".grib2": head_status}, whole_object_get=True)
+    sleeps: list[float] = []
+    adapter = build_adapter(tmp_path, sleeps=sleeps)
+    route_sources(adapter, {"srv-a": mirror.base_url})
+    adapter.downloader = functools.partial(adapter._download_url, clip=False)
+    entry = ManifestEntry(
+        remote_url=SINGLE_RANGE_URL,
+        local_key="raw/IFS/2026120600/ifs.t00z.f000.2t.grib2",
+        variable="2t",
+        forecast_hour=0,
+    )
+
+    outcome, _elapsed = run_capped(lambda: adapter._download_entry(entry))
+
+    assert "error" not in outcome, repr(outcome)
+    result, _retries = outcome["value"]
+    evidence = repr(mirror.requests)
+    # Delivered (no ForbiddenSourceError / FileUnavailableError / RateLimitedError from the HEAD) ...
+    assert result.status == "downloaded", repr(result)
+    assert adapter.object_store.read_bytes(entry.local_key) == BLOB[0:100]
+    # ... with no cooldown and no retry ...
+    assert ifs_module._IFS_SOURCE_COOLDOWN_UNTIL == {}
+    assert sleeps == []
+    # ... through the whole-file GET, the requested range cut out of the 200 body.
+    assert mirror.data_gets() == [None], evidence
+    assert mirror.data_heads() == 1, evidence
+
+
+def test_head_404_and_whole_file_get_404_is_unavailable(tmp_path: Path, mirrors: Callable[..., Mirror]) -> None:
+    mirror = mirrors(head_statuses={".grib2": 404})
+    adapter = build_adapter(tmp_path)
+    route_sources(adapter, {"srv-a": mirror.base_url})
+
+    outcome, _elapsed = run_capped(lambda: adapter._download_url(SINGLE_RANGE_URL, clip=False))
+
+    assert isinstance(outcome.get("error"), FileUnavailableError), repr(outcome)
+    assert mirror.data_gets() == [None], repr(mirror.requests)

@@ -1402,7 +1402,7 @@ def test_real_download_path_caps_multiurl_retries_for_outer_mirror_switch(
     class FakeClient:
         use_sas_token = False
         verify = True
-        session = object()
+        session = _RecordingSession()
         preserve_request_order = False
 
         def _get_urls(self, _request: dict[str, Any], *, target: str, use_index: bool) -> Any:
@@ -1423,6 +1423,7 @@ def test_real_download_path_caps_multiurl_retries_for_outer_mirror_switch(
     assert calls[0]["maximum_retries"] == 1
     assert calls[0]["retry_after"] == 0
     assert calls[0]["timeout"] == adapter.config.request_timeout_seconds
+    assert calls[0]["fake_headers"] == {}
 
 
 def test_real_download_path_passes_slash_separated_bundle_params_to_ecmwf_client(
@@ -1435,7 +1436,7 @@ def test_real_download_path_passes_slash_separated_bundle_params_to_ecmwf_client
     class FakeClient:
         use_sas_token = False
         verify = True
-        session = object()
+        session = _RecordingSession()
         preserve_request_order = False
 
         def _get_urls(self, request: dict[str, Any], *, target: str, use_index: bool) -> Any:
@@ -1581,10 +1582,41 @@ def _assert_signed_target_redacted(text: str | None) -> None:
     assert "se=2099-01-01" not in text
 
 
+class _HeadResponse:
+    def __init__(self, headers: dict[str, str]) -> None:
+        self.ok = True
+        self.headers = dict(headers)
+        self.closed = False
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class _RecordingSession:
+    """A session for fake clients: ``head`` records its call and answers 200 (#3562).
+
+    The adapter sends one HEAD itself before ``multiurl.download``; ``raised`` makes that HEAD fail.
+    """
+
+    def __init__(self, headers: dict[str, str] | None = None, raised: BaseException | None = None) -> None:
+        self.answer_headers = dict(headers or {})
+        self.raised = raised
+        self.heads: list[tuple[str, dict[str, Any]]] = []
+        self.responses: list[_HeadResponse] = []
+
+    def head(self, url: str, **kwargs: Any) -> _HeadResponse:
+        self.heads.append((url, kwargs))
+        if self.raised is not None:
+            raise self.raised
+        response = _HeadResponse(self.answer_headers)
+        self.responses.append(response)
+        return response
+
+
 class _SignedUrlFakeClient:
     use_sas_token = False
     verify = True
-    session = object()
+    session = _RecordingSession()
     preserve_request_order = False
 
     def _get_urls(self, _request: dict[str, Any], *, target: str, use_index: bool) -> Any:
@@ -1677,3 +1709,136 @@ def test_discovery_probe_error_evidence_drops_signed_request_target_query(tmp_pa
         _assert_signed_target_redacted(attempt["error_message"])
         assert "/c/f.grib2" in attempt["error_message"]
     assert "FAKESIG0000" not in json.dumps(discovery.as_dict())
+
+
+# --- #3562: the adapter sends the one HEAD of an attempt ---
+# Contract: openspec/changes/archive/2026-12-07-bound-ifs-attempt-to-one-timeout
+
+FAKE_DATA_URL = "https://mirror.example.invalid/c/f.grib2"
+FAKE_SAS_MARKER = "?sas=FAKE-SAS-MARKER"
+
+
+class _SasFakeClient:
+    """A fake azure client: ``_apply_sas_to_urls`` adds a marker to the URL of every entry, keeping its shape."""
+
+    use_sas_token = True
+    verify = True
+    preserve_request_order = False
+
+    def __init__(self, entry: Any, session: _RecordingSession) -> None:
+        self.entry = entry
+        self.session = session
+
+    def _get_urls(self, _request: dict[str, Any], *, target: str, use_index: bool) -> Any:
+        return SimpleNamespace(urls=[self.entry], target=target)
+
+    def _apply_sas_to_urls(self, urls: list[Any]) -> list[Any]:
+        return [
+            (item[0] + FAKE_SAS_MARKER, *item[1:]) if isinstance(item, tuple) else item + FAKE_SAS_MARKER
+            for item in urls
+        ]
+
+
+@pytest.mark.parametrize(
+    ("entry", "signed_entry"),
+    [
+        pytest.param(FAKE_DATA_URL, FAKE_DATA_URL + FAKE_SAS_MARKER, id="plain-string"),
+        pytest.param((FAKE_DATA_URL, [(0, 100)]), (FAKE_DATA_URL + FAKE_SAS_MARKER, [(0, 100)]), id="url-parts-tuple"),
+    ],
+)
+def test_head_is_sent_to_the_sas_applied_url_and_its_headers_reach_multiurl(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    entry: Any,
+    signed_entry: Any,
+) -> None:
+    adapter = build_adapter(tmp_path)
+    session = _RecordingSession(headers={"Accept-Ranges": "bytes", "Server": "AmazonS3", "Content-Length": "100"})
+    calls: list[dict[str, Any]] = []
+
+    def fake_download(urls: Any, target: str, **kwargs: Any) -> int:
+        # Rule 5: the HEAD's response is closed before the transfer starts.
+        calls.append({"urls": urls, "closed": [response.closed for response in session.responses], **kwargs})
+        Path(target).write_bytes(b"GRIB sas payload")
+        return 16
+
+    monkeypatch.setattr("multiurl.download", fake_download)
+    adapter._client_for_source = lambda _source: _SasFakeClient(entry, session)  # type: ignore[method-assign]
+
+    payload = adapter._download_url("ecmwf-opendata://azure/ifs/2026050100/ifs.t00z.f000.2t.grib2", clip=False)
+
+    assert payload.content == b"GRIB sas payload"
+    assert session.heads == [
+        (
+            "https://mirror.example.invalid/c/f.grib2?sas=FAKE-SAS-MARKER",
+            {"verify": True, "timeout": adapter.config.request_timeout_seconds, "allow_redirects": True},
+        )
+    ]
+    assert len(calls) == 1
+    assert calls[0]["urls"] == [signed_entry]
+    assert calls[0]["closed"] == [True]
+    assert calls[0]["fake_headers"] == {"accept-ranges": "bytes", "server": "AmazonS3", "content-length": "100"}
+    assert calls[0]["maximum_retries"] == 1
+    assert calls[0]["retry_after"] == 0
+    assert calls[0]["timeout"] == adapter.config.request_timeout_seconds
+
+
+def test_more_than_one_url_sends_no_head_and_no_fake_headers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    adapter = build_adapter(tmp_path)
+    session = _RecordingSession()
+    calls: list[dict[str, Any]] = []
+
+    class TwoUrlClient:
+        use_sas_token = False
+        verify = True
+        preserve_request_order = False
+
+        def __init__(self) -> None:
+            self.session = session
+
+        def _get_urls(self, _request: dict[str, Any], *, target: str, use_index: bool) -> Any:
+            urls = [("https://example.test/a.grib2", [(0, 10)]), ("https://example.test/b.grib2", [(0, 10)])]
+            return SimpleNamespace(urls=urls, target=target)
+
+    def fake_download(urls: Any, target: str, **kwargs: Any) -> int:
+        calls.append({"urls": urls, **kwargs})
+        Path(target).write_bytes(b"GRIB two urls")
+        return 13
+
+    monkeypatch.setattr("multiurl.download", fake_download)
+    adapter._client_for_source = lambda _source: TwoUrlClient()  # type: ignore[method-assign]
+
+    payload = adapter._download_url("ecmwf-opendata://aws/ifs/2026050100/ifs.t00z.f000.2t.grib2", clip=False)
+
+    assert payload.content == b"GRIB two urls"
+    assert session.heads == []
+    assert len(calls) == 1
+    assert "fake_headers" not in calls[0]
+    assert calls[0]["maximum_retries"] == 1
+    assert calls[0]["retry_after"] == 0
+    assert calls[0]["timeout"] == adapter.config.request_timeout_seconds
+
+
+def test_head_connection_error_drops_signed_request_target_query(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    adapter = build_adapter(tmp_path, max_retries=0)
+    session = _RecordingSession(raised=requests.ConnectionError(SIGNED_CONNECTION_ERROR_TEXT))
+    downloads: list[Any] = []
+
+    class HeadFailingClient(_SignedUrlFakeClient):
+        def __init__(self) -> None:
+            self.session = session
+
+    monkeypatch.setattr("multiurl.download", lambda *args, **kwargs: downloads.append((args, kwargs)))
+    adapter._client_for_source = lambda _source: HeadFailingClient()  # type: ignore[method-assign]
+
+    with pytest.raises(NetworkDownloadError) as excinfo:
+        adapter._download_url("ecmwf-opendata://azure/ifs/2026050100/ifs.t00z.f000.2t.grib2", clip=False)
+
+    assert str(excinfo.value).startswith("Network error while downloading ")
+    _assert_signed_target_redacted(str(excinfo.value))
+    assert "/c/f.grib2" in str(excinfo.value)
+    assert isinstance(excinfo.value.__cause__, requests.ConnectionError)
+    assert [url for url, _kwargs in session.heads] == ["https://mirror.example.invalid/c/f.grib2"]
+    assert downloads == []

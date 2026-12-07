@@ -1316,6 +1316,27 @@ class IFSAdapter(DataSourceAdapter):
         result = client._get_urls(request, target=target, use_index=True)  # noqa: SLF001
         if client.use_sas_token:
             result.urls = client._apply_sas_to_urls(result.urls)  # noqa: SLF001
+        # #3562: multiurl swallows a failed HEAD and its downloader sends the HEAD again before a
+        # range-less GET, so a mirror whose data object does not answer cost three read timeouts per
+        # attempt. The adapter sends the one HEAD itself (an exception ends the attempt in
+        # _download_url) and hands its headers on as fake_headers, so the library sends no HEAD.
+        # An error status gives the library the empty headers of its own failed HEAD: whole-file GET.
+        # Headers belong to one URL, and multiurl shares its keyword arguments across URLs.
+        known_headers: dict[str, dict[str, str]] = {}
+        if len(result.urls) == 1:
+            entry = result.urls[0]
+            url = entry[0] if isinstance(entry, tuple) else entry
+            response = client.session.head(
+                url,
+                verify=client.verify,
+                timeout=self.config.request_timeout_seconds,
+                allow_redirects=True,
+            )
+            try:
+                headers = {name.lower(): value for name, value in response.headers.items()} if response.ok else {}
+            finally:
+                response.close()
+            known_headers["fake_headers"] = headers
         download(
             result.urls,
             target=result.target,
@@ -1324,6 +1345,7 @@ class IFSAdapter(DataSourceAdapter):
             maximum_retries=1,
             retry_after=0,
             timeout=self.config.request_timeout_seconds,
+            **known_headers,
         )
 
     def _get_ifs_parts_once(self, client: Any, data_urls: list[str], for_index: Mapping[str, Any]) -> list[Any]:

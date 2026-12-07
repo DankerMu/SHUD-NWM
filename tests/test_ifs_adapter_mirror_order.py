@@ -734,3 +734,50 @@ def test_walk_follows_a_replaced_config_that_no_longer_names_a_listed_mirror(tmp
 
     assert script.walk(3) == ["srv-b", "srv-c"]
     assert script.attempts("srv-a", 3) == 0
+
+
+# --- #3562: a listed mirror that answers only the index costs one HEAD per later file ----------------
+
+
+def _data_path(hour: int) -> str:
+    return _index_path(hour).removesuffix(".index") + ".grib2"
+
+
+def test_real_path_listed_index_only_mirror_costs_one_head_per_later_file(tmp_path: Path) -> None:
+    # Real path against 127.0.0.1 (openspec/changes/archive/2026-12-07-bound-ifs-attempt-to-one-timeout, tasks.md 2.7).
+    # srv-a answers every .index but neither HEAD nor GET of a data object; the healthy mirror is
+    # routed under the source name ecmwf, which is always walked last, so the listed srv-a is asked
+    # once for every later file. One attempt on srv-a must end at its silent HEAD.
+    hours = [0, 3, 6]
+    data_paths = tuple(_data_path(hour) for hour in hours)
+    index_only = Mirror(blob=GRIB_BLOB, silent_head_paths=data_paths, silent_paths=data_paths)
+    healthy = Mirror(blob=GRIB_BLOB)
+    try:
+        sleeps: list[float] = []
+        adapter = build_adapter(
+            tmp_path,
+            {"srv-a": index_only.base_url, "ecmwf": healthy.base_url},
+            sleeps=sleeps,
+            max_retries=1,
+        )
+        manifest = adapter.build_manifest(CYCLE, forecast_hours=hours)
+
+        outcome, elapsed = run_capped(functools.partial(adapter.download_plan, manifest), cap=30.0)
+
+        assert "error" not in outcome, repr(outcome)
+        result = outcome["value"]
+        assert [(file.status, file.source) for file in result.files] == [("downloaded", "ecmwf")] * len(hours)
+        assert sleeps == [1.0]
+        assert cooldowns() == {}
+
+        def asked(hour: int) -> list[tuple[str, str]]:
+            return [(method, path) for method, path, _range in index_only.requests if f"-{hour}h-" in path]
+
+        evidence = f"{index_only.requests} in {elapsed:.2f}s"
+        one_attempt = [("GET", _index_path(0)), ("HEAD", _data_path(0))]
+        assert asked(0) == one_attempt * (1 + adapter.config.max_retries), evidence
+        for hour in hours[1:]:
+            assert asked(hour) == [("GET", _index_path(hour)), ("HEAD", _data_path(hour))], evidence
+    finally:
+        index_only.close()
+        healthy.close()
