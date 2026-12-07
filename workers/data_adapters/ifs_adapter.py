@@ -72,9 +72,9 @@ IFS_DISCOVERY_TEXT_LIMIT = 512
 # The command no longer waits for a file (#3536): a file no mirror delivers fails at once and the
 # next timer run retries. The source policy identity still carries "max_wait_seconds" at the value
 # production has always written, because that identity is hashed into the raw manifest
-# (source_object_identity.manifest_digest), the node-27 runner rewrites the manifest of the latest
-# complete cycle on every tick, and canonical / forcing lineage compare it as a whole: dropping or
-# changing the entry would make that cycle's products stop matching. Removing it needs its own rollout.
+# (source_object_identity.manifest_digest) and canonical / forcing lineage compare it as a whole. Automatic
+# passes leave a complete cycle's manifest alone (#3566, #3551); an explicit run of one after a policy change
+# fetches the cycle again and writes the new identity, so its products stop matching. Removing it needs its own rollout.
 IFS_SOURCE_POLICY_MAX_WAIT_SECONDS = 14400.0
 
 # Process-local per-source rate-limit cooldown table: source -> clock() epoch until
@@ -682,14 +682,29 @@ class IFSAdapter(DataSourceAdapter):
             metadata=metadata,
         )
 
-        try:
-            self.object_store.write_bytes_atomic(
-                manifest_key,
-                json.dumps(manifest.as_dict(), indent=2, sort_keys=True).encode("utf-8"),
-            )
-        except (OSError, ObjectStoreError, ValueError):
-            LOGGER.exception("Failed to persist IFS manifest for %s", compact_cycle)
-            raise
+        # #3551: a raw_complete cycle keeps the manifest it completed with; download_plan trusts the files
+        # on disk only against that one. Any other row, or no object, or a failed check: write as before.
+        existing_cycle = self._get_cycle(parsed_cycle_time)
+        keep_stored_manifest = False
+        if (
+            existing_cycle is not None
+            and existing_cycle.get("status") == "raw_complete"
+            and existing_cycle.get("manifest_uri") == manifest.manifest_uri
+        ):
+            try:
+                keep_stored_manifest = self.object_store.exists(manifest_key)
+            except (OSError, ObjectStoreError, ValueError):
+                LOGGER.warning("Could not check the stored IFS manifest for %s", compact_cycle, exc_info=True)
+
+        if not keep_stored_manifest:
+            try:
+                self.object_store.write_bytes_atomic(
+                    manifest_key,
+                    json.dumps(manifest.as_dict(), indent=2, sort_keys=True).encode("utf-8"),
+                )
+            except (OSError, ObjectStoreError, ValueError):
+                LOGGER.exception("Failed to persist IFS manifest for %s", compact_cycle)
+                raise
 
         if self.repository is not None:
             try:
@@ -1471,6 +1486,15 @@ class IFSAdapter(DataSourceAdapter):
         hours = self._manifest_forecast_hours(manifest)
         manifest.metadata["source_object_identity"] = self.source_object_identity(manifest.cycle_time, hours)
         if manifest.manifest_uri is None:
+            return
+        # #3551: no write when the stored manifest already carries this identity (compared by digest only).
+        try:
+            stored_identity = self.load_manifest(manifest.manifest_uri).metadata.get("source_object_identity")
+        except IFSAdapterError:
+            stored_identity = None
+        if isinstance(stored_identity, Mapping) and _stable_digest(stored_identity) == _stable_digest(
+            manifest.metadata["source_object_identity"]
+        ):
             return
         try:
             self.object_store.write_bytes_atomic(

@@ -646,8 +646,8 @@ def test_token_request_error_is_retried_then_the_next_mirror_without_cooldown(
 # (IFSAdapter(config=IFSAdapterConfig(workspace_root=<empty dir>)) for cycle 2026120612:
 #  _stable_digest(source_policy_identity(cycle)) and build_manifest(cycle)'s
 #  metadata["source_object_identity"]["manifest_digest"]).
-# A changed literal is a rollout decision, whichever identity field moved it: the runner rewrites
-# the manifest of the latest complete cycle on every tick, and canonical / forcing lineage compare it.
+# A changed literal is a rollout decision, whichever identity field moved it: lineage compares it, and an explicit
+# run of a complete cycle after a policy change fetches it again and writes the new identity (automatic passes don't).
 IDENTITY_CYCLE = "2026120612"
 SOURCE_POLICY_DIGEST = "303d9d3fd5847faa5492567fccd1f0963505ad15c7df80f2527f9a5e4ad31901"
 MANIFEST_DIGEST = "12a89b09ac557799efcba2b87108effe5161c4d4c77cb99f2767f5e258c5ddf4"

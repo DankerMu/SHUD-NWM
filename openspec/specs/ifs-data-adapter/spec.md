@@ -67,6 +67,8 @@ AND 不在 `met.forecast_cycle` 中创建记录
 
 为已发现的周期构建 GRIB2 文件下载清单。
 
+`build_manifest` SHALL 把清单持久化到 `raw/IFS/{compact_cycle}/manifest.json`，但有一种情形例外：周期在 `met.forecast_cycle` 里的状态正是 `raw_complete`、该行记录的 `manifest_uri` 就是这份清单的 URI、且该对象存在时，`build_manifest` SHALL NOT 覆盖已存的清单——它记录着周期完成时每个 raw 文件的校验和，是「幂等下载」判断文件是否可信的依据。此时 `build_manifest` 仍返回按当前配置构建的清单，并照常登记周期行。
+
 #### Scenario: 00/12 周期清单（168h）
 
 WHEN 调用 `build_manifest(cycle_time="2026-05-01T00:00:00Z")`
@@ -86,7 +88,16 @@ AND manifest metadata 包含 `"max_lead_hours": 144`
 WHEN 调用 `build_manifest(cycle_time=..., forecast_hours=[0, 3, 6])`
 THEN 清单仅包含指定的 3 个时间步
 
----
+#### Scenario: 已完成周期的清单不被覆盖
+
+WHEN 对一个状态为 `raw_complete`、清单已存在的周期调用 `build_manifest`
+THEN 已存的 `manifest.json` 不被替换
+AND 返回的清单按当前配置构建
+
+#### Scenario: 未完成周期的清单照常持久化
+
+WHEN 对一个新周期，或状态不是 `raw_complete` 的周期调用 `build_manifest`
+THEN 清单写入 `raw/IFS/{compact_cycle}/manifest.json`，已存在时被替换
 
 ### Requirement: IFS GRIB2 下载
 
@@ -118,6 +129,20 @@ AND 已落盘的文件保留，下一次运行按「未完成的 IFS 下载趟�
 
 WHEN 调用 `download_plan` 且所有文件已存在且校验和匹配
 THEN 返回 `status="already_done"`，不重复下载
+AND 对已 `raw_complete` 的周期，校验和以本次命令之前已存的清单所记录的为准
+AND 已存清单的内容没有变化时不重写清单文件
+
+#### Scenario: 已完成周期的文件被改动
+
+WHEN 一个 `raw_complete` 周期的某个 raw 文件在完成之后被换成别的字节（大小相同也一样），并再次执行下载命令
+THEN 该文件不被信任并重新下载，其余文件不重复下载
+AND 清单更新为落盘字节的校验和
+
+#### Scenario: 策略变化后重跑已完成周期
+
+WHEN 当前的 source policy 与一个 `raw_complete` 周期已存清单里的不同，并对该周期执行下载命令
+THEN 该周期的文件都不被信任，全部重新下载
+AND 清单按新的 policy 写入，再次执行时返回 `status="already_done"`
 
 #### Scenario: 下载重试
 
