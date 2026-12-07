@@ -1842,3 +1842,55 @@ def test_head_connection_error_drops_signed_request_target_query(
     assert isinstance(excinfo.value.__cause__, requests.ConnectionError)
     assert [url for url, _kwargs in session.heads] == ["https://mirror.example.invalid/c/f.grib2"]
     assert downloads == []
+
+
+# --- #3565: every multiurl.download call passes the silent progress bar ---
+# Contract: openspec/changes/archive/2026-12-07-silence-ifs-download-progress-bar
+# (proposal.md rule 1, tasks.md 2.4).
+# The several-URLs case pins that the keyword is passed; it does not show silence (the library's outer
+# MultiDownloader is built without the keyword arguments and still writes a "<multiple>" bar line).
+
+
+@pytest.mark.parametrize(
+    "urls",
+    [
+        # The shape of the retry-cap fake (one URL: the only shape production reaches) ...
+        pytest.param(["https://example.test/file.grib2"], id="one-url"),
+        # ... and of #3562's several-URLs fake client (no HEAD, no fake_headers).
+        pytest.param(
+            [("https://example.test/a.grib2", [(0, 10)]), ("https://example.test/b.grib2", [(0, 10)])],
+            id="several-urls",
+        ),
+    ],
+)
+def test_multiurl_download_is_called_with_the_silent_progress_bar(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, urls: list[Any]
+) -> None:
+    adapter = build_adapter(tmp_path)
+    calls: list[dict[str, Any]] = []
+
+    class FakeClient:
+        use_sas_token = False
+        verify = True
+        preserve_request_order = False
+
+        def __init__(self) -> None:
+            self.session = _RecordingSession()
+
+        def _get_urls(self, _request: dict[str, Any], *, target: str, use_index: bool) -> Any:
+            return SimpleNamespace(urls=list(urls), target=target)
+
+    def fake_download(_urls: Any, target: str, **kwargs: Any) -> int:
+        calls.append(kwargs)
+        Path(target).write_bytes(b"GRIB silent bar")
+        return 15
+
+    monkeypatch.setattr("multiurl.download", fake_download)
+    adapter._client_for_source = lambda _source: FakeClient()  # type: ignore[method-assign]
+
+    payload = adapter._download_url("ecmwf-opendata://aws/ifs/2026050100/ifs.t00z.f000.2t.grib2", clip=False)
+
+    assert payload.content == b"GRIB silent bar"
+    assert len(calls) == 1
+    assert "progress_bar" in calls[0], sorted(calls[0])
+    assert calls[0]["progress_bar"] is getattr(ifs_module, "_SilentProgressBar", None)

@@ -689,3 +689,153 @@ def test_head_404_and_whole_file_get_404_is_unavailable(tmp_path: Path, mirrors:
 
     assert isinstance(outcome.get("error"), FileUnavailableError), repr(outcome)
     assert mirror.data_gets() == [None], repr(mirror.requests)
+
+
+# --- #3565: the IFS download writes no progress bar to stderr ------------------------------------------
+# Contract: openspec/changes/archive/2026-12-07-silence-ifs-download-progress-bar
+# (proposal.md rules 1-3, tasks.md 2.1-2.3).
+# multiurl's default bar is a tqdm bar written to stderr, described by the basename of the data URL; on
+# the azure mirror that URL carries the SAS query, and the line (it starts with the file name) is not
+# recognised by the runner's redaction. The token here is fake and every request stays on 127.0.0.1.
+
+runner = importlib.import_module("scripts.node27_download_cycles")
+RateLimitedError = ifs_module.RateLimitedError
+FAKE_SIG = "FAKE-SIG-3565"
+FAKE_SAS_QUERY = f"sv=2021&sr=c&sig={FAKE_SIG}"
+SAS_QUERY_PIECES = (FAKE_SIG, "sig=", "sv=2021", "sr=c")
+PROGRESS_MARK = "%|"
+
+
+def _entry_url(entry: Any) -> str:
+    return entry[0] if isinstance(entry, tuple) else entry
+
+
+def route_sas_sources(adapter: IFSAdapter, routes: dict[str, str]) -> list[Any]:
+    """``route_sources`` with the SAS shape of the azure mirror: a fake query on every data URL.
+
+    The client is built for the local mirror (no token request leaves the process); ``use_sas_token``
+    and ``_apply_sas_to_urls`` are set on it as the adapter reads them. Returns the list of entries the
+    adapter hands on to ``multiurl.download`` (filled when the call happens).
+    """
+    factory = adapter._client_for_source
+    signed: list[Any] = []
+
+    def apply_fake_sas(urls: list[Any]) -> list[Any]:
+        updated = [
+            (f"{entry[0]}?{FAKE_SAS_QUERY}", *entry[1:]) if isinstance(entry, tuple) else f"{entry}?{FAKE_SAS_QUERY}"
+            for entry in urls
+        ]
+        signed.extend(updated)
+        return updated
+
+    def sas_client(source: str) -> Any:
+        client = factory(routes[source])
+        client.use_sas_token = True
+        client._apply_sas_to_urls = apply_fake_sas
+        return client
+
+    adapter._client_for_source = sas_client  # type: ignore[method-assign]
+    return signed
+
+
+def refused_base_url() -> str:
+    """A 127.0.0.1 port nothing listens on: the connection is refused."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    return f"http://127.0.0.1:{port}"
+
+
+def download_sas_shaped(tmp_path: Path, mirror: Mirror, capfd: pytest.CaptureFixture[str]) -> tuple[Any, str, str]:
+    """A successful real-path download of the SAS-shaped single-range URL; returns (payload, stdout, stderr)."""
+    adapter = build_adapter(tmp_path)
+    signed = route_sas_sources(adapter, {"srv-a": mirror.base_url})
+    capfd.readouterr()
+
+    outcome, _elapsed = run_capped(lambda: adapter._download_url(SINGLE_RANGE_URL, clip=False))
+
+    out, err = capfd.readouterr()
+    assert "error" not in outcome, repr(outcome)
+    # The URL handed to multiurl did carry the fake query, so its absence from stderr means something.
+    assert [_entry_url(entry) for entry in signed] == [f"{mirror.base_url}{DATA_PATH}?{FAKE_SAS_QUERY}"]
+    assert mirror.data_gets() == [FIRST_RANGE]
+    return outcome["value"], out, err
+
+
+def runner_summary_json(stderr: str) -> str:
+    """The stderr as the node-27 runner stores it: ``_bounded_text`` -> ``SourceDownloadResult.as_dict``."""
+    result = runner.SourceDownloadResult(
+        source="IFS",
+        cycle_time="2026120600",
+        status="downloaded",
+        return_code=0,
+        command=runner._download_command("IFS", "2026120600"),
+        result=None,
+        stdout_tail=runner._bounded_text(""),
+        stderr_tail=runner._bounded_text(stderr),
+    )
+    return json.dumps(result.as_dict())
+
+
+def test_sas_shaped_download_writes_no_progress_bar_and_no_query_to_stderr(
+    tmp_path: Path, mirrors: Callable[..., Mirror], capfd: pytest.CaptureFixture[str]
+) -> None:
+    mirror = mirrors()
+
+    payload, out, err = download_sas_shaped(tmp_path, mirror, capfd)
+
+    assert payload.content == BLOB[0:100]
+    assert payload.checksum == sha256_bytes(BLOB[0:100])
+    for piece in SAS_QUERY_PIECES:
+        assert piece not in err, err
+    assert PROGRESS_MARK not in err, err
+    assert out == ""
+
+
+def test_runner_summary_of_a_sas_shaped_download_carries_no_signature(
+    tmp_path: Path, mirrors: Callable[..., Mirror], capfd: pytest.CaptureFixture[str]
+) -> None:
+    # #3565: the runner's redaction does NOT remove a line of the default bar's shape (it starts with the
+    # file name, and "sig" is not a sensitive key name), which is why the bar is silenced at the source.
+    # If a change to packages/common/redaction.py starts catching this line, this assertion fails: update
+    # the comment and the assertion, the source-side silence stays.
+    bar_line = f"f.grib2?{FAKE_SAS_QUERY}:   0%|          | 0.00/100 [00:00<?, ?B/s]"
+    assert FAKE_SIG in runner_summary_json(bar_line)
+
+    _payload, _out, err = download_sas_shaped(tmp_path, mirrors(), capfd)
+
+    assert FAKE_SIG not in runner_summary_json(err)
+
+
+def test_sas_shaped_rate_limited_transfer_writes_no_progress_bar(
+    tmp_path: Path, mirrors: Callable[..., Mirror], capfd: pytest.CaptureFixture[str]
+) -> None:
+    # HEAD answers 200, the data GET 503: the library has created its bar before the transfer fails.
+    mirror = mirrors(answers={".grib2": Answer(503)})
+    adapter = build_adapter(tmp_path)
+    signed = route_sas_sources(adapter, {"srv-a": mirror.base_url})
+    capfd.readouterr()
+
+    outcome, _elapsed = run_capped(lambda: adapter._download_url(SINGLE_RANGE_URL, clip=False))
+
+    _out, err = capfd.readouterr()
+    assert isinstance(outcome.get("error"), RateLimitedError), repr(outcome)
+    assert [_entry_url(entry) for entry in signed] == [f"{mirror.base_url}{DATA_PATH}?{FAKE_SAS_QUERY}"]
+    assert mirror.data_heads() == 1, repr(mirror.requests)
+    assert mirror.data_gets() == [FIRST_RANGE], repr(mirror.requests)
+    assert ifs_module._IFS_SOURCE_COOLDOWN_UNTIL == {}
+    # Tracebacks and the library's own error log line are #3547's; only the bar is asserted on here.
+    assert PROGRESS_MARK not in err, err
+
+
+def test_refused_sas_shaped_probe_writes_no_progress_bar(tmp_path: Path, capfd: pytest.CaptureFixture[str]) -> None:
+    # Control: since #3562 the .index GET fails before the library is called, before and after #3565.
+    adapter = build_adapter(tmp_path)
+    route_sas_sources(adapter, {"srv-a": refused_base_url()})
+    capfd.readouterr()
+
+    outcome, _elapsed = run_capped(lambda: adapter._url_exists(SINGLE_RANGE_URL))
+
+    _out, err = capfd.readouterr()
+    assert isinstance(outcome.get("error"), NetworkDownloadError), repr(outcome)
+    assert PROGRESS_MARK not in err, err
