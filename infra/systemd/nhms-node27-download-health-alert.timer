@@ -1,0 +1,14 @@
+[Unit]
+Description=Run NHMS node-27 raw download health alert every 30 minutes
+
+[Timer]
+# #3534: 30 min against a 90 min run maximum and cycle deadlines in hours; the
+# probe dedups per breach with a 6 h re-alert, so cadence is not the mail-volume
+# bound. :10/:40 keeps it off the frontier lane (:00/:30) and the parse lane
+# (:15/:45).
+OnCalendar=*:10/30
+Persistent=true
+Unit=nhms-node27-download-health-alert.service
+
+[Install]
+WantedBy=timers.target

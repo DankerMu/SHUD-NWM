@@ -1,0 +1,212 @@
+**分册：下载健康告警**
+
+本页是当前生产值守手册的 §14 分册（#3534 新增）。
+索引与全部分册入口见 [`../current-production-ops.md`](../current-production-ops.md)。
+
+## 14. 下载健康告警（download health alert）
+
+2026-12-06 `nhms-node27-download@IFS.service` 在一条不再发数据的连接上以 `activating` 状态停了
+5 小时 45 分钟，**没有任何告警**：下载 unit 是不带启动超时、不挂 `OnFailure=` 的 oneshot；
+`activating` 不是 `failed`；§10 前沿车道的停摆时钟会被另一个源的进展重置；§11 覆盖车道与 §13
+解析车道看的是别的东西。那次停摆是碰巧被人看到的。#3531 去掉了那个成因，但换一种成因的下一次
+停摆照样无声。`nhms-node27-download-health-alert.timer`（每 30 分钟，`:10` / `:40`，
+`scripts/node27_download_health_alert.py`）补的就是这个探测器。
+
+探针只读：只执行 `systemctl --user show`，不改任何 unit 的状态；不在 object-store 根下写任何东西；
+不连数据库；自己没有发信代码。它唯一写的是自己的状态文件（连同旁边的锁文件 `<path>.lock` 和原子替换
+用的临时文件）。
+
+### 14.1 判据
+
+每个源（默认 `GFS`、`IFS`）各查两项，任一成立即 breach：
+
+- **(A) 运行过久 `run_too_long:<SRC>`**：`nhms-node27-download@<SRC>.service` 处于运行态
+  （`activating` / `active` / `deactivating` / `reloading`），且本次运行已持续 ≥ 上限（默认 90 分钟）。
+  运行起点取 unit 的 `InactiveExitTimestampMonotonic`（oneshot 没有 `ActiveEnterTimestamp`），
+  与单调时钟的当前值相减。**不问原因**：只要超过上限就是 breach（见 §14.3 的两种"慢但在走"）。
+  unit 为 `inactive` 或 `failed` 时 (A) 通过——下载失败是 runner 的正常重试路径，真正要紧的
+  "cycle 没到"由 (B) 负责。
+- **(B) 到期 cycle 未齐 `cycle_incomplete:<SRC>:<YYYYMMDDHH>`**：**到期 cycle** 是允许小时
+  （`NHMS_NODE27_DOWNLOAD_ALLOWED_CYCLE_HOURS_UTC`）上满足 `cycle 时刻 + 期限 ≤ 现在` 的最新一个
+  cycle（期限默认 GFS 10 h、IFS 12 h）。它的就绪判定与 scheduler、下载 runner 用的是同一条
+  （`nfs_raw_manifest_readiness`，参数与 runner 的 `_raw_cycle_readiness` 相同）。只要状态不是
+  `ready`——没有 manifest、manifest 里的文件缺失或为空、object-store 根不存在或不可读——就是 breach。
+  只看这一个 cycle；还没到期限的更新 cycle 不查。
+- **看不见 ≠ 正常**：`systemctl` 失败 / 超时 / 返回不可用的结果、下载 unit 未加载
+  （`LoadState` 不是 `loaded`）、配置或下载 env 文件读不成、就绪判定抛异常、状态文件损坏或写不了
+  ——一律**退 2**，不报 OK，状态文件不动。
+
+**去重**：状态文件按 breach key 各存一条 `{first_observed_at, last_alerted_at}`。breach 第一次
+出现时退 1（发信）；持续期间每个重告间隔（默认 6 h）至多再退 1 一次，其间退 0 并在 `VERDICT`
+里标 `suppressed=`；breach 消失即删条目，再出现立刻告警。(B) 的 key 带 cycle，到期 cycle 换到
+下一个时旧 key 删除、新 key 另算。
+
+**退出码**：
+
+| 情况 | 退出码 | 状态文件 |
+|---|---|---|
+| 配置错误、状态文件错误（读不了 / 损坏 / 锁文件打不开 / 写失败）、任何"看不见" | 2 | 不写 |
+| 否则，至少有一条到期该告警的 breach | 1 | 写 |
+| 否则（没有 breach，或 breach 都在重告间隔内） | 0 | 写 |
+
+另一个实例持锁 → 打一行说明、退 0（跳过一个 tick 不是告警）。**退 2 每个 tick 都发信、不去重**
+（与 §11、§13 同口径：坏掉的观察者本身就是要人处理的事）。object-store 根不可读之所以是带去重的
+(B) breach 而不是退 2，是因为那是探针**看到了**的东西。同一趟里既有 breach 又有"看不见"时退 2，
+报告里仍列出 breach。
+
+### 14.2 邮件怎么读
+
+告警就是非零退出：unit 挂 `OnFailure=nhms-node27-unit-failure-alert@%n.service`，handler 邮寄
+`journalctl -n 30`。stdout / stderr **留在 journal**，报告至多 24 行，`VERDICT` 块在最后：
+
+```text
+download-health: source=IFS check=run state=activating run_minutes=345 max_minutes=90 result=BREACH
+download-health: source=IFS check=cycle cycle=2026120600 deadline_hours=12 readiness=missing reason=manifest_not_found result=BREACH
+download-health: source=GFS check=run state=inactive result=ok
+download-health: source=GFS check=cycle cycle=2026120612 deadline_hours=10 readiness=ready result=ok
+VERDICT: FAIL breaching=run_too_long:IFS,cycle_incomplete:IFS:2026120600 due=run_too_long:IFS,cycle_incomplete:IFS:2026120600
+VERDICT: runbook=docs/runbooks/production-ops/download-health-alert.md
+```
+
+- `breaching=` 是当前全部 breach，`due=` 是本次触发发信的那些（其余在重告间隔内）。
+- `VERDICT: OK`：没有 breach。`VERDICT: OK suppressed=<keys> realert_hours=<n>`：有 breach，但都在
+  重告间隔内（这种 tick 不发信，只在 journal 里）。
+- `VERDICT: ERROR code=<CODE> …`：退 2。`CODE` 为 `CONFIG`（某个值非法：探针自己的旋钮，或下载
+  env 文件里的允许小时 / 启动延迟取值）、`DOWNLOAD_ENV`（下载 env 文件读不了，或需要的 key 缺失 /
+  写法不规范）、`STATE`（状态文件 / 锁）、`SYSTEMCTL`（查不到 unit 状态）、`READINESS`
+  （就绪判定抛异常），后面带出问题的 key、unit 或路径和一个 `reason=`。同一趟里还有 breach 时，
+  多一行 `VERDICT: breaching=…`，对应的检查行标 `result=ERROR`：
+
+  ```text
+  download-health: source=GFS check=run reason=load_state:not-found result=ERROR
+  download-health: source=GFS check=cycle cycle=2026120612 deadline_hours=10 readiness=ready result=ok
+  download-health: source=IFS check=run state=activating run_minutes=345 max_minutes=90 result=BREACH
+  download-health: source=IFS check=cycle cycle=2026120612 deadline_hours=12 readiness=ready result=ok
+  VERDICT: ERROR code=SYSTEMCTL unit=nhms-node27-download@GFS.service reason=load_state:not-found
+  VERDICT: breaching=run_too_long:IFS
+  VERDICT: runbook=docs/runbooks/production-ops/download-health-alert.md
+  ```
+
+  配置类错误发生在任何检查之前，只有两行（例：`VERDICT: ERROR code=CONFIG
+  key=NHMS_DOWNLOAD_HEALTH_REALERT_HOURS reason=not_finite` 加 runbook 行）。
+- 另一个实例持锁时只有一行 `download-health: another pass holds the lock; tick skipped`，退 0。
+- 报告只打印 unit 状态、数字、cycle 编号、就绪判定的 `status` / `reason`、异常类名和运维配置的
+  路径；**不打印**下载 env 文件的任何一行，也不打印异常消息。
+
+### 14.3 处置
+
+**`run_too_long:<SRC>`**——先分清"卡死"还是"慢但在走"：
+
+```bash
+systemctl --user show nhms-node27-download@<SRC>.service -p ActiveState,SubState,InactiveExitTimestamp --no-pager
+tail -n 40 /home/nwm/node27-download-logs/download-<gfs|ifs>.log
+ls -lt /home/ghdc/nwm/object-store/raw/<gfs|IFS>/<cycle>/ | head
+```
+
+raw 目录用的是存储名：GFS 是小写 `raw/gfs/`，IFS 是大写 `raw/IFS/`；日志文件名两个源都是小写。
+
+- 日志和 raw 目录在最近几分钟内还有新文件 → 慢但在走，不用动；这封信的意思只是"这一趟超过了
+  上限"。上限是 owner 定的 90 分钟：2026-11-25 … 12-07 的 24 次真实 IFS 下载里有 2 次超过 90
+  分钟并正常结束（131.0、150.4 分钟），GFS 24 次里有 1 次（118.5 分钟）；这些都早于 #3531 / #3536 /
+  #3535 上线。反复收到这类信且每次都正常结束，就该重测运行时长再调 §14.4 的上限，而不是忽略。
+- **GFS 在等上游**：GFS adapter 对未发布的文件仍会在命令内轮询（最长到它自己的
+  `max_wait_seconds`），NOMADS 发布晚时一趟可以合法地超过上限。日志里是成串的等待 / 重试行、
+  没有报错，就是这种情况。（IFS 没有这种等待：#3536 之后所有镜像都没有文件时命令立刻失败，由
+  下一个 timer tick 重试。）
+- 日志长时间没有新行、raw 目录没有新文件 → 卡死。**重启下载 unit 是生产动作，先得到 owner 的
+  放行**；本探针不做任何自愈。记下 `InactiveExitTimestamp` 与日志最后几行
+  再处理。
+
+**`cycle_incomplete:<SRC>:<cycle>`**——到期 cycle 的原始数据没齐：
+
+```bash
+ls /home/ghdc/nwm/object-store/raw/<gfs|IFS>/<cycle>/ | wc -l
+systemctl --user list-timers 'nhms-node27-download@*' --no-pager
+tail -n 60 /home/nwm/node27-download-logs/download-<gfs|ifs>.log
+```
+
+- `readiness=missing reason=manifest_not_found`：这一 cycle 的下载还没开始或没写出 manifest。看
+  下载 timer 是否在跑、上一趟的退出码与日志。
+- manifest 在、文件缺（`raw_files_missing` 一类）：下载中断或还在补。#3533 之后未完成的一趟保留
+  已落盘文件，下一趟只下剩余的；连续几趟都卡在同一个文件上时看日志里的错误码
+  （`HTTP_404` = 上游还没发布，`RATE_LIMITED`，`NETWORK_ERROR`）。
+- object-store 根不存在 / 不可读：两个源会同时 breach，先查 NFS 挂载（`findmnt -T /home/ghdc/nwm/object-store`）。
+- **runner 本来就不会去下到期 cycle 的三种情况**，(B) 会照样发信，属预期：
+  1. 用 `NODE27_DOWNLOAD_CYCLE_TIME` 显式回补某个 cycle 期间；
+  2. `NODE27_DOWNLOAD_CONTINUITY_START_TIME` 晚于到期 cycle；
+  3. 某个源被从 `NHMS_NODE27_DOWNLOAD_SOURCES` 里拿掉（此时把它也从本探针的
+     `NHMS_DOWNLOAD_HEALTH_SOURCES` 里拿掉）。
+- 有意暂停下载 timer 时，(A) 不会响；到下一个期限 (B) 会响一次，之后按重告间隔。
+- **盲区**：(B) 只看最新的到期 cycle。runner 先下最新的 cycle、再补最老的未完成 cycle，所以一个
+  始终下不齐的旧 cycle 只在它还是"最新到期 cycle"的那段时间（至多一个 cycle 间隔）里告警，之后
+  无声。旧 cycle 的缺口看 §11 覆盖车道。
+
+**`VERDICT: ERROR`**：
+
+| code | 含义 | 先看 |
+|---|---|---|
+| `SYSTEMCTL` | `systemctl --user show` 失败 / 超时 / unit 未加载 / 返回的状态或时间戳不可用 | `systemctl --user status nhms-node27-download@<SRC>.service`；user manager 是否在（`loginctl show-user nwm -p Linger`） |
+| `DOWNLOAD_ENV` | 下载 env 文件不存在，或需要的 key 缺失 / 重复 / 形状不规范（`reason=missing_or_empty` / `assigned_twice` / `not_a_plain_assignment` / `value_shape`，带 `line=<行号>`） | 报告里点名的 key。探针只认从行首开始的 `KEY=value`，值只能由字母、数字和 `_ . / : , @ % + -` 组成；带引号、`export`、行首空白、`$` 的写法一律拒绝（shell 与探针可能读出不同的值） |
+| `CONFIG` | 报告里点名的 key 取值非法：探针自己的旋钮（§14.4）；下载 env 文件里的 `NHMS_NODE27_DOWNLOAD_ALLOWED_CYCLE_HOURS_UTC`（`reason=not_utc_hours`）或 `NODE27_DOWNLOAD_CYCLE_DELAY_HOURS[_<SRC>]`（`reason=not_hours_in_0_72`）；或某个源的期限不晚于 runner 的启动延迟（`reason=deadline_not_after_delay`，那样 (B) 每个 cycle 都会响） | 看 `key=` 属于哪个文件再改：探针旋钮见 §14.4，后两类改的是下载 env 文件或期限 |
+| `STATE` | 状态文件损坏、锁文件打不开或状态写失败 | 状态文件不会被自动重建：看过内容后手工移走，下一趟从空状态开始（当前 breach 会重发一次） |
+| `READINESS` | 就绪判定**抛了异常**（`reason=` 是异常类名）。object-store 上的权限 / I/O 错误不走这里——就绪判定把它们报成 `invalid`，那是 (B) breach；走到这里的是判定代码本身导入失败或出错（例如部署 checkout 不完整、`.venv` 缺依赖） | 探针只打印异常类名，手跑得到的信息与邮件相同。要看完整 traceback，在部署 checkout 里先直接导入判定模块：`cd /home/nwm/NWM && PYTHONPATH=/home/nwm/NWM .venv/bin/python -c "import services.orchestrator.source_cycle_raw_manifest"`。导入成功说明是判定在运行时抛的异常：用报告里那一行的 source 与 cycle 直接调用它（只读），例如 `PYTHONPATH=/home/nwm/NWM .venv/bin/python -c "from datetime import UTC, datetime; from pathlib import Path; from services.orchestrator.source_cycle_raw_manifest import nfs_raw_manifest_readiness as f; print(f(source_id='IFS', cycle_time=datetime(2026, 12, 6, 0, tzinfo=UTC), object_store_root=Path('/home/ghdc/nwm/object-store'), object_store_prefix='<下载 env 里的 OBJECT_STORE_PREFIX>'))"` |
+
+### 14.4 旋钮
+
+全部可选，写在 `infra/env/node27-download-health-alert.env`（unit 以 `-` 前缀读取，文件不存在即
+全默认；模板 `infra/env/node27-download-health-alert.example`）：
+
+| env | 默认 | 约束 |
+|---|---|---|
+| `NHMS_DOWNLOAD_HEALTH_RUN_MAX_MINUTES`、`…_GFS` / `…_IFS` | 90 | 有限数，≥ 0；按源的 key 优先。0 = 任何运行中的 unit 都 breach（仅手跑 receipt 用） |
+| `NHMS_DOWNLOAD_HEALTH_CYCLE_DEADLINE_HOURS_GFS` / `_IFS` | 10 / 12 | 有限数，> 0，≤ 72；必须晚于 runner 对该源的启动延迟 |
+| `NHMS_DOWNLOAD_HEALTH_REALERT_HOURS` | 6 | 有限数，> 0 |
+| `NHMS_DOWNLOAD_HEALTH_SOURCES` | `GFS,IFS` | 只能是 `GFS`、`IFS`，至少一个 |
+| `NHMS_DOWNLOAD_HEALTH_STATE_PATH` | `/home/nwm/node27-download-health-alert/state.json` | 绝对路径；锁文件为 `<path>.lock` |
+| `NHMS_DOWNLOAD_HEALTH_DOWNLOAD_ENV_FILE` | `/home/nwm/NWM/infra/env/node27-download.env` | 绝对路径 |
+| `NHMS_DOWNLOAD_HEALTH_SYSTEMCTL` | `/usr/bin/systemctl` | 绝对路径 |
+
+**下载 env 文件里有下载角色的数据库 URL，所以它不交给探针进程**：unit 没有为它写
+`EnvironmentFile=`，脚本把它当文本读，只留下这几个 key 的赋值：`OBJECT_STORE_ROOT`、
+`OBJECT_STORE_PREFIX`、`NHMS_NODE27_DOWNLOAD_ALLOWED_CYCLE_HOURS_UTC`、
+`NODE27_DOWNLOAD_CYCLE_DELAY_HOURS` 与 `NODE27_DOWNLOAD_CYCLE_DELAY_HOURS_<SRC>`。其余各行不进入
+进程环境、状态文件和输出。
+
+### 14.5 安装（部署步骤，#3534 的 PR 不做）
+
+装 unit 与启用 timer 是生产动作，**需要 owner 放行**，并且启用请求要附一份 #3531 / #3536 / #3535
+上线之后重新量的下载运行时长（§14.3 里的数字都早于这三项）。
+
+**不要手工 `start` 这个 unit 来验证接线**：它挂着 `OnFailure=`，一旦退非零就会发真邮件。验证用
+手跑脚本、状态路径指到临时目录：
+
+```bash
+ssh -p 32099 nwm@210.77.77.27
+cd /home/nwm/NWM
+mkdir -p /home/nwm/tmp/dlh-receipt
+NHMS_DOWNLOAD_HEALTH_STATE_PATH=/home/nwm/tmp/dlh-receipt/state.json \
+  PYTHONPATH=/home/nwm/NWM .venv/bin/python scripts/node27_download_health_alert.py; echo "rc=$?"
+```
+
+预期 `VERDICT: OK`、`rc=0`（有下载正在进行且已超过上限、或到期 cycle 确实未齐时，按 §14.3 读）。
+手跑不经过 unit，不触发 handler，不发信。确认无误后安装并启用：
+
+```bash
+install -m 644 infra/systemd/nhms-node27-download-health-alert.service ~/.config/systemd/user/
+install -m 644 infra/systemd/nhms-node27-download-health-alert.timer   ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemd-analyze --user verify nhms-node27-download-health-alert.service
+systemctl --user enable --now nhms-node27-download-health-alert.timer
+systemctl --user list-timers 'nhms-node27-download-health-alert.timer' --no-pager
+```
+
+timer 的第一次触发就是第一次真实运行；之后看 `journalctl --user -u
+nhms-node27-download-health-alert.service -n 30 --no-pager`。
+
+停用：
+
+```bash
+systemctl --user disable --now nhms-node27-download-health-alert.timer
+```
+
+状态文件可以留着；再次启用时，仍然存在的 breach 按各自的 `last_alerted_at` 继续去重。

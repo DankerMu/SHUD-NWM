@@ -1,0 +1,109 @@
+## ADDED Requirements
+
+### Requirement: node-27 SHALL alert when a raw download runs too long or a due raw cycle is incomplete
+
+A read-only probe on node-27 SHALL check, for each configured download source (GFS, IFS), (A) whether the source's download unit has been in a running state for at least a configured maximum (default 90 minutes), whatever the reason for the long run, and (B) whether the newest raw cycle whose deadline has passed — cycle time plus a per-source number of hours, default 10 for GFS and 12 for IFS — is ready by the same raw-manifest readiness rule the scheduler and the download runner use. Either condition is a breach. A unit that is inactive or failed is not a breach of (A). The probe SHALL signal a breach by a non-zero exit so that the existing unit-failure handler mails its report, and the report SHALL end with a verdict block that names the breaches.
+
+The probe SHALL NOT change the state of any unit, SHALL NOT write under the object-store root, and SHALL NOT open a database connection.
+
+#### Scenario: Download unit stuck in a running state
+
+- **GIVEN** the IFS download unit has been `activating` for 345 minutes, the maximum is 90, the GFS download unit is inactive and both due raw cycles are ready
+- **WHEN** the probe runs
+- **THEN** it exits non-zero within that one pass, and the report names IFS, the run time and the maximum, and marks GFS as ok
+
+#### Scenario: Run within the maximum
+
+- **GIVEN** a download unit that has been running for less than the maximum
+- **WHEN** the probe runs
+- **THEN** that check passes
+
+#### Scenario: Failed unit
+
+- **GIVEN** a download unit whose last run failed and that is not running
+- **WHEN** the probe runs
+- **THEN** check (A) passes for it, and only check (B) decides
+
+#### Scenario: Due raw cycle incomplete
+
+- **GIVEN** the newest cycle of a source whose deadline has passed has no raw manifest, or a manifest whose files are missing
+- **WHEN** the probe runs
+- **THEN** it exits non-zero and the report names the source, the cycle and the readiness status and reason
+
+#### Scenario: Object-store root unreadable
+
+- **GIVEN** the object-store root is missing or unreadable
+- **WHEN** the probe runs
+- **THEN** every source's due cycle is reported as incomplete, as a breach subject to the dedup below
+
+#### Scenario: Cycle not yet due
+
+- **GIVEN** the newest cycle of a source has not reached its deadline
+- **WHEN** the probe runs
+- **THEN** that cycle is not checked, and the previous cycle whose deadline has passed is the one checked
+
+#### Scenario: The probe only reads
+
+- **GIVEN** the probe's source and a recording stand-in for `systemctl`
+- **WHEN** the probe runs
+- **THEN** the only `systemctl` invocations are `--user show` of the download units, and the source contains no unit-changing verb
+
+### Requirement: The download health probe SHALL never report OK for what it could not see
+
+When the probe cannot determine a check — `systemctl` fails, times out or returns an unusable answer, the download unit is not loaded, the configuration or the download environment file cannot be read as required, the readiness rule raises, or the probe's state file is corrupt or cannot be written — it SHALL exit with a code distinct from both OK and breach, SHALL print a verdict naming the cause, and SHALL leave its state file unchanged. The probe's unit SHALL have a bounded start timeout so that a hanging probe becomes a failed unit.
+
+#### Scenario: systemctl cannot be queried
+
+- **GIVEN** `systemctl show` for a download unit fails, times out, or answers `LoadState=not-found`
+- **WHEN** the probe runs
+- **THEN** it exits with the error code, the verdict names the unit, and the state file is unchanged
+
+#### Scenario: Corrupt state file
+
+- **GIVEN** a state file that does not parse
+- **WHEN** the probe runs
+- **THEN** it exits with the error code and does not rebuild the file
+
+#### Scenario: Bounded unit
+
+- **GIVEN** the probe's unit file
+- **WHEN** its directives are read
+- **THEN** it has a finite `TimeoutStartSec`, an `OnFailure=` naming the unit-failure handler, and no redirection of its output away from the journal
+
+### Requirement: Download health alerts SHALL be deduplicated per breach
+
+The probe SHALL keep a state file with one entry per current breach. A breach SHALL cause a non-zero exit when it first appears and then at most once per re-alert interval (default 6 hours) while it lasts; in between the probe SHALL exit zero and say that the breach is suppressed. An entry SHALL be removed when its breach is no longer present. The maximum run time, the per-source deadlines, the re-alert interval, the sources and the state path SHALL be configurable, and a deadline that is not later than the runner's start delay for that source SHALL be rejected as a configuration error.
+
+#### Scenario: Persistent breach
+
+- **GIVEN** a breach present on two passes thirty minutes apart
+- **WHEN** the probe runs each time
+- **THEN** the first pass exits non-zero and the second exits zero with the breach listed as suppressed
+
+#### Scenario: Re-alert
+
+- **GIVEN** a breach still present after the re-alert interval
+- **WHEN** the probe runs
+- **THEN** it exits non-zero again
+
+#### Scenario: Cleared breach
+
+- **GIVEN** a breach that is no longer present
+- **WHEN** the probe runs
+- **THEN** its entry is removed from the state file, and a later reappearance alerts at once
+
+### Requirement: The download health probe SHALL not load the download role's secrets
+
+The probe SHALL take from the download environment file only the object-store root, the object-store prefix, the allowed cycle hours and the runner's cycle-delay hours. No other line of that file SHALL reach the probe's process environment, its state file or its output, and the probe's unit SHALL NOT load that file.
+
+#### Scenario: Environment file with a database URL
+
+- **GIVEN** a download environment file that contains a database URL next to the wanted keys
+- **WHEN** the probe runs
+- **THEN** the URL appears neither in its output, nor in its state file, nor in its process environment
+
+#### Scenario: Oddly shaped value
+
+- **GIVEN** one of the wanted keys assigned in a shape the shell and a plain reader could read differently (quotes, whitespace, `export`, expansion characters)
+- **WHEN** the probe runs
+- **THEN** it exits with the error code, names the key and does not print the value
