@@ -119,6 +119,8 @@ class DownloadFileResult:
     bytes_written: int = 0
     error_code: str | None = None
     error_message: str | None = None
+    # The label of the mirror that delivered a ``downloaded`` file; None on every other result (#3553).
+    source: str | None = None
 
 
 @dataclass(frozen=True)
