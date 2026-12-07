@@ -48,6 +48,7 @@ env key 这类标识符里；分册里带日期的现场记录和写着"原 node
 | [`production-ops/frontier-stall-alert.md`](production-ops/frontier-stall-alert.md) | §10 | 前沿停摆告警 |
 | [`production-ops/coverage-freshness-alert.md`](production-ops/coverage-freshness-alert.md) | §11 | 覆盖新鲜度告警 |
 | [`production-ops/parse-failure-residency-alert.md`](production-ops/parse-failure-residency-alert.md) | §13 | 解析失败驻留告警（#2529） |
+| [`production-ops/download-health-alert.md`](production-ops/download-health-alert.md) | §14 | 下载健康告警（#3534） |
 
 §12「相关文档」的正文仍在本页（位于 §13 入口之前；§13 是 #2529 在 §12 之后新增的分册）。
 
@@ -381,3 +382,27 @@ env key 这类标识符里；分册里带日期的现场记录和写着"原 node
 ### 13.5 安装（部署步骤，#2529 的 PR 不做）
 
 完整内容见 [`production-ops/parse-failure-residency-alert.md`](production-ops/parse-failure-residency-alert.md#135-安装部署步骤2529-的-pr-不做)。
+
+## 14. 下载健康告警（download health alert）
+
+完整内容见 [`production-ops/download-health-alert.md`](production-ops/download-health-alert.md#14-下载健康告警download-health-alert)。
+
+### 14.1 判据
+
+完整内容见 [`production-ops/download-health-alert.md`](production-ops/download-health-alert.md#141-判据)。
+
+### 14.2 邮件怎么读
+
+完整内容见 [`production-ops/download-health-alert.md`](production-ops/download-health-alert.md#142-邮件怎么读)。
+
+### 14.3 处置
+
+完整内容见 [`production-ops/download-health-alert.md`](production-ops/download-health-alert.md#143-处置)。
+
+### 14.4 旋钮
+
+完整内容见 [`production-ops/download-health-alert.md`](production-ops/download-health-alert.md#144-旋钮)。
+
+### 14.5 安装（部署步骤，#3534 的 PR 不做）
+
+完整内容见 [`production-ops/download-health-alert.md`](production-ops/download-health-alert.md#145-安装部署步骤3534-的-pr-不做)。

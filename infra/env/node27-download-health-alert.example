@@ -1,0 +1,44 @@
+# Node-27 raw download health alert (issue #3534):
+# scripts/node27_download_health_alert.py via
+# infra/systemd/nhms-node27-download-health-alert.{service,timer}.
+#
+# OPTIONAL. Copy to node27-download-health-alert.env (mode 0600) only to change
+# a default; the unit reads it with a leading `-`, so an absent file means
+# every default below. Every line ships commented because the defaults ARE the
+# deployed values. A key set to an empty value is a configuration error (exit
+# 2); leave the line commented to keep the default.
+#
+# No DSN and no secret belongs here. The probe reads OBJECT_STORE_ROOT,
+# OBJECT_STORE_PREFIX, NHMS_NODE27_DOWNLOAD_ALLOWED_CYCLE_HOURS_UTC and the
+# NODE27_DOWNLOAD_CYCLE_DELAY_HOURS keys from the download env file below as
+# text; nothing else of that file reaches the probe.
+#
+# Sources to check (GFS and/or IFS, comma-separated, at least one).
+# NHMS_DOWNLOAD_HEALTH_SOURCES=GFS,IFS
+#
+# (A) run maximum, minutes (finite, >= 0): a download unit in a running state
+# for at least this long is a breach, whatever the cause. The per-source key
+# wins over the shared one. 0 = every running unit is a breach (hand-run
+# receipt setting only).
+# NHMS_DOWNLOAD_HEALTH_RUN_MAX_MINUTES=90
+# NHMS_DOWNLOAD_HEALTH_RUN_MAX_MINUTES_GFS=90
+# NHMS_DOWNLOAD_HEALTH_RUN_MAX_MINUTES_IFS=90
+#
+# (B) cycle deadline, hours after cycle time (finite, > 0, <= 72): the newest
+# allowed cycle whose deadline has passed must be raw-ready. Must be later than
+# the runner's delay for that source (exit 2 otherwise).
+# NHMS_DOWNLOAD_HEALTH_CYCLE_DEADLINE_HOURS_GFS=10
+# NHMS_DOWNLOAD_HEALTH_CYCLE_DEADLINE_HOURS_IFS=12
+#
+# Re-alert interval, hours (finite, > 0): a lasting breach mails again at most
+# this often.
+# NHMS_DOWNLOAD_HEALTH_REALERT_HOURS=6
+#
+# State file (absolute). The lock file sits beside it (<path>.lock).
+# NHMS_DOWNLOAD_HEALTH_STATE_PATH=/home/nwm/node27-download-health-alert/state.json
+#
+# The download role's env file (absolute), read as text, never loaded.
+# NHMS_DOWNLOAD_HEALTH_DOWNLOAD_ENV_FILE=/home/nwm/NWM/infra/env/node27-download.env
+#
+# The systemctl binary (absolute); only `--user show` is ever run with it.
+# NHMS_DOWNLOAD_HEALTH_SYSTEMCTL=/usr/bin/systemctl

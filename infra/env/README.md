@@ -586,6 +586,22 @@ Node-27 parse-failure residency alert (#2529):
   only to change one. The read-only `nhms_display_ro` `DATABASE_URL` comes from
   `infra/env/node27-frontier-alert.env`, not from this file.
 
+Node-27 download health alert (#3534):
+
+- `infra/env/node27-download-health-alert.example` is the OPTIONAL knob
+  template for `scripts/node27_download_health_alert.py` and
+  `infra/systemd/nhms-node27-download-health-alert.{service,timer}`. Every line
+  ships commented (the defaults are the deployed values); copy it to untracked
+  `infra/env/node27-download-health-alert.env` only to change one. It holds no
+  secret.
+- The probe's unit does NOT load `infra/env/node27-download.env` (that file
+  holds the download role's database URL). The script reads that file as text
+  and keeps only `OBJECT_STORE_ROOT`, `OBJECT_STORE_PREFIX`,
+  `NHMS_NODE27_DOWNLOAD_ALLOWED_CYCLE_HOURS_UTC` and the
+  `NODE27_DOWNLOAD_CYCLE_DELAY_HOURS[_<SRC>]` keys; each must be a plain
+  `KEY=value` line starting in column one. Runbook:
+  `docs/runbooks/production-ops/download-health-alert.md`.
+
 Node-27 resource governance role:
 
 - `infra/env/node27-resource-governance.example` is the committed template for

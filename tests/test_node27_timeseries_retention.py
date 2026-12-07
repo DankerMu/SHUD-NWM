@@ -4049,7 +4049,7 @@ def test_retention_unit_routes_stderr_to_the_journal() -> None:
 def test_sibling_units_keep_their_systemd_err_lane() -> None:
     """The retirement is scoped, and the scope is pinned as a SET, not a sample.
 
-    Eleven units sit beside this one. Seven of them were only ever registered,
+    Twelve units sit beside this one. Seven of them were only ever registered,
     never diagnosed here — changing them would be an unreviewed behaviour
     change on lanes this issue never looked at, so this asserts exactly which
     seven still carry `StandardError=append:…/systemd.err`. Equality rather
@@ -4059,19 +4059,21 @@ def test_sibling_units_keep_their_systemd_err_lane() -> None:
     intentional and positively pinned by
     `tests/test_node27_mvt_cache_retention.py`.
 
-    The remaining four are the whole of the difference:
+    The remaining five are the whole of the difference:
     `nhms-node27-resource-governance.service` is the one deliberate retirement
     (#1765 gives it `StandardError=journal` + `OnFailure=`), re-asserted
     negatively below because that is the fact #1712/#1765 must not silently
     reacquire; `nhms-node27-unit-failure-alert@.service` never had a
-    `StandardError=` directive at all; and the two alert lanes that mail their
+    `StandardError=` directive at all; and the three alert lanes that mail their
     report through that handler keep stdio on the JOURNAL by design, so they
     never had an append lane either —
-    `nhms-node27-coverage-freshness-alert.service` (#2080) and
+    `nhms-node27-coverage-freshness-alert.service` (#2080),
     `nhms-node27-parse-failure-residency-alert.service` (#2529, pinned
-    positively in tests/test_node27_parse_failure_residency_alert.py).
-    7 + 1 + 1 + 2 = 11. The SET below is unchanged by #2529: a journal-stdio
-    lane does not join it.
+    positively in tests/test_node27_parse_failure_residency_alert.py) and
+    `nhms-node27-download-health-alert.service` (#3534, pinned positively in
+    tests/test_node27_download_health_alert.py).
+    7 + 1 + 1 + 3 = 12. The SET below is unchanged by #2529 and #3534: a
+    journal-stdio lane does not join it.
     """
     siblings = sorted(
         path
