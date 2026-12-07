@@ -5,7 +5,9 @@ Define the GFS adapter's acquisition contract: discovery of the four daily cycle
 manifest covering the seven required variables across the forecast hours, latency-aware raw GRIB2 download into object
 storage, and checksum verification. Guarantee idempotent re-runs, and failure handling that records cycle status and
 retry counts without committing partial files.
+
 ## Requirements
+
 ### Requirement: Cycle discovery
 
 The GFS adapter SHALL implement `discover_cycles()` to identify available GFS forecast cycles for a given date. It MUST return the four standard NOAA/NCEP issuance hours (00, 06, 12, 18 UTC) and indicate whether each cycle's data is available on the remote server.
@@ -41,6 +43,12 @@ The GFS adapter SHALL implement `build_manifest()` to produce a download manifes
 - **THEN** each entry includes `remote_url`, `local_key` (matching `raw/gfs/2026050700/` prefix), `variable`, `forecast_hour`, and `expected_checksum` (if available)
 - **THEN** the manifest is persisted at `manifest_uri` recorded on the `met.forecast_cycle` row
 
+#### Scenario: Manifest of a completed cycle is not overwritten
+
+- **WHEN** `build_manifest()` is called for a cycle whose `met.forecast_cycle` row has `status='raw_complete'`, whose recorded `manifest_uri` is the manifest's URI, and whose manifest object exists
+- **THEN** the stored manifest is not replaced: it records the checksum of every raw file as observed when the cycle completed, which is what the idempotency check compares against
+- **THEN** the returned manifest is built from the current configuration and the cycle row is registered as usual
+
 #### Scenario: Manifest includes all 7 required variables
 
 - **WHEN** a manifest is generated for any cycle
@@ -51,8 +59,6 @@ The GFS adapter SHALL implement `build_manifest()` to produce a download manifes
 
 - **WHEN** the manifest is built
 - **THEN** it includes `cycle_time`, `first_forecast_hour`, `last_forecast_hour`, `variable_count`, and `total_file_count` in its header metadata
-
----
 
 ### Requirement: Raw download
 
@@ -106,7 +112,7 @@ The GFS adapter SHALL implement `verify_manifest()` to verify the integrity of a
 
 ### Requirement: Idempotent execution
 
-The GFS adapter MUST be idempotent: re-running any operation for a cycle that has already been successfully processed SHALL NOT re-download or overwrite data, and SHALL NOT create duplicate database records.
+The GFS adapter MUST be idempotent: re-running any operation for a cycle that has already been successfully processed, under the same source policy, with its raw files unchanged and its stored manifest readable, SHALL NOT re-download or overwrite data, and SHALL NOT create duplicate database records.
 
 #### Scenario: Skip download when files already exist with matching checksum
 
@@ -114,6 +120,7 @@ The GFS adapter MUST be idempotent: re-running any operation for a cycle that ha
 - **THEN** no files are re-downloaded
 - **THEN** the adapter returns status `already_done` for each file
 - **THEN** total download byte count is zero
+- **THEN** for a cycle that is already `raw_complete`, the checksums compared against are the ones recorded in the manifest stored before this command, and the manifest file is not rewritten when its content does not change
 
 #### Scenario: Skip cycle record creation when already exists
 
@@ -127,7 +134,17 @@ The GFS adapter MUST be idempotent: re-running any operation for a cycle that ha
 - **THEN** the file is re-downloaded and overwritten
 - **THEN** the `met.forecast_cycle` record is updated to reflect the re-verification result
 
----
+#### Scenario: Raw file of a completed cycle changed in place
+
+- **WHEN** a raw file of a `raw_complete` cycle is replaced by different bytes after completion, of the same size or not, and the download command runs again
+- **THEN** that file is not trusted and is downloaded again, and the other files are not
+- **THEN** the stored manifest records the checksum of the bytes on disk
+
+#### Scenario: Completed cycle re-run under a different source policy
+
+- **WHEN** the current source policy differs from the one in the stored manifest of a `raw_complete` cycle and the download command runs for that cycle
+- **THEN** none of its files is trusted and all are downloaded again
+- **THEN** the manifest is written with the new policy, and a further run returns `already_done`
 
 ### Requirement: Error handling
 
@@ -154,4 +171,3 @@ The GFS adapter MUST handle common failure modes gracefully: source unavailabili
 - **THEN** the adapter logs a warning with the file URL and forecast hour
 - **THEN** the file is marked as `unavailable` in the download status
 - **THEN** the `met.forecast_cycle` record is updated with `status='failed_download'`, `error_code='HTTP_404'`, and `error_message` including the missing file URL
-
