@@ -33,7 +33,7 @@ from packages.common.met_store import PsycopgMetStore
 from packages.common.object_store import LocalObjectStore, ObjectStoreError, sha256_bytes
 from packages.common.redaction import redact_payload
 
-from . import download_progress
+from . import delivery_record, download_progress
 from .base import (
     CycleDiscovery,
     DataSourceAdapter,
@@ -805,6 +805,10 @@ class GFSAdapter(DataSourceAdapter):
         completed_by_key: dict[str, DownloadFileResult] = dict(already_done_by_key)
         retry_count = 0
         total_bytes_written = 0
+        # #3561: which backend delivered each fetched file; read lazily before the first write (design.md rules 2-6).
+        delivery_key = f"raw/{self.config.source_id}/{format_cycle_time(cycle_time)}/{delivery_record.FILENAME}"
+        delivery_map: dict[str, dict[str, object]] | None = None
+        delivery_recording = True
 
         for entry in manifest.entries:
             try:
@@ -823,6 +827,22 @@ class GFSAdapter(DataSourceAdapter):
                         self.object_store, progress_key, progress_header, progress_map, GFS_PROGRESS_FORMAT
                     ):
                         progress_header = None
+                if delivery_recording and result.status == "downloaded" and result.source is not None:
+                    if delivery_map is None:
+                        delivery_map = delivery_record.read_delivery_records(
+                            self.object_store, delivery_key, manifest, GFS_DELIVERY_FORMAT
+                        )
+                    if delivery_map is None:
+                        delivery_recording = False
+                    else:
+                        delivery_map[entry.local_key] = {
+                            "source": result.source,
+                            "checksum": result.checksum,
+                            "size_bytes": result.bytes_written,
+                        }
+                        delivery_recording = delivery_record.write_delivery_records(
+                            self.object_store, delivery_key, manifest, delivery_map, GFS_DELIVERY_FORMAT
+                        )
                 results.append(result)
                 self._persist_manifest_metadata(manifest)
             except GFSAdapterError as error:
@@ -955,7 +975,7 @@ class GFSAdapter(DataSourceAdapter):
         total_retries = 0
 
         try:
-            payload, retries = self._fetch_entry_payload(entry)
+            payload, retries, backend = self._fetch_entry_payload(entry)
             total_retries += retries
             checksum = payload.checksum
             if entry.expected_checksum and checksum != entry.expected_checksum:
@@ -974,6 +994,7 @@ class GFSAdapter(DataSourceAdapter):
                     status="downloaded",
                     checksum=checksum,
                     bytes_written=payload.bytes_written,
+                    source=backend,
                 ),
                 total_retries,
             )
@@ -995,10 +1016,11 @@ class GFSAdapter(DataSourceAdapter):
             self._delete_partial(entry.local_key)
             raise GFSAdapterError(f"Failed to store {entry.local_key}: {error}", attempts=total_retries) from error
 
-    def _fetch_entry_payload(self, entry: ManifestEntry) -> tuple[DownloadedPayload, int]:
+    def _fetch_entry_payload(self, entry: ManifestEntry) -> tuple[DownloadedPayload, int, str]:
         """Try each backend in order; return the first successful payload.
 
-        Returns ``(payload, retries)``. ``FileUnavailableError`` is raised only when
+        Returns ``(payload, retries, backend)``, ``backend`` being the configured name of the
+        backend that delivered it (#3561). ``FileUnavailableError`` is raised only when
         every reachable backend reported 404 (not yet published); the caller fails
         the file at once. If all sources are unreachable for non-404 reasons (and
         NOMADS is circuit-broken), ``AllSourcesUnavailableError`` is raised loud.
@@ -1024,7 +1046,7 @@ class GFSAdapter(DataSourceAdapter):
             tried.append(backend)
             try:
                 payload, retries = self._download_backend(entry, backend)
-                return payload, total_retries + retries
+                return payload, total_retries + retries, backend
             except IdxRecordNotFoundError:
                 any_404 = True
                 continue
@@ -2267,6 +2289,13 @@ GFS_PROGRESS_FORMAT = download_progress.ProgressFormat(
     digest=_stable_digest,
     entry_metadata_keys=GFS_PROGRESS_ENTRY_METADATA_KEYS,
 )
+
+# #3561: a record, kept with the cycle, of which backend delivered each raw bundle this system downloaded.
+# Never read for a decision and never part of the manifest or an identity digest; a record whose checksum
+# differs from the file on disk is stale. Helpers in delivery_record.py; rules 1-9 of
+# openspec/changes/archive/2026-12-07-record-gfs-delivering-backend/design.md.
+GFS_DELIVERY_SCHEMA = "nhms.gfs.delivery.v1"
+GFS_DELIVERY_FORMAT = delivery_record.DeliveryFormat(schema=GFS_DELIVERY_SCHEMA, label="GFS", logger=LOGGER)
 
 
 def _progress_record(entry: ManifestEntry, result: DownloadFileResult) -> dict[str, Any]:

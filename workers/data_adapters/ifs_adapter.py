@@ -33,7 +33,7 @@ from packages.common.met_store import PsycopgMetStore
 from packages.common.object_store import LocalObjectStore, ObjectStoreError, sha256_bytes
 from packages.common.redaction import redact_payload
 
-from . import download_progress
+from . import delivery_record, download_progress
 from .base import (
     CycleDiscovery,
     DataSourceAdapter,
@@ -1981,16 +1981,9 @@ IFS_PROGRESS_FORMAT = download_progress.ProgressFormat(
 # record whose checksum differs from the file on disk is stale. See
 # openspec/changes/archive/2026-12-07-record-ifs-delivering-mirror/design.md (rules 1-8).
 IFS_DELIVERY_SCHEMA = "nhms.ifs.delivery.v1"
-IFS_DELIVERY_FILENAME = "delivery.json"
-IFS_DELIVERY_READ_LIMIT_BYTES = 256 * 1024
-
-
-def _delivery_header(manifest: DownloadManifest) -> dict[str, str]:
-    return {
-        "schema": IFS_DELIVERY_SCHEMA,
-        "source_id": manifest.source_id,
-        "cycle_time": manifest.cycle_time.isoformat(),
-    }
+IFS_DELIVERY_FILENAME = delivery_record.FILENAME
+# The helpers live in delivery_record.py (#3561); they log through this module's logger with the label "IFS".
+IFS_DELIVERY_FORMAT = delivery_record.DeliveryFormat(schema=IFS_DELIVERY_SCHEMA, label="IFS", logger=LOGGER)
 
 
 def _read_delivery_records(
@@ -1998,51 +1991,7 @@ def _read_delivery_records(
     key: str,
     manifest: DownloadManifest,
 ) -> dict[str, dict[str, object]] | None:
-    """Rule 4: the records to merge into; None = the file could not be read and this pass records nothing."""
-
-    try:
-        if not object_store.exists(key):
-            return {}
-        payload = json.loads(
-            object_store.read_bytes_limited(key, max_bytes=IFS_DELIVERY_READ_LIMIT_BYTES).decode("utf-8")
-        )
-    except (OSError, ObjectStoreError) as error:
-        LOGGER.warning(
-            "Cannot read IFS delivery record file %s (%s); this pass records no deliveries", key, type(error).__name__
-        )
-        return None
-    except (ValueError, RecursionError) as error:
-        LOGGER.warning("Replacing unparsable IFS delivery record file %s: %s", key, type(error).__name__)
-        return {}
-    records = _valid_delivery_records(payload, _delivery_header(manifest))
-    if records is None:
-        LOGGER.warning("Replacing IFS delivery record file %s of another cycle or format", key)
-        return {}
-    return records
-
-
-def _valid_delivery_records(
-    payload: object,
-    header: Mapping[str, str],
-) -> dict[str, dict[str, object]] | None:
-    if not isinstance(payload, dict):
-        return None
-    if any(payload.get(field_name) != value for field_name, value in header.items()):
-        return None
-    files = payload.get("files")
-    if not isinstance(files, dict):
-        return None
-    records: dict[str, dict[str, object]] = {}
-    for local_key, record in files.items():
-        if not isinstance(record, dict):
-            continue
-        source = record.get("source")
-        checksum = record.get("checksum")
-        size_bytes = record.get("size_bytes")
-        if not isinstance(source, str) or not source or not isinstance(checksum, str) or type(size_bytes) is not int:
-            continue
-        records[local_key] = {"source": source, "checksum": checksum, "size_bytes": size_bytes}
-    return records
+    return delivery_record.read_delivery_records(object_store, key, manifest, IFS_DELIVERY_FORMAT)
 
 
 def _write_delivery_records(
@@ -2051,17 +2000,4 @@ def _write_delivery_records(
     manifest: DownloadManifest,
     records: Mapping[str, Mapping[str, object]],
 ) -> bool:
-    """Rules 2 and 5: rewrite the record file atomically; a failure is logged once and never fails the download."""
-
-    files = {local_key: dict(record) for local_key, record in records.items()}
-    document = {**_delivery_header(manifest), "files": files}
-    try:
-        object_store.write_bytes_atomic(key, json.dumps(document, indent=2, sort_keys=True).encode("utf-8"))
-    except (OSError, ObjectStoreError, ValueError, TypeError):
-        LOGGER.warning(
-            "Failed to write IFS delivery record file %s; this pass stops recording deliveries",
-            key,
-            exc_info=True,
-        )
-        return False
-    return True
+    return delivery_record.write_delivery_records(object_store, key, manifest, records, IFS_DELIVERY_FORMAT)
