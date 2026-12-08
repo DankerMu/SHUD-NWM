@@ -60,6 +60,12 @@ ROOT = Path(__file__).resolve().parents[1]
 # detached diagnostic worktree with its own virtualenv; this root must fail closed.
 CANONICAL_ACTIVE_ROOT = Path("/scratch/frd_muziyao/NWM").resolve()
 DETACHED_CHECKOUT_ENV_NAME = "QHH_DIAGNOSTIC_CHECKOUT"
+# The checkout's own database helper; the Slurm lane compares DATABASE_URL with its `url`.
+LOCAL_PG_HELPER = ROOT / "scripts" / "local_pg.sh"
+FOREIGN_DATABASE_OPT_IN_NAME = "QHH_ALLOW_FOREIGN_DATABASE"
+# Written into a job's environment by the driver itself, only after the comparison held;
+# never inherited (not in SLURM_EXPLICIT_ENV_NAMES, removed from the local child).
+DATABASE_VERIFIED_MARKER_NAME = "QHH_DATABASE_VERIFIED"
 DEFAULT_RUN_ROOT = ROOT / ".nhms-runs" / "qhh-continuous"
 MODEL_ID = "basins_qhh_shud"
 TERMINAL_SUCCESS = {"parsed", "published", "already_done"}
@@ -91,6 +97,7 @@ SLURM_EXPLICIT_ENV_NAMES = {
     "OBJECT_STORE_PREFIX",
     "OBJECT_STORE_ROOT",
     "PATH",
+    "QHH_ALLOW_FOREIGN_DATABASE",
     "QHH_AUTH_ACTOR_ID",
     "QHH_AUTH_ROLE",
     "QHH_ECCODES_RUNTIME",
@@ -183,8 +190,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
+    job_exports: dict[str, str] = {}
     if args.executor == "slurm" and not args.dry_run:
-        _require_slurm_reachable_database()
+        job_exports = _require_slurm_reachable_database()
 
     run_root = Path(args.run_root).expanduser().resolve()
     run_root.mkdir(parents=True, exist_ok=True)
@@ -193,14 +201,20 @@ def main(argv: list[str] | None = None) -> int:
 
     with _exclusive_lock(state_root / "qhh-continuous.lock"):
         while True:
-            summary = run_pass(args=args, run_root=run_root, state_root=state_root)
+            summary = run_pass(args=args, run_root=run_root, state_root=state_root, job_exports=job_exports)
             print(json.dumps(summary, ensure_ascii=False, sort_keys=True))
             if args.once:
                 return 0 if not _has_failed(summary) else 1
             time.sleep(max(args.poll_seconds, 60))
 
 
-def run_pass(*, args: argparse.Namespace, run_root: Path, state_root: Path) -> dict[str, Any]:
+def run_pass(
+    *,
+    args: argparse.Namespace,
+    run_root: Path,
+    state_root: Path,
+    job_exports: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
     sources = [normalize_source_id(item.strip()) for item in args.sources.split(",") if item.strip()]
     candidates = _candidate_cycles(
         sources=sources,
@@ -237,7 +251,9 @@ def run_pass(*, args: argparse.Namespace, run_root: Path, state_root: Path) -> d
             results.append(result)
             continue
         if args.executor == "slurm":
-            result = _submit_slurm_cycle(candidate, run_root=run_root, state_file=state_file, args=args)
+            result = _submit_slurm_cycle(
+                candidate, run_root=run_root, state_file=state_file, args=args, job_exports=job_exports
+            )
         else:
             result = _run_cycle(candidate, run_root=run_root, state_file=state_file)
         results.append(result)
@@ -294,6 +310,7 @@ def _run_cycle(candidate: CandidateCycle, *, run_root: Path, state_file: Path) -
         },
     )
     env = os.environ.copy()
+    env.pop(DATABASE_VERIFIED_MARKER_NAME, None)
     env.update(
         {
             "QHH_RUN_ROOT": str(run_root),
@@ -368,10 +385,11 @@ def _submit_slurm_cycle(
     run_root: Path,
     state_file: Path,
     args: argparse.Namespace,
+    job_exports: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     slurm_root = run_root / "slurm-logs" / candidate.source_segment / candidate.token
     _ensure_private_slurm_log_dir(slurm_root, run_root=run_root)
-    env_exports = _slurm_exports(candidate, run_root)
+    env_exports = {**_slurm_exports(candidate, run_root), **(job_exports or {})}
     env_file = _write_slurm_env_file(slurm_root / "qhh-cycle.env", env_exports)
     inherited_submit_names = ("DATABASE_URL",) if os.environ.get("DATABASE_URL") else ()
     command = [
@@ -711,7 +729,22 @@ def _slurm_export_value_allowed(value: str) -> bool:
     return "," not in value and "\n" not in value and "\r" not in value
 
 
-def _require_slurm_reachable_database() -> None:
+_SLURM_DATABASE_REMEDY = (
+    "Start scripts/local_pg.sh in its remote mode (QHH_LOCAL_PG_ALLOW_REMOTE=1 with a non-default "
+    "APP_PASSWORD) and use its url, or set QHH_ALLOW_FOREIGN_DATABASE=1 to use another, cluster-reachable "
+    "database deliberately."
+)
+
+
+def _require_slurm_reachable_database() -> dict[str, str]:
+    """Slurm lane preflight on the submit host; return the extra exports for the job.
+
+    The shape checks run first, also under the opt-in. Then, in the order of the scripts'
+    database guard: QHH_ALLOW_FOREIGN_DATABASE=1 is taken without asking the helper (the job
+    inherits the opt-in by name); otherwise DATABASE_URL must equal what the checkout's own
+    ``scripts/local_pg.sh url`` prints, and the job is given QHH_DATABASE_VERIFIED=1. No
+    message carries the URL.
+    """
     database_url = os.environ.get("DATABASE_URL", "").strip()
     if not database_url:
         raise SystemExit(
@@ -719,17 +752,40 @@ def _require_slurm_reachable_database() -> None:
         )
     parsed = urlparse(database_url)
     host = parsed.hostname or ""
-    if parsed.scheme not in {"postgresql", "postgres"} or not host:
+    scheme_ok = parsed.scheme in {"postgresql", "postgres"}
+    if not scheme_ok or not host:
+        # Validity only: the value itself may carry a password.
         raise SystemExit(
             "QHH_CONTINUOUS_EXECUTOR=slurm requires a valid PostgreSQL DATABASE_URL reachable from compute nodes; "
-            f"got {database_url!r}."
+            f"scheme postgresql/postgres: {'yes' if scheme_ok else 'no'}, host present: {'yes' if host else 'no'}."
         )
     if host in {"127.0.0.1", "localhost", "::1"}:
         raise SystemExit(
             "QHH_CONTINUOUS_EXECUTOR=slurm requires DATABASE_URL reachable from compute nodes; "
-            f"got host {host!r}. Use a cluster-reachable production PostgreSQL endpoint, or intentionally run "
-            "scripts/local_pg.sh in safe helper mode with QHH_LOCAL_PG_ALLOW_REMOTE=1 and a non-default APP_PASSWORD."
+            f"got host {host!r}. {_SLURM_DATABASE_REMEDY}"
         )
+    if os.environ.get(FOREIGN_DATABASE_OPT_IN_NAME) == "1":
+        return {}
+    if not _is_local_pg_helper_url(os.environ.get("DATABASE_URL", "")):
+        raise SystemExit(
+            "QHH_CONTINUOUS_EXECUTOR=slurm refuses DATABASE_URL: it is not the database this checkout started "
+            f"(scripts/local_pg.sh url). {_SLURM_DATABASE_REMEDY}"
+        )
+    return {DATABASE_VERIFIED_MARKER_NAME: "1"}
+
+
+def _is_local_pg_helper_url(database_url: str) -> bool:
+    """True when ``database_url`` is, byte for byte, the helper's ``url`` output minus trailing newlines.
+
+    The helper runs once, with the driver's environment; its output embeds a password and is
+    only compared, never logged. Bytes, as bash's ``$(...)`` compares them (no newline
+    translation). A helper that cannot be run or exits non-zero is a mismatch.
+    """
+    try:
+        completed = subprocess.run([str(LOCAL_PG_HELPER), "url"], cwd=ROOT, check=False, capture_output=True)
+    except OSError:
+        return False
+    return completed.returncode == 0 and os.fsencode(database_url) == completed.stdout.rstrip(b"\n")
 
 
 def _skip_reason(candidate: CandidateCycle, state: dict[str, Any], *, executor: str) -> str | None:

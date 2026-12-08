@@ -384,6 +384,9 @@ def test_whole_script_with_an_object_root_at_or_below_the_run_root_reaches_its_f
     tmp_path: Path, name: str, object_root: str
 ) -> None:
     iso = _isolated_copy(tmp_path, name, fail_at=1)
+    if name == "cycle":
+        # #3580: the stub URL is not the copy's helper's; the opt-in takes it without a helper.
+        iso.env["QHH_ALLOW_FOREIGN_DATABASE"] = "1"
     run_root = Path(iso.env["QHH_RUN_ROOT"])
     if object_root == "run-root-other-spelling":
         # Not the same string, so it is resolved and judged equal to the run root.

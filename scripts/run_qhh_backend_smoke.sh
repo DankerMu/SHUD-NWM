@@ -92,10 +92,39 @@ qhh_require_object_root_below_run_root() {
   exit 2
 }
 # <<< qhh object-root guard
+# >>> qhh database guard
+# Kept byte-identical in scripts/run_qhh_cycle.sh and scripts/run_qhh_backend_smoke.sh;
+# tests/test_qhh_database_guard.py compares the two copies.
+qhh_require_own_database() {
+  # $1 log tag, $2 checkout root. Drop the inherited publish roots, then exit 2 unless
+  # DATABASE_URL is unset or empty, or a Slurm job carries the driver's
+  # QHH_DATABASE_VERIFIED=1, or QHH_ALLOW_FOREIGN_DATABASE=1 is set, or it is, as a string,
+  # what "$2/scripts/local_pg.sh url" prints. Neither URL is printed: the helper's
+  # URL embeds its password, so its stdout is only compared and its stderr discarded.
+  unset NHMS_PUBLISHED_ARTIFACT_ROOT NHMS_OBJECT_STORE_COPYBACK_ROOT NHMS_PUBLISHED_ARTIFACT_URI_PREFIX
+  if [[ -z "${DATABASE_URL:-}" ]]; then
+    return 0
+  fi
+  if [[ -n "${SLURM_JOB_ID:-}" && "${QHH_DATABASE_VERIFIED:-}" == "1" ]]; then
+    return 0
+  fi
+  if [[ "${QHH_ALLOW_FOREIGN_DATABASE:-}" == "1" ]]; then
+    printf '%s DATABASE_URL was not compared with scripts/local_pg.sh url (QHH_ALLOW_FOREIGN_DATABASE=1)\n' "$1" >&2
+    return 0
+  fi
+  local helper_url
+  if helper_url="$("$2/scripts/local_pg.sh" url 2>/dev/null)" && [[ "$DATABASE_URL" == "$helper_url" ]]; then
+    return 0
+  fi
+  printf '%s BLOCKED: DATABASE_URL is not the database this checkout started (scripts/local_pg.sh url); set QHH_ALLOW_FOREIGN_DATABASE=1 to use it deliberately.\n' "$1" >&2
+  exit 2
+}
+# <<< qhh database guard
 
 RUN_ROOT="${QHH_RUN_ROOT:-$ROOT_DIR/.nhms-runs/qhh-smoke}"
 OBJECT_ROOT="${OBJECT_STORE_ROOT:-$RUN_ROOT}"
 qhh_require_object_root_below_run_root '[qhh-smoke]' "$RUN_ROOT" "$OBJECT_ROOT"
+qhh_require_own_database '[qhh-smoke]' "$ROOT_DIR"
 OBJECT_PREFIX="${OBJECT_STORE_PREFIX:-s3://nhms}"
 BASINS_ROOT="${NHMS_BASINS_ROOT:-data/Basins}"
 MODEL_ID="${QHH_MODEL_ID:-basins_qhh_shud}"

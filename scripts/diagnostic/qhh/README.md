@@ -22,7 +22,34 @@ anywhere else, or that cannot be verified, before they write anything, so it mus
 production raw store. An `OBJECT_STORE_ROOT` that is unset, empty or the run root's own string is the run
 root and is not resolved.
 
-Copy-paste recipe (must not use bare `uv run`):
+The database of the diagnostic chain is the one its own checkout started (#3580). The chain applies
+every migration the worktree has and the database lacks, deletes rows by model id when
+`QHH_RESET_SMOKE_DB=1`, seeds, and writes cycle status rows, so the two shells accept a `DATABASE_URL`
+only when it is, as a string, what `./scripts/local_pg.sh url` of the same checkout prints (the helper's
+remote mode included; the shell must carry the helper's settings — `PGPORT`, `PGLISTEN`, `PGDATA`,
+`APP_*` — as they were for `start`). Any other value is refused with exit 2 before anything is created
+and before any interpreter is called; neither URL is printed. `QHH_ALLOW_FOREIGN_DATABASE=1` is the deliberate way around it: the
+script then prints one line on standard error saying that `DATABASE_URL` was not compared, and uses it —
+the guard does not judge which database that is. The same spelling is required: `postgres://` for
+`postgresql://`, an added query string or a differently encoded password is another string and is
+refused. Without `DATABASE_URL` nothing changes: the cycle shell starts the helper when
+`QHH_AUTO_START_PG=1`, the smoke shell records its blocked database gate. Both shells also drop
+`NHMS_PUBLISHED_ARTIFACT_ROOT`, `NHMS_OBJECT_STORE_COPYBACK_ROOT` and
+`NHMS_PUBLISHED_ARTIFACT_URI_PREFIX` from their environment first, so an inherited publish root is
+never written.
+
+The Slurm lane of `scripts/run_qhh_continuous.py` makes the same comparison on the submit host before
+it submits (after its existing refusals of a missing, malformed or loopback URL): with the helper's URL
+it hands the job `QHH_DATABASE_VERIFIED=1`, which the cycle shell accepts only inside a Slurm job — a
+compute node cannot ask the helper; with `QHH_ALLOW_FOREIGN_DATABASE=1` it does not ask the helper and
+the job inherits the opt-in. A `QHH_DATABASE_VERIFIED` already in the operator's shell is never passed
+on. That marker is a routing aid between the driver and its job, not a security boundary: it can be set
+by hand inside a job, as the opt-in can. `scripts/run_qhh_cycle.sbatch` submitted by hand has no marker
+and needs the opt-in.
+
+Copy-paste recipe (must not use bare `uv run`). Its database: start the helper in its remote mode
+first and export `DATABASE_URL="$(./scripts/local_pg.sh url)"`, or set `QHH_ALLOW_FOREIGN_DATABASE=1`
+for another cluster-reachable database:
 
 ```bash
 export QHH_DIAGNOSTIC_CHECKOUT=/path/to/detached/qhh-diagnostic-worktree  # never /scratch/frd_muziyao/NWM
