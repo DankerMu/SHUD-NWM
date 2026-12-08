@@ -33,9 +33,9 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 
 from packages.common.object_store import LocalObjectStore, ObjectStoreError
+from tests.met_repository_helpers import FakeMetRepository
 from tests.test_gfs_adapter import _patch_cdo
 from tests.test_gfs_adapter_fails_fast import IDENTITY_ENV_KEYS
-from tests.test_gfs_adapter_manifest_persistence import RealUpsertRepository
 from tests.test_gfs_adapter_resume import (
     CLIPPED,
     CYCLE,
@@ -160,11 +160,11 @@ class Backends:
 def scripted(
     root: Path,
     source_backends: tuple[str, ...],
-    repository: RealUpsertRepository | None = None,
+    repository: FakeMetRepository | None = None,
 ) -> Any:
     adapter = make_adapter(
         LocalObjectStore(root),
-        repository if repository is not None else RealUpsertRepository(),
+        repository if repository is not None else FakeMetRepository(),
         Backends(),
         source_backends=source_backends,
     )
@@ -317,7 +317,7 @@ def test_record_names_the_backend_that_delivered_each_file(tmp_path: Path, case:
 
 
 def test_only_downloaded_results_carry_the_backend(tmp_path: Path) -> None:
-    repository = RealUpsertRepository()
+    repository = FakeMetRepository()
     failing = Backends({"s3": {6: "missing"}, "gcs": {6: "missing"}})
     _manifest, failed_pass = run(scripted(tmp_path, ("s3", "gcs"), repository), failing)
     assert failed_pass.status == "failed_download"
@@ -378,7 +378,7 @@ def test_sidecar_shape_one_record_and_one_write_per_file_and_it_outlives_the_pro
 def test_resumed_pass_keeps_the_records_of_the_files_it_did_not_fetch(
     tmp_path: Path, sidecar_before_pass_2: str
 ) -> None:
-    repository = RealUpsertRepository()
+    repository = FakeMetRepository()
     # Pass 1: s3 delivers f000 and f003; nobody has f006 -> the pass fails there.
     first = Backends({"s3": {6: "missing", 9: "missing"}, "gcs": {6: "missing", 9: "missing"}})
     _manifest, failed_pass = run(scripted(tmp_path, ("s3", "gcs"), repository), first)
@@ -613,7 +613,7 @@ def test_manifest_identity_and_trust_do_not_depend_on_the_sidecar(tmp_path: Path
     seen: dict[str, tuple[Any, ...]] = {}
     for variant in ("as-written", "deleted", "garbage"):
         root = tmp_path / variant
-        repository = RealUpsertRepository()
+        repository = FakeMetRepository()
         _manifest, first = run(scripted(root, ("s3",), repository), Backends())
         assert first.status == "raw_complete"
         assert read_sidecar(root)["files"] == expected_files(dict.fromkeys(HOURS, "s3"))
@@ -763,7 +763,7 @@ def test_record_goes_on_when_the_progress_file_cannot_be_written(
 
 
 def test_raw_complete_cycle_records_a_file_it_fetches_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    repository = RealUpsertRepository()
+    repository = FakeMetRepository()
     _manifest, first_pass = run(scripted(tmp_path, ("s3", "gcs"), repository), Backends())
     assert first_pass.status == "raw_complete"
     first = read_sidecar(tmp_path)
@@ -797,7 +797,7 @@ def test_raw_complete_cycle_records_a_file_it_fetches_again(tmp_path: Path, monk
 def test_pass_over_a_complete_cycle_does_not_touch_the_sidecar(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sidecar: str
 ) -> None:
-    repository = RealUpsertRepository()
+    repository = FakeMetRepository()
     run(scripted(tmp_path, ("s3",), repository), Backends())
     sidecar_path(tmp_path).unlink(missing_ok=True)
     before = None

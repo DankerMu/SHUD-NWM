@@ -28,7 +28,7 @@ from typing import Any
 import pytest
 
 from packages.common.object_store import LocalObjectStore, ObjectStoreError
-from tests.test_ifs_adapter import FakeMetRepository
+from tests.met_repository_helpers import FakeMetRepository
 from tests.test_ifs_adapter_http_status import (
     CYCLE,
     GRIB_BLOB,
@@ -40,16 +40,15 @@ from tests.test_ifs_adapter_http_status import (
 from tests.test_ifs_adapter_mirror_order import MAX_RETRIES, UNUSED_ROUTE, Script
 from tests.test_ifs_adapter_read_timeout import Answer, Mirror
 from tests.test_ifs_adapter_resume import CYCLE as RESUME_CYCLE
+from tests.test_ifs_adapter_resume import bundle_key as resume_bundle_key
+from tests.test_ifs_adapter_resume import new_adapter as new_resume_adapter
 from tests.test_ifs_adapter_resume import (
-    RealUpsertRepository,
     patch_progress_write,
     progress_document,
     record_for,
     stage_stored_bundles,
     write_progress,
 )
-from tests.test_ifs_adapter_resume import bundle_key as resume_bundle_key
-from tests.test_ifs_adapter_resume import new_adapter as new_resume_adapter
 from tests.test_ifs_adapter_resume import payload as resume_payload
 
 ifs_module = importlib.import_module("workers.data_adapters.ifs_adapter")
@@ -548,7 +547,7 @@ def test_manifest_is_the_same_whichever_mirror_delivered(tmp_path: Path) -> None
 
 
 def test_identity_is_unchanged_when_another_mirror_delivers_a_file_again(tmp_path: Path) -> None:
-    repository = RealUpsertRepository()
+    repository = FakeMetRepository()
     first = _deliver(tmp_path, {"srv-a": "ok", "srv-b": "ok"}, repository)
     identity = copy.deepcopy(first.metadata["source_object_identity"])
     persisted = json.loads((tmp_path / "raw" / "IFS" / CYCLE / "manifest.json").read_text())
@@ -616,7 +615,7 @@ def test_cli_counts_distinct_files_per_mirror_and_nothing_on_a_complete_cycle(
     adapter = scripted(
         tmp_path,
         Script({"srv-a": {3: "404"}, "srv-b": "ok"}),
-        repository=RealUpsertRepository(),
+        repository=FakeMetRepository(),
         variables=("2t", "2d"),
     )
     patch_cli_adapter(monkeypatch, adapter)
@@ -678,7 +677,7 @@ def test_record_goes_on_when_the_progress_file_cannot_be_written(
 def test_raw_complete_cycle_records_a_file_it_fetches_again(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, damage: str
 ) -> None:
-    repository = RealUpsertRepository()
+    repository = FakeMetRepository()
     run(scripted(tmp_path, Script({"srv-a": "ok", "srv-b": "ok"}), repository=repository))
     assert cycle_row_status(repository) == "raw_complete"
     first = read_sidecar(tmp_path)
@@ -713,7 +712,7 @@ def cycle_row_status(repository: FakeMetRepository) -> str:
 def test_pass_over_a_complete_cycle_does_not_touch_the_sidecar(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sidecar: str
 ) -> None:
-    repository = RealUpsertRepository()
+    repository = FakeMetRepository()
     run(scripted(tmp_path, Script({"srv-a": "ok", "srv-b": "ok"}), repository=repository))
     sidecar_path(tmp_path).unlink(missing_ok=True)
     before = None

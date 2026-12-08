@@ -4,7 +4,7 @@ Contract: ``openspec/changes/archive/2026-12-07-carry-gfs-idx-selector-to-every-
 (proposal.md "What changes" rules 1-3, tasks.md 2.1-2.10). Every command is the production order
 ``build_manifest(cycle)`` then
 ``download_plan(manifest)`` with a repository whose upsert keeps preserved statuses
-(``RealUpsertRepository``). Files come through the cloud-mirror idx path of
+(``FakeMetRepository``). Files come through the cloud-mirror idx path of
 ``tests.test_gfs_adapter_resume`` (s3, scripted ``.idx`` and Range bytes, patched cdo), bundle layout:
 one file per forecast hour carrying seven variables (five at f000). The cycle is f000-f009 unless a test
 says otherwise; at f006 the ``.idx`` has no ``0-6`` APCP record, only the ``3-6`` interval bucket, whose width
@@ -24,8 +24,9 @@ from urllib.parse import urlparse
 import pytest
 
 from packages.common.object_store import LocalObjectStore
+from tests.met_repository_helpers import FakeMetRepository
 from tests.test_gfs_adapter import FakeCanonicalRepository, _patch_cdo
-from tests.test_gfs_adapter_manifest_persistence import CountingObjectStore, RealUpsertRepository
+from tests.test_gfs_adapter_manifest_persistence import CountingObjectStore
 from tests.test_gfs_adapter_resume import (
     CYCLE,
     MANIFEST_KEY,
@@ -118,7 +119,7 @@ class BucketDownloader(Downloader):
 
 
 def new_adapter(root: Path, **kwargs: Any) -> Any:
-    return make_adapter(LocalObjectStore(root), RealUpsertRepository(), BucketDownloader(), **kwargs)
+    return make_adapter(LocalObjectStore(root), FakeMetRepository(), BucketDownloader(), **kwargs)
 
 
 def complete_cycle(root: Path, **kwargs: Any) -> Any:
@@ -436,7 +437,7 @@ def test_2_9_nomads_delivered_file_has_no_selection(tmp_path: Path) -> None:
 
 def test_2_9a_nothing_to_fetch_carries_the_stored_selections_in_memory_and_writes_nothing(tmp_path: Path) -> None:
     store = CountingObjectStore(tmp_path)
-    adapter = make_adapter(store, RealUpsertRepository(), BucketDownloader())
+    adapter = make_adapter(store, FakeMetRepository(), BucketDownloader())
     _manifest, completed = run_pass(adapter, BucketDownloader())
     assert completed.status == "raw_complete"
     stored_bytes = store.read_bytes(MANIFEST_KEY)

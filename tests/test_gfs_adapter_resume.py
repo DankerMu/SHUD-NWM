@@ -32,8 +32,8 @@ from urllib.parse import urlparse
 import pytest
 
 from packages.common.object_store import LocalObjectStore, ObjectStoreError, sha256_bytes
+from tests.met_repository_helpers import FakeMetRepository
 from tests.test_gfs_adapter import F000_IDX, _patch_cdo
-from tests.test_gfs_adapter_manifest_persistence import RealUpsertRepository
 
 gfs_module = importlib.import_module("workers.data_adapters.gfs_adapter")
 GFSAdapter = gfs_module.GFSAdapter
@@ -135,7 +135,7 @@ class Downloader:
 
 def make_adapter(
     store: LocalObjectStore,
-    repository: RealUpsertRepository | None,
+    repository: FakeMetRepository | None,
     downloader: Downloader,
     *,
     forecast_end_hour: int = 9,
@@ -168,7 +168,7 @@ def make_adapter(
 
 
 def new_adapter(tmp_path: Path, **kwargs: Any) -> Any:
-    return make_adapter(LocalObjectStore(tmp_path), RealUpsertRepository(), Downloader(), **kwargs)
+    return make_adapter(LocalObjectStore(tmp_path), FakeMetRepository(), Downloader(), **kwargs)
 
 
 def row_status(adapter: Any) -> str:
@@ -273,7 +273,7 @@ def selector_metadata_by_key(document: dict[str, Any]) -> dict[str, dict[str, An
 def single_pass_manifest(tmp_path: Path, **kwargs: Any) -> dict[str, Any]:
     """The stored manifest of the same cycle completed in one uninterrupted pass on a separate store."""
 
-    reference = make_adapter(LocalObjectStore(tmp_path / "single-pass"), RealUpsertRepository(), Downloader(), **kwargs)
+    reference = make_adapter(LocalObjectStore(tmp_path / "single-pass"), FakeMetRepository(), Downloader(), **kwargs)
     downloader = Downloader()
     _manifest, result = run_pass(reference, downloader)
     assert result.status == "raw_complete"
@@ -820,7 +820,7 @@ def test_valid_entry_metadata_with_both_selector_keys_is_trusted(tmp_path: Path)
 )
 def test_changed_source_policy_trusts_nothing_of_the_unfinished_pass(tmp_path: Path, change: dict[str, Any]) -> None:
     store = LocalObjectStore(tmp_path)
-    repository = RealUpsertRepository()
+    repository = FakeMetRepository()
     first_manifest = run_killed_pass(make_adapter(store, repository, Downloader()), Downloader(kill_on_call=3))
     assert set(read_progress_from(store)["files"]) == {bundle_key(0), bundle_key(3)}
 

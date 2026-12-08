@@ -23,7 +23,7 @@ import pytest
 import requests
 
 from packages.common.object_store import LocalObjectStore
-from tests.test_ifs_adapter import FakeMetRepository
+from tests.met_repository_helpers import FakeMetRepository
 from tests.test_ifs_adapter_read_timeout import (
     BLOB,
     TIMEOUT,

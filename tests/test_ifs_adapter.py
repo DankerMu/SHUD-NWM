@@ -15,6 +15,7 @@ import pytest
 import requests
 
 from packages.common.object_store import LocalObjectStore, sha256_bytes
+from tests.met_repository_helpers import FakeMetRepository
 
 base = importlib.import_module("workers.data_adapters.base")
 converter_module = importlib.import_module("workers.canonical_converter.converter")
@@ -46,40 +47,6 @@ def _reset_source_cooldowns_and_cycle_hours_env(monkeypatch: Any) -> Any:
     IFSAdapter.reset_source_cooldowns()
     yield
     IFSAdapter.reset_source_cooldowns()
-
-
-class FakeMetRepository:
-    def __init__(self) -> None:
-        self.data_sources: dict[str, dict[str, Any]] = {}
-        self.cycles: dict[tuple[str, datetime], dict[str, Any]] = {}
-        self.ensure_calls = 0
-        self.cycle_upsert_calls = 0
-        self.update_calls = 0
-
-    def ensure_data_source(self, **kwargs: Any) -> dict[str, Any]:
-        self.ensure_calls += 1
-        self.data_sources[kwargs["source_id"]] = dict(kwargs)
-        return self.data_sources[kwargs["source_id"]]
-
-    def upsert_forecast_cycle(self, **kwargs: Any) -> dict[str, Any]:
-        self.cycle_upsert_calls += 1
-        key = (kwargs["source_id"], kwargs["cycle_time"])
-        existing = self.cycles.get(key, {})
-        existing.update(kwargs)
-        self.cycles[key] = existing
-        return existing
-
-    def update_forecast_cycle(self, **kwargs: Any) -> dict[str, Any] | None:
-        self.update_calls += 1
-        key = (kwargs["source_id"], kwargs["cycle_time"])
-        cycle = self.cycles.setdefault(key, {"source_id": kwargs["source_id"], "cycle_time": kwargs["cycle_time"]})
-        for field in ("status", "manifest_uri", "retry_count", "error_code", "error_message"):
-            if kwargs.get(field) is not None:
-                cycle[field] = kwargs[field]
-        return cycle
-
-    def get_forecast_cycle(self, **kwargs: Any) -> dict[str, Any] | None:
-        return self.cycles.get((kwargs["source_id"], kwargs["cycle_time"]))
 
 
 class FakeCanonicalRepository:

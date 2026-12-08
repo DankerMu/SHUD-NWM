@@ -18,7 +18,8 @@ from typing import Any
 import pytest
 
 from packages.common.object_store import LocalObjectStore
-from tests.test_gfs_adapter import F003_IDX, FakeMetRepository, _patch_cdo
+from tests.met_repository_helpers import FakeMetRepository
+from tests.test_gfs_adapter import F003_IDX, _patch_cdo
 from tests.test_ifs_adapter_read_timeout import Answer, Mirror
 
 base = importlib.import_module("workers.data_adapters.base")
