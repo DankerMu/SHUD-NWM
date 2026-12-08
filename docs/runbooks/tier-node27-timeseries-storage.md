@@ -8788,6 +8788,10 @@ before a receipt exists.
      Projection/catalog/watermark status is separate from capacity validity:
      `WATERMARK_UNAVAILABLE` and `WORKING_SET_UNAVAILABLE` remain criticals,
      as do `ROOT_FREE_BELOW_CRITICAL` and `HYPERTABLE_INDEX_RATIO_HIGH`.
+     Since #3593 the unit inventory is judged too: a listed unit whose observed
+     `LoadState` is not `loaded` is `SYSTEMD_UNIT_NOT_LOADED`, a loaded listed
+     timer whose `UnitFileState` is not `enabled` is `SYSTEMD_TIMER_NOT_ENABLED`,
+     both critical; a unit whose state could not be queried raises neither.
      Database-size recommendations remain `info`, not a critical proxy for
      destination capacity. The lag (172800 seconds), the safety margin and the
      other thresholds are unchanged; the peak formula still fills
@@ -8800,7 +8804,9 @@ before a receipt exists.
      destination path/device and available bytes (the runway critical also
      `ingest_runway_days`, `daily_arrival_bytes`, the safety margin and
      `uncompressed_bytes`; the two filesystem criticals the PGDATA usage
-     status), without DSN/password/raw secret-bearing exception text. The existing
+     status), without DSN/password/raw secret-bearing exception text; each
+     systemd-unit critical adds `systemd unit: unit=… LoadState=… UnitFileState=…`.
+     The existing
      `node27_resource_governance_once.sh` tee/PIPESTATUS route and
      `nhms-node27-resource-governance.service` `OnFailure=` chain into
      `node27_unit_failure_alert_once.sh` preserve the journal evidence.
@@ -9567,6 +9573,12 @@ stays as historical evidence.
 systemctl --user disable --now nhms-node27-timeseries-compression.timer
 systemctl --user disable --now nhms-node27-timeseries-retention.timer
 ```
+
+Both timers are in the daily resource-governance audit's unit inventory (#3593):
+while one is disabled across the audit's tick (04:10 UTC) the audit reports
+`SYSTEMD_TIMER_NOT_ENABLED` and mails, once a day, until it is enabled again.
+A rollback that is meant to last goes with a PR that lists the timer in
+`NOT_EXPECTED_UNITS` of `scripts/node27_resource_governance.py`, with the reason.
 
 Notes:
 

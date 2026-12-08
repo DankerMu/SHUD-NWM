@@ -747,6 +747,10 @@ done < "$PIN_DIR/pins.tsv"
 
   timer 是 `OnCalendar=*-*-* 04:10:00 UTC`，所以「每个 tick」就是每天一封。
 
+  #3593 起 `critical` 也包括 unit 清单：清单里的 unit 未加载（`SYSTEMD_UNIT_NOT_LOADED`）或
+  timer 没启用（`SYSTEMD_TIMER_NOT_ENABLED`）。bring-up 时先把 `infra/systemd/` 下各车道的
+  unit 装齐、timer 全部 `enable --now`，否则第一个每日 tick 就会发信。
+
 ---
 
 ## 上线判定

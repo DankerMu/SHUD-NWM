@@ -298,9 +298,10 @@ stalled；投递验证必须三重——shim exit 0 + receipt/JSONL 里 `emails[
 （用本机 sendmail 时 exit 0 什么都不证明，见 §10.7）。unit 已注册进 `scripts/node27_resource_governance.py`
 `DEFAULT_SERVICES`，治理审计 receipt 里能看到它的 systemd 状态，含 `LoadState` /
 `UnitFileState`（逐状态读法见 §11.5；本车道的 service 同样没有 `[Install]` 段，读 `static`
-是常态）：timer 被人 disable 掉时，**按周期读 receipt** 能认出来，而不必从"怎么没收到邮件"去猜。
-但这**不是自动发现**：治理审计不对 receipt 的 `systemd` 段产任何建议、不因此非零退出、也不发
-邮件——没人读 receipt，就没人知道 timer 停了。
+是常态）。#3593 起这是**自动发现**：unit 未加载（`LoadState` 不是 `loaded`）或 timer 没启用
+（`UnitFileState` 不是 `enabled`）时，治理审计出 critical（`SYSTEMD_UNIT_NOT_LOADED` /
+`SYSTEMD_TIMER_NOT_ENABLED`）、非零退出，并经它自己的 `OnFailure=` 每天发信，直到修好或列入
+`NOT_EXPECTED_UNITS`（判定细则见 §11.5）。查询 systemd 本身失败时不出这两条。
 
 **env 文件单读者 + 双语法警示**：systemd 路径下 env 由 service 的
 `EnvironmentFile=` 读**一次**，同时 service 注入 lane 专属哨兵

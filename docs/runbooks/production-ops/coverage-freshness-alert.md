@@ -638,14 +638,20 @@ service 与 timer 都已注册进 `scripts/node27_resource_governance.py`
 service 读 `loaded` + **`static`**，这是常态、不是故障：它没有 `[Install]` 段，由 timer 拉起，
 本来就不 enable。`systemctl --user list-timers --all` **分不开**这两种情况：被 disable 的
 timer 和从没装过的一样，表里一行都没有（同日实测），所以 receipt 里那张 `list-timers` 表也不能
-当判据。#2473 之前生成的 receipt 没有 `LoadState` / `UnitFileState` 两个键。**这些都不是告警**：
-治理审计不对 receipt 的 `systemd` 段产任何建议、不因此非零、也不发邮件，timer 被人 disable
-掉不会自己冒出来。定期看治理 receipt 里的 unit 状态就是为了这个——与 §10.8 的 frontier 车道
-同一口径，同样是靠人按周期读。本车道无状态、无自有 receipt、无自有日志：它自己的痕迹只在 journal 里
+当判据。#2473 之前生成的 receipt 没有 `LoadState` / `UnitFileState` 两个键。**#3593 起这是告警**：
+治理审计对清单里的每个 unit 判这两个键——`LoadState` 不是 `loaded`（`not-found` / `masked` /
+`bad-setting` / `error`）出 critical `SYSTEMD_UNIT_NOT_LOADED`，timer 是 `loaded` 但
+`UnitFileState` 不是 `enabled` 出 critical `SYSTEMD_TIMER_NOT_ENABLED`；审计因此非零退出，
+经它自己的 `OnFailure=` 每天发一封信，信里有一行 `systemd unit: unit=… LoadState=… UnitFileState=…`，
+直到 unit 装上、timer 重新启用，或把它连同理由写进脚本的 `NOT_EXPECTED_UNITS`。service 的
+`static` 不判。查询本身没成功（`systemctl --user` 不可用、超时）时不出这两条——"没看到"不当
+"不存在"。timer 在 `disable` 状态下跨过审计的 tick（每天 04:10 UTC）就会收到这封信，这是预期行为；只想暂停用
+`stop`——审计不读 `ActiveState`，被 `stop` 的 timer 仍是 `enabled`，不报（也因此发现不了）。
+§10.8 的 frontier 车道同一口径。本车道无状态、无自有 receipt、无自有日志：它自己的痕迹只在 journal 里
 （`journalctl --user -u nhms-node27-coverage-freshness-alert.service`），而 journal 只能告诉你
 **跑过的那些 tick** 怎么样了——timer 被 disable 之后它就不再有新行，而「没有新行」与「一切
-正常、只是没告警」在那里长得一模一样。治理 receipt 是这两个 unit 出现在**清单**上的唯一地方，
-这才是它在这里值一句话的原因。
+正常、只是没告警」在那里长得一模一样。治理审计是这两个 unit 出现在**清单**上的唯一地方，
+所以"timer 停了"由它来报，而不是由本车道自己。
 
 单元安装是 node-27 上的**手工步骤**，`git pull` 只更新 `ExecStart` 指向的脚本本体。
 `Environment=PYTHONPATH=/home/nwm/NWM` 是**双保险**，不是今天 node-27 上 import 得了
