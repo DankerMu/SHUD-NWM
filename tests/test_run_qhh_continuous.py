@@ -58,9 +58,14 @@ def test_slurm_preflight_rejects_localhost_database_url(monkeypatch: pytest.Monk
 
 
 def test_slurm_preflight_accepts_cluster_database_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    # #3580: a cluster database the checkout's helper did not start is taken only through the
+    # opt-in, without asking the helper and without the job marker.
+    _clear_database_guard_env(monkeypatch)
     monkeypatch.setenv("DATABASE_URL", "postgresql://nhms:secret@10.0.2.100:55432/nhms")
+    monkeypatch.setenv("QHH_ALLOW_FOREIGN_DATABASE", "1")
+    monkeypatch.setattr(runner.subprocess, "run", _FakeSubprocess())
 
-    runner._require_slurm_reachable_database()
+    assert runner._require_slurm_reachable_database() == {}
 
 
 def test_slurm_exports_filters_continuous_and_comma_values(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -820,6 +825,9 @@ def test_run_qhh_cycle_exits_zero_and_preserves_typed_ifs_download_blocker(
             "NHMS_BASINS_ROOT": str(tmp_path / "Basins"),
             "OBJECT_STORE_PREFIX": "s3://nhms",
             "OBJECT_STORE_ROOT": str(run_root / "object-store"),
+            # #3580: the foreign stub URL is taken through the opt-in, so the checkout's own
+            # scripts/local_pg.sh is never run by this test.
+            "QHH_ALLOW_FOREIGN_DATABASE": "1",
             "QHH_AUTO_START_PG": "0",
             "QHH_CYCLE_TIME": cycle_token,
             "QHH_IFS_FORECAST_END_HOUR": "9",
@@ -877,3 +885,315 @@ def test_probe_failed_state_is_known_retryable_and_not_skipped_when_retry_enable
     }
 
     assert runner._skip_reason(_candidate(), state, executor="local") is None
+
+
+# --------------------------------------------------------------------------- #3580 database preflight
+# Expectations: openspec/changes/archive/2026-12-08-qhh-diagnostic-uses-only-its-own-database/proposal.md
+# ("What changes" 4) and tasks.md 2.6. The helper is faked at the subprocess boundary.
+
+_GUARD_SECRET = "FAKE-PW-3580"
+_GUARD_HELPER_URL = f"postgresql://stub:{_GUARD_SECRET}@10.0.2.100:9/stub"
+_GUARD_FOREIGN_URL = f"postgresql://stub:{_GUARD_SECRET}@10.0.2.101:9/foreign"
+_GUARD_HELPER_COMMAND = [str(runner.ROOT / "scripts" / "local_pg.sh"), "url"]
+_GUARD_ENV_FILE = Path("slurm-logs") / "gfs" / "2026052106" / "qhh-cycle.env"
+
+
+def _clear_database_guard_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("SLURM_JOB_ID", "QHH_DATABASE_VERIFIED", "QHH_ALLOW_FOREIGN_DATABASE"):
+        monkeypatch.delenv(name, raising=False)
+
+
+class _FakeSubprocess:
+    """Answers the helper's ``url`` and ``sbatch``; any other command fails the test."""
+
+    def __init__(
+        self,
+        *,
+        helper_stdout: str | None = None,
+        helper_returncode: int = 0,
+        helper_error: OSError | None = None,
+    ) -> None:
+        self.helper_stdout = helper_stdout
+        self.helper_returncode = helper_returncode
+        self.helper_error = helper_error
+        self.calls: list[tuple[list[str], dict[str, Any]]] = []
+
+    def __call__(self, command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[Any]:
+        self.calls.append((list(command), kwargs))
+        if list(command) == _GUARD_HELPER_COMMAND:
+            if self.helper_stdout is None and self.helper_error is None:
+                pytest.fail("the helper must not be called here")
+            if self.helper_error is not None:
+                raise self.helper_error
+            # Raw bytes, as a subprocess without text mode returns them.
+            return subprocess.CompletedProcess(
+                command,
+                self.helper_returncode,
+                stdout=self.helper_stdout.encode("utf-8"),
+                stderr=f"{_GUARD_HELPER_URL} helper-stderr\n".encode("utf-8"),
+            )
+        if command and command[0] == "sbatch":
+            return subprocess.CompletedProcess(command, 0, stdout="5743\n", stderr="")
+        pytest.fail(f"unexpected subprocess call: {command!r}")
+
+    def helper_calls(self) -> list[tuple[list[str], dict[str, Any]]]:
+        return [call for call in self.calls if call[0] == _GUARD_HELPER_COMMAND]
+
+    def sbatch_calls(self) -> list[list[str]]:
+        return [call[0] for call in self.calls if call[0] and call[0][0] == "sbatch"]
+
+
+def _assert_no_database_url(*texts: str) -> None:
+    for text in texts:
+        assert _GUARD_SECRET not in text
+        assert _GUARD_HELPER_URL not in text
+        assert _GUARD_FOREIGN_URL not in text
+        assert "postgresql://" not in text
+
+
+def _run_slurm_main(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    fake: _FakeSubprocess,
+    *extra: str,
+) -> int:
+    monkeypatch.setattr(runner.subprocess, "run", fake)
+    monkeypatch.setattr(runner, "_candidate_cycles", lambda **_: [_candidate()])
+    monkeypatch.setenv("QHH_SLURM_WAIT", "0")
+    monkeypatch.delenv("QHH_CONTINUOUS_DRY_RUN", raising=False)
+    return runner.main(
+        ["--executor", "slurm", "--once", "--sources", "gfs", "--run-root", str(tmp_path / "run"), *extra]
+    )
+
+
+def test_slurm_main_with_the_helpers_url_marks_the_job_verified(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _clear_database_guard_env(monkeypatch)
+    monkeypatch.setenv("DATABASE_URL", _GUARD_HELPER_URL)
+    fake = _FakeSubprocess(helper_stdout=_GUARD_HELPER_URL + "\n")
+
+    assert _run_slurm_main(monkeypatch, tmp_path, fake) == 0
+
+    helper_calls = fake.helper_calls()
+    assert len(helper_calls) == 1
+    # Run once on the submit host with the driver's own environment, output captured.
+    assert helper_calls[0][1].get("env") is None
+    assert helper_calls[0][1].get("capture_output") is True
+    assert len(fake.sbatch_calls()) == 1
+    env_content = (tmp_path / "run" / _GUARD_ENV_FILE).read_text(encoding="utf-8")
+    assert "export QHH_DATABASE_VERIFIED=1\n" in env_content
+    assert "QHH_ALLOW_FOREIGN_DATABASE" not in env_content
+    assert "DATABASE_URL=" not in env_content
+    captured = capsys.readouterr()
+    _assert_no_database_url(env_content, captured.out, captured.err)
+
+
+@pytest.mark.parametrize(
+    "helper_stdout",
+    [_GUARD_HELPER_URL + "\n", _GUARD_HELPER_URL, _GUARD_HELPER_URL + "\n\n"],
+    ids=["one-newline", "no-newline", "two-newlines"],
+)
+def test_slurm_preflight_compares_with_the_helper_output_minus_trailing_newlines(
+    monkeypatch: pytest.MonkeyPatch,
+    helper_stdout: str,
+) -> None:
+    _clear_database_guard_env(monkeypatch)
+    monkeypatch.setenv("DATABASE_URL", _GUARD_HELPER_URL)
+    fake = _FakeSubprocess(helper_stdout=helper_stdout)
+    monkeypatch.setattr(runner.subprocess, "run", fake)
+
+    assert runner._require_slurm_reachable_database() == {"QHH_DATABASE_VERIFIED": "1"}
+    assert len(fake.helper_calls()) == 1
+
+
+@pytest.mark.parametrize(
+    ("database_url", "fake_kwargs"),
+    [
+        (_GUARD_FOREIGN_URL, {"helper_stdout": _GUARD_HELPER_URL + "\n"}),
+        (_GUARD_HELPER_URL, {"helper_stdout": _GUARD_HELPER_URL + "\n", "helper_returncode": 1}),
+        (_GUARD_HELPER_URL, {"helper_stdout": "", "helper_returncode": 1}),
+        (_GUARD_HELPER_URL, {"helper_stdout": ""}),
+        (_GUARD_HELPER_URL, {"helper_stdout": _GUARD_HELPER_URL + " \n"}),
+        (_GUARD_HELPER_URL, {"helper_stdout": _GUARD_HELPER_URL + "\nsecond\n"}),
+        (_GUARD_HELPER_URL, {"helper_stdout": _GUARD_HELPER_URL + "\r\n"}),
+        (_GUARD_HELPER_URL + " ", {"helper_stdout": _GUARD_HELPER_URL + "\n"}),
+        (_GUARD_HELPER_URL, {"helper_error": FileNotFoundError(2, "No such file or directory")}),
+        (_GUARD_HELPER_URL, {"helper_error": PermissionError(13, "Permission denied")}),
+    ],
+    ids=[
+        "foreign-url",
+        "helper-prints-same-url-and-exits-1",
+        "helper-exits-1",
+        "helper-prints-nothing",
+        "helper-trailing-space",
+        "helper-second-line",
+        "helper-carriage-return",
+        "raw-url-with-trailing-space",
+        "helper-missing",
+        "helper-not-executable",
+    ],
+)
+def test_slurm_preflight_refuses_a_database_the_helper_did_not_start(
+    monkeypatch: pytest.MonkeyPatch,
+    database_url: str,
+    fake_kwargs: dict[str, Any],
+) -> None:
+    _clear_database_guard_env(monkeypatch)
+    monkeypatch.setenv("DATABASE_URL", database_url)
+    fake = _FakeSubprocess(**fake_kwargs)
+    monkeypatch.setattr(runner.subprocess, "run", fake)
+
+    with pytest.raises(SystemExit) as refused:
+        runner._require_slurm_reachable_database()
+
+    message = str(refused.value.code)
+    assert len(fake.helper_calls()) == 1
+    assert "not the database this checkout started" in message
+    assert "QHH_LOCAL_PG_ALLOW_REMOTE=1" in message
+    assert "QHH_ALLOW_FOREIGN_DATABASE=1" in message
+    assert "production" not in message.lower()
+    _assert_no_database_url(message)
+
+
+def test_slurm_main_refuses_a_foreign_database_before_submitting(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _clear_database_guard_env(monkeypatch)
+    monkeypatch.setenv("DATABASE_URL", _GUARD_FOREIGN_URL)
+    fake = _FakeSubprocess(helper_stdout=_GUARD_HELPER_URL + "\n")
+
+    with pytest.raises(SystemExit) as refused:
+        _run_slurm_main(monkeypatch, tmp_path, fake)
+
+    assert len(fake.helper_calls()) == 1
+    assert fake.sbatch_calls() == []
+    assert not (tmp_path / "run").exists()
+    captured = capsys.readouterr()
+    _assert_no_database_url(str(refused.value.code), captured.out, captured.err)
+
+
+def test_slurm_main_with_the_opt_in_skips_the_helper_and_passes_the_opt_in_without_marker(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _clear_database_guard_env(monkeypatch)
+    monkeypatch.setenv("DATABASE_URL", _GUARD_FOREIGN_URL)
+    monkeypatch.setenv("QHH_ALLOW_FOREIGN_DATABASE", "1")
+    fake = _FakeSubprocess()
+
+    assert _run_slurm_main(monkeypatch, tmp_path, fake) == 0
+
+    assert fake.helper_calls() == []
+    assert len(fake.sbatch_calls()) == 1
+    env_content = (tmp_path / "run" / _GUARD_ENV_FILE).read_text(encoding="utf-8")
+    assert "export QHH_ALLOW_FOREIGN_DATABASE=1\n" in env_content
+    assert "QHH_DATABASE_VERIFIED" not in env_content
+    _assert_no_database_url(env_content)
+
+
+def test_an_inherited_marker_reaches_neither_the_job_nor_the_local_child(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _clear_database_guard_env(monkeypatch)
+    monkeypatch.setenv("DATABASE_URL", _GUARD_FOREIGN_URL)
+    monkeypatch.setenv("QHH_ALLOW_FOREIGN_DATABASE", "1")
+    monkeypatch.setenv("QHH_DATABASE_VERIFIED", "1")
+    fake = _FakeSubprocess()
+
+    assert _run_slurm_main(monkeypatch, tmp_path, fake) == 0
+
+    assert fake.helper_calls() == []
+    sbatch = fake.sbatch_calls()
+    assert len(sbatch) == 1
+    export_arg = sbatch[0][sbatch[0].index("--export") + 1]
+    assert "QHH_DATABASE_VERIFIED" not in export_arg
+    env_content = (tmp_path / "run" / _GUARD_ENV_FILE).read_text(encoding="utf-8")
+    assert "QHH_DATABASE_VERIFIED" not in env_content
+    assert "export QHH_ALLOW_FOREIGN_DATABASE=1\n" in env_content
+
+    child_envs: list[dict[str, str]] = []
+
+    def fake_local_run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        assert command[-1].endswith("run_qhh_cycle.sh")
+        child_envs.append(dict(kwargs["env"]))
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(runner.subprocess, "run", fake_local_run)
+    state_file = runner._state_file(tmp_path / "local-state", _candidate())
+    runner._run_cycle(_candidate(), run_root=tmp_path / "local-run", state_file=state_file)
+
+    assert len(child_envs) == 1
+    assert "QHH_DATABASE_VERIFIED" not in child_envs[0]
+    assert child_envs[0]["QHH_ALLOW_FOREIGN_DATABASE"] == "1"
+
+
+def test_slurm_dry_run_does_not_ask_the_helper(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _clear_database_guard_env(monkeypatch)
+    monkeypatch.setenv("DATABASE_URL", _GUARD_FOREIGN_URL)
+    fake = _FakeSubprocess()
+
+    assert _run_slurm_main(monkeypatch, tmp_path, fake, "--dry-run") == 0
+
+    assert fake.calls == []
+
+
+@pytest.mark.parametrize("database_url", [None, f"postgresql://stub:{_GUARD_SECRET}@127.0.0.1:9/stub"])
+def test_slurm_preflight_still_refuses_a_missing_or_loopback_url_with_the_opt_in(
+    monkeypatch: pytest.MonkeyPatch,
+    database_url: str | None,
+) -> None:
+    _clear_database_guard_env(monkeypatch)
+    if database_url is None:
+        monkeypatch.delenv("DATABASE_URL", raising=False)
+    else:
+        monkeypatch.setenv("DATABASE_URL", database_url)
+    monkeypatch.setenv("QHH_ALLOW_FOREIGN_DATABASE", "1")
+    fake = _FakeSubprocess()
+    monkeypatch.setattr(runner.subprocess, "run", fake)
+
+    with pytest.raises(SystemExit) as refused:
+        runner._require_slurm_reachable_database()
+
+    message = str(refused.value.code)
+    assert "DATABASE_URL" in message
+    assert "production" not in message.lower()
+    assert fake.calls == []
+    _assert_no_database_url(message)
+
+
+@pytest.mark.parametrize(
+    "database_url",
+    [f"mysql://stub:{_GUARD_SECRET}@10.0.2.100:9/stub", f"postgresql:///stub?password={_GUARD_SECRET}"],
+    ids=["wrong-scheme", "no-host"],
+)
+def test_slurm_preflight_invalid_url_refusal_does_not_echo_the_url(
+    monkeypatch: pytest.MonkeyPatch,
+    database_url: str,
+) -> None:
+    _clear_database_guard_env(monkeypatch)
+    monkeypatch.setenv("DATABASE_URL", database_url)
+    fake = _FakeSubprocess()
+    monkeypatch.setattr(runner.subprocess, "run", fake)
+
+    with pytest.raises(SystemExit) as refused:
+        runner._require_slurm_reachable_database()
+
+    message = str(refused.value.code)
+    assert "valid PostgreSQL DATABASE_URL" in message
+    assert "mysql" not in message
+    assert fake.calls == []
+    _assert_no_database_url(message)
+
+
+def test_slurm_explicit_env_names_carry_the_opt_in_but_never_the_marker() -> None:
+    assert "QHH_ALLOW_FOREIGN_DATABASE" in runner.SLURM_EXPLICIT_ENV_NAMES
+    assert "QHH_DATABASE_VERIFIED" not in runner.SLURM_EXPLICIT_ENV_NAMES

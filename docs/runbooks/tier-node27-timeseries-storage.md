@@ -7316,10 +7316,10 @@ enforces them.
    | `uv run python -m packages.common.migrate` | directly |
    | `make migrate`, `make reset-db` | `Makefile:18-20,27` calls the module |
    | `scripts/apply_smoke_migrations.py` | its own loop over the same `MIGRATIONS_DIR`, using the module's `apply_migration`. It does **not** call `configure_migration_session` or `ledger_disk_mismatches`: no default `lock_timeout`, no ledger/disk check. It is written for local databases without TimescaleDB, and nothing in it refuses a production DSN |
-   | `scripts/run_qhh_cycle.sh` | `:475-481`: `apply_smoke_migrations.py` by default (`QHH_USE_SMOKE_MIGRATIONS` defaults to `1`), the module otherwise. An ambient `DATABASE_URL` is used as it is (`:364-368`) |
-   | `scripts/run_qhh_backend_smoke.sh` | `:209-215`: same switch, same default |
+   | `scripts/run_qhh_cycle.sh` | `:504-510`: `apply_smoke_migrations.py` by default (`QHH_USE_SMOKE_MIGRATIONS` defaults to `1`), the module otherwise. An ambient `DATABASE_URL` is used (`:393-397`) only when it is what the checkout's own `scripts/local_pg.sh url` prints, or with `QHH_ALLOW_FOREIGN_DATABASE=1`; anything else is refused at `:123` before the first write (#3580) |
+   | `scripts/run_qhh_backend_smoke.sh` | `:238-244`: same switch, same default; the same `DATABASE_URL` rule at `:127` |
    | `scripts/run_qhh_cycle.sbatch` | indirect: `:54` execs `run_qhh_cycle.sh` |
-   | `scripts/run_qhh_continuous.py` | indirect: runs `run_qhh_cycle.sh` (`:306`) or submits `run_qhh_cycle.sbatch` (`:396`) per cycle |
+   | `scripts/run_qhh_continuous.py` | indirect: runs `run_qhh_cycle.sh` (`:323`) or submits `run_qhh_cycle.sbatch` (`:414`) per cycle; the Slurm lane compares `DATABASE_URL` with the helper's on the submit host first |
 
    So the default QHH path reaches `000066` through the smoke runner, which
    would wait for the `DROP`'s locks with no timeout of its own.
