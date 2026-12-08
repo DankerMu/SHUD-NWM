@@ -3221,7 +3221,12 @@ def test_i7_the_bypass_is_source_inclusive(tmp_path: Path, monkeypatch: pytest.M
         (OLD_IFS_SUBJECT, {"ifs_2026092500", "gfs_2026092500"}, False),
         ("job_cycle_xgfs_2026092500_convert", {"gfs_2026092500"}, False),
         ("JOB_CYCLE_IFS_2026092500_CONVERT", {"ifs_2026092500"}, True),
-        ("gfs:2026-09-25T00:00:00+00:00", {"gfs_2026092500"}, False),
+        # #3596: candidate subjects, in the forms the scheduler writes, are
+        # never on the frontier -- the bypass is for job subjects.
+        ("gfs:2026-09-25T00:00:00Z:basins_qhh_shud:forecast_gfs_deterministic", {"gfs_2026092500"}, False),
+        ("gfs:2026-09-25T00:00:00Z:basins_qhh_shud:canonical_readiness", {"gfs_2026092500"}, False),
+        ("IFS:2026-09-25T00:00:00Z:m:s", {"ifs_2026092500"}, False),
+        ("gfs:2026-09-25T00:00:00+00:00:basins_qhh_shud:forecast_gfs_deterministic", {"gfs_2026092500"}, False),
         (FRONTIER_IFS_SUBJECT, set(), False),
     ],
 )
@@ -3229,6 +3234,173 @@ def test_i8_a_subject_is_on_the_frontier_by_source_and_cycle(
     subject_id: str, keys: set[str], expected: bool
 ) -> None:
     assert probe.subject_on_frontier(subject_id, frozenset(keys)) is expected
+
+
+#: A candidate subject as the scheduler spells it (``_candidate_for``:
+#: ``<source>:<UTC time ending in Z>:<model>:<scenario>``); i8b builds the same
+#: id with the scheduler's own code.
+FRONTIER_GFS_CANDIDATE_SUBJECT = "gfs:2026-09-25T00:00:00Z:basins_qhh_shud:forecast_gfs_deterministic"
+CANDIDATE_REASON = "blocked:missing_forcing_package_uri"
+
+
+@pytest.mark.parametrize(
+    ("source", "expected_id", "expected_key"),
+    [
+        ("gfs", FRONTIER_GFS_CANDIDATE_SUBJECT, "gfs_2026092500"),
+        ("IFS", "IFS:2026-09-25T00:00:00Z:basins_qhh_shud:forecast_ifs_deterministic", "ifs_2026092500"),
+    ],
+)
+def test_i8b_a_scheduler_built_candidate_id_is_not_on_its_own_cycles_frontier(
+    source: str, expected_id: str, expected_key: str
+) -> None:
+    """#3596: the id the tracker stores for a candidate never holds its cycle key.
+
+    The candidate is built by the scheduler, the tracker subject is read off
+    its row by the no-progress adapter, and the frontier key comes from the
+    same row through the probe's own key reader.
+    """
+
+    from services.orchestrator import scheduler, scheduler_no_progress
+    from workers.data_adapters.base import CycleDiscovery
+
+    candidate = scheduler._candidate_for(
+        discovery=CycleDiscovery(
+            cycle_id=f"{source.lower()}_2026092500",
+            source_id=source,
+            cycle_time=FREEZE_CYCLE,
+            cycle_hour=0,
+            available=True,
+            status="discovered",
+        ),
+        model=scheduler.RegisteredSchedulerModel(
+            model_id="basins_qhh_shud",
+            basin_id="basins_qhh",
+            basin_version_id="basins_qhh_v1",
+            river_network_version_id="basins_qhh_rivnet_v1",
+            segment_count=1,
+            output_segment_count=1,
+            model_package_uri="s3://nhms/models/basins_qhh_shud/package/",
+            shud_code_version="2.0",
+            resource_profile={},
+            resource_profile_summary={},
+            display_capabilities={},
+        ),
+        horizon={},
+    )
+    row = {**candidate.to_dict(), "status": "blocked", "reason": CANDIDATE_REASON.removeprefix("blocked:")}
+    observations = scheduler_no_progress.candidate_observations({"blocked_candidates": [row]}).observations
+    keys = probe.pass_cycle_keys({"blocked_candidates": [row]})
+
+    assert [(item.subject_kind, item.subject_id, item.reason) for item in observations] == [
+        ("candidate", expected_id, CANDIDATE_REASON)
+    ]
+    assert keys == frozenset({expected_key})
+    assert probe.subject_on_frontier(expected_id, keys) is False
+
+
+def _candidate_frontier_lane(tmp_path: Path, entry: dict[str, object]) -> Path:
+    """One pass whose frontier is ``gfs_2026092500`` (as i7) and a one-entry tracker."""
+
+    root = _evidence_root(tmp_path)
+    _write_pass(
+        root,
+        _pass_name(5, "0" * 12),
+        _pass_payload(
+            started_at=NOW - timedelta(minutes=5),
+            skipped=[_skip_row("active_duplicate_pipeline", "gfs", FREEZE_CYCLE)],
+        ),
+    )
+    _write_tracker(root, [entry])
+    return root
+
+
+def test_i8c_a_suppressed_candidate_entry_on_the_frontier_stays_suppressed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#3596 pin: the bypass does not reach a candidate subject, whatever its cycle.
+
+    At the circuit threshold, its source and cycle on the frontier, its
+    reason on the suppression list: it stays in ``suppressed[]`` and the
+    verdict is ``ok``.  i8d and i8e are the controls on the same frontier.
+    """
+
+    entry = _tracker_entry(
+        reason=CANDIDATE_REASON,
+        consecutive_passes=int(BASE_CONFIG[probe.ENV_CIRCUIT_PASSES]),
+        subject_id=FRONTIER_GFS_CANDIDATE_SUBJECT,
+    )
+    root = _candidate_frontier_lane(tmp_path, entry)
+
+    status, receipts, _log = _run(
+        tmp_path,
+        monkeypatch,
+        evidence_root=root,
+        config={probe.ENV_SUPPRESSED_REASONS: CANDIDATE_REASON},
+    )
+    receipt = _receipt(receipts)
+
+    assert status == 0
+    assert receipt["verdict"] == "ok"
+    assert receipt["frontier"]["cycles"] == ["gfs_2026092500"]
+    assert receipt["open"] == []
+    assert receipt["signals"]["circuit_bypassed_frontier_entries"] == 0
+    assert [(row["subject_kind"], row["subject_id"], row["matched_rule"]) for row in receipt["suppressed"]] == [
+        ("candidate", FRONTIER_GFS_CANDIDATE_SUBJECT, CANDIDATE_REASON)
+    ]
+
+
+def test_i8d_the_same_candidate_entry_unsuppressed_opens_the_circuit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Control for i8c: the entry and frontier are live; only the list mutes it."""
+
+    entry = _tracker_entry(
+        reason=CANDIDATE_REASON,
+        consecutive_passes=int(BASE_CONFIG[probe.ENV_CIRCUIT_PASSES]),
+        subject_id=FRONTIER_GFS_CANDIDATE_SUBJECT,
+    )
+    root = _candidate_frontier_lane(tmp_path, entry)
+
+    status, receipts, _log = _run(tmp_path, monkeypatch, evidence_root=root)
+    receipt = _receipt(receipts)
+
+    assert status == 1
+    assert receipt["verdict"] == "no_progress_circuit_open"
+    assert receipt["frontier"]["cycles"] == ["gfs_2026092500"]
+    assert receipt["suppressed"] == []
+    assert [(row["subject_id"], row["suppression_bypassed_frontier"]) for row in receipt["open"]] == [
+        (FRONTIER_GFS_CANDIDATE_SUBJECT, False)
+    ]
+
+
+def test_i8e_a_suppressed_job_entry_on_the_same_frontier_is_bypassed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Control for i8c: on this frontier a job subject IS bypassed (as in i2)."""
+
+    entry = _tracker_entry(
+        reason=SUPPRESSED_REASON,
+        consecutive_passes=int(BASE_CONFIG[probe.ENV_CIRCUIT_PASSES]),
+        subject_kind="job",
+        subject_id=FRONTIER_GFS_SUBJECT,
+    )
+    root = _candidate_frontier_lane(tmp_path, entry)
+
+    status, receipts, _log = _run(
+        tmp_path,
+        monkeypatch,
+        evidence_root=root,
+        config={probe.ENV_SUPPRESSED_REASONS: f"{CANDIDATE_REASON},{SUPPRESSED_REASON}"},
+    )
+    receipt = _receipt(receipts)
+
+    assert status == 1
+    assert receipt["verdict"] == "no_progress_circuit_open"
+    assert receipt["signals"]["circuit_bypassed_frontier_entries"] == 1
+    assert receipt["suppressed"] == []
+    assert [(row["subject_id"], row["suppression_bypassed_frontier"]) for row in receipt["open"]] == [
+        (FRONTIER_GFS_SUBJECT, True)
+    ]
 
 
 def test_i9_the_frontier_keys_fold_the_source_case_and_read_every_candidate_list() -> None:

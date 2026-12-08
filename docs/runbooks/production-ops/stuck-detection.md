@@ -623,7 +623,8 @@ forcing / forecast reservation 走
 的**条目 `consecutive_passes >= NHMS_SCHEDULER_STALL_CIRCUIT_PASSES`（默认 20）。
 该阈值**刻意高于**调度器自身的 observe 阈值
 `NHMS_SCHEDULER_NO_PROGRESS_CIRCUIT_PASSES=3`：circuit 负责观测，探针负责告警，
-两者解耦。抑制见 6.2.4；**抑制管不到 frontier 上的条目**（#2662）：`open[]` 里
+两者解耦。抑制见 6.2.4；**抑制管不到 frontier 上的作业类条目**（#2662；候选类条目不享受这条
+豁免，见 6.2.4）：`open[]` 里
 `suppression_bypassed_frontier: true` 的行，其 reason 在白名单内，但它的 cycle 正是
 调度器当前在做的那个。
 处置：按 §6.1 的 reason 三类表定位下游 runbook。
@@ -773,6 +774,16 @@ absence/release 出口」，处置是有保护的 `nhms-pipeline demote-reserved
   推导，**不需要改配置**。出处：#2655 冻结时 tracker 里四条同 reason 的条目，两条是老
   cycle 的慢性噪声（2200 / 2098 趟），两条正是冻结本身（338 趟），被同一条规则一起
   压掉。
+- **frontier 豁免只认作业类条目，候选类条目不在其列**（#3596）。候选类条目的 `subject_id` 是
+  `<source>:<UTC 时间>:<model>:<scenario>`（例：`gfs:2026-09-25T00:00:00Z:<model>:<scenario>`），
+  里面没有 `<source>_<YYYYMMDDHH>` 这种写法，所以**永远不算在 frontier 上**：它的 reason 只要在
+  抑制名单里，就一直留在 `suppressed[]`，不管是哪个 cycle。这是有意的——候选类条目几乎只在该候选
+  于当前这趟 pass 里被阻塞时才存在，若也按 frontier 豁免，对候选类 reason 的抑制就形同虚设。
+  后果要清楚：把某个 `blocked:*` reason 写进 `NHMS_SCHEDULER_STALL_SUPPRESSED_REASONS`，这些候选
+  就不再触发 verdict 12，**包括正在做的那个 cycle 的候选**。verdict 11（`submission_stalled`）不受
+  抑制影响，但它只在整条 lane 按趟数或时间阈值都没有任何提交时才触发；lane 还在提交别的 cycle 的
+  作业时，被抑制的那批候选**两个 verdict 都不会报**。默认名单只含一个作业类 reason；要加
+  `blocked:*` 之前先确认这正是想要的静默。
 - **抑制只作用于 verdict 12**，对 verdict 1–11 任何一条都没有影响。
 - 被抑制的条目照样写进 receipt 的 `suppressed[]`
   （`subject_kind`/`subject_id`/`reason`/`consecutive_passes`/`matched_rule`），
@@ -790,7 +801,8 @@ absence/release 出口」，处置是有保护的 `nhms-pipeline demote-reserved
      为空，这两条规则都不报，由第 8 档 `pass_limit_blocked` 覆盖（前缀全是
      guard-less preflight-blocked 趟时由第 10 档（`scheduler_root_blocked` 与 10b–10d）覆盖）。
   3. `subject_id` 不带 `<source>_<YYYYMMDDHH>` 的条目（candidate 类
-     `gfs:2026-09-23T00:00:00+00:00`）永远不匹配 frontier，继续被抑制。
+     `gfs:2026-09-23T00:00:00Z:<model>:<scenario>`）永远不匹配 frontier，继续被抑制
+     （有意如此，见上面「frontier 豁免只认作业类条目」一条，#3596）。
 
   换 reason 类的 stall 仍会报；frontier 整体不动的冻结由 verdict 11 的时间闸门独立
   覆盖，不依赖 tracker。

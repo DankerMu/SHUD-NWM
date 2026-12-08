@@ -294,6 +294,9 @@ DEFAULT_MAX_ENTRIES_SCANNED = 65536
 # passes) were silenced by the same rule as the two old-cycle ones (2200 /
 # 2098) and the probe reported `ok` for more than 30 hours.  Such an entry is
 # graded as if unsuppressed; see `partition_tracker_entries`.
+#
+# The bypass reads job subjects only (#3596): suppressing a `blocked:*` reason
+# mutes those candidates for the circuit verdict whatever their cycle.
 DEFAULT_SUPPRESSED_REASONS = "ambiguous_fallback_match:comment_accounting_unproven"
 
 ENV_TIMER_UNIT = "NHMS_SCHEDULER_STALL_TIMER_UNIT"
@@ -1419,8 +1422,11 @@ def subject_on_frontier(subject_id: str, cycle_keys: frozenset[str]) -> bool:
     carry the configured id (``IFS``), and a bare cycle match would let one
     source's frontier un-suppress another source's old entry.  The key must
     sit between underscores, so ``gfs_...`` never matches inside ``xgfs_...``.
-    A candidate-kind subject (``gfs:2026-09-23T00:00:00+00:00``) does not
-    spell its cycle this way and never matches.
+    A candidate-kind subject (``gfs:2026-09-23T00:00:00Z:<model>:<scenario>``)
+    does not spell its cycle this way and never matches; that form is
+    deliberately not read.  A candidate entry exists only while the candidate
+    is blocked in the pass the frontier is built from, so reading it would
+    lift every suppression of a candidate reason (#3596).
     """
 
     padded = f"_{subject_id.lower()}_"
