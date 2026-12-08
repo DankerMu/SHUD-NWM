@@ -128,6 +128,13 @@ I8 前须取得批准的 #2273 目标容量 receipt，不能用旧 `/home` PASS 
 `NOT_EXPECTED_UNITS` 并给出理由（走 PR）。`infra/systemd/` 下新增 `nhms-node27-*` unit 文件
 而不登记，CI 里的清单测试会红。查询 systemd 失败时不出这两条。
 
+系统级 unit 另有一份清单（#3598）：`SYSTEM_SCOPE_SERVICES` 列 `nhms-node27-canonical-retention.service`
+和 `.timer`（`infra/systemd/system/` 下、由 root 装进 `/etc/systemd/system/` 的那两个）。审计对它们
+另跑一条不带 `--user` 的 `systemctl show`（`nwm` 无需提权即可读），结果记在 receipt 的
+`systemd.system_services`，判同样两条规则；finding 的 evidence 带 `scope: "system"`，信里那一行
+以 `scope=system` 结尾，处置文字指向下面「node-27 canonical 删除持锁」一节的 root 安装步骤。系统级查询
+失败（没有 system bus、超时）时不出这两条，用户级的判定不受影响。
+
 重建 `nhms-db` 容器的流程见
 `docs/runbooks/tier-node27-timeseries-storage.md` §4.3.3；**不要**拿
 `infra/docker-compose.dev.yml` 当模板，那是本地 dev 栈。
@@ -633,6 +640,12 @@ sudo rm -f /etc/systemd/system/nhms-node27-canonical-retention.service \
 sudo systemctl daemon-reload
 # 再从 /home/nwm/NWM/infra/env/node27-raw-retention.env 删掉 NODE27_RAW_RETENTION_LANES 行。
 ```
+
+这两个系统 unit 在每日 resource-governance 审计的系统级清单里（#3598）：回滚之后，审计在每天的
+tick（04:10 UTC）对 `.service` 和 `.timer` 各报一条 `SYSTEMD_UNIT_NOT_LOADED` 并发信，直到重新装上。
+只 `disable` timer 而不删文件，则报 `SYSTEMD_TIMER_NOT_ENABLED`。打算长期保持回滚状态，就同时提一个 PR，
+把这两个名字从 `scripts/node27_resource_governance.py` 的 `SYSTEM_SCOPE_SERVICES` 挪到
+`NOT_EXPECTED_UNITS` 并写明理由。
 
 同一套步骤也停掉 `forcing` 删除（`forcing` 只在这个系统 unit 里选中，`nwm` unit 不选）。只想暂停
 `forcing`、canonical 照删：把 nwm env 里的 `NODE27_RAW_RETENTION_FORCING_DAYS` 调大，但**不得超过

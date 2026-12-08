@@ -390,7 +390,7 @@ def test_collect_systemd_probes_load_and_unit_file_state_for_every_unit(
     payload = governance.collect_systemd(governance.DEFAULT_SERVICES)
 
     show_calls = {argv[argv.index("show") + 1]: argv for argv in calls if "show" in argv}
-    assert set(show_calls) == set(governance.DEFAULT_SERVICES)
+    assert set(show_calls) == set(governance.DEFAULT_SERVICES) | set(governance.SYSTEM_SCOPE_SERVICES)
     for unit, argv in show_calls.items():
         requested = {argv[index + 1] for index, token in enumerate(argv) if token == "-p"}
         assert {"LoadState", "UnitFileState"} <= requested, unit
@@ -1186,6 +1186,10 @@ _ABSENT = object()
 
 _SYSTEMD_DIR = _ROOT / "infra/systemd"
 _RESIDENCY_TIMER = "nhms-node27-parse-failure-residency-alert.timer"
+#: Spelled out by hand, not read from the script: the system-scope lane node-27 runs
+#: (`infra/systemd/system/`, installed by root, #2360 / #3087).
+_CANONICAL_SERVICE = "nhms-node27-canonical-retention.service"
+_CANONICAL_TIMER = "nhms-node27-canonical-retention.timer"
 
 
 def _unit_file_name(unit: str) -> str:
@@ -1196,21 +1200,42 @@ def _unit_file_name(unit: str) -> str:
     return f"{stem}.{suffix}"
 
 
-def _inventory_problems(systemd_dir: Path, listed: tuple[str, ...], excluded: dict[str, str]) -> list[str]:
-    """Every `nhms-node27-*` unit file anywhere under `systemd_dir` (system scope
-    included) is listed (templates through an instance) or excluded; no literal name
-    is in both; no name in either lacks a file; every exclusion has a reason."""
+def _inventory_problems(
+    systemd_dir: Path, listed: tuple[str, ...], system_listed: tuple[str, ...], excluded: dict[str, str]
+) -> list[str]:
+    """Every `nhms-node27-*` unit file anywhere under `systemd_dir` is listed in the
+    inventory of its scope (`system/` → `system_listed`, elsewhere → `listed`; templates
+    through an instance) or excluded; no literal name is in two of the three tables; a
+    listed name has a file of its own scope; every exclusion has a file and a reason."""
+    system_dir = systemd_dir / "system"
     unit_files = sorted(
-        path.name for pattern in ("nhms-node27-*.timer", "nhms-node27-*.service") for path in systemd_dir.rglob(pattern)
+        (path.name, system_dir in path.parents)
+        for pattern in ("nhms-node27-*.timer", "nhms-node27-*.service")
+        for path in systemd_dir.rglob(pattern)
     )
-    all_files = {path.name for path in systemd_dir.rglob("*") if path.is_file()}
-    listed_files = {_unit_file_name(unit) for unit in listed}
-    problems = [f"unregistered: {name}" for name in unit_files if name not in listed_files and name not in excluded]
-    problems += [f"listed and excluded: {name}" for name in sorted(set(listed) & set(excluded))]
-    problems += [
-        f"listed without a file: {unit}" for unit in listed if _unit_file_name(unit) not in all_files
+    system_files = {path.name for path in system_dir.rglob("*") if path.is_file()}
+    user_files = {path.name for path in systemd_dir.rglob("*") if path.is_file() and system_dir not in path.parents}
+    registered = {
+        True: {_unit_file_name(unit) for unit in system_listed},
+        False: {_unit_file_name(unit) for unit in listed},
+    }
+    problems = [
+        f"unregistered: {name}"
+        for name, in_system in unit_files
+        if name not in registered[in_system] and name not in excluded
     ]
-    problems += [f"excluded without a file: {name}" for name in excluded if name not in all_files]
+    problems += [f"listed and excluded: {name}" for name in sorted((set(listed) | set(system_listed)) & set(excluded))]
+    problems += [f"listed in both scopes: {name}" for name in sorted(set(listed) & set(system_listed))]
+    for units, own_files, other_files, wrong_scope in (
+        (listed, user_files, system_files, "system-scope file listed as a user unit"),
+        (system_listed, system_files, user_files, "user-scope file listed as a system unit"),
+    ):
+        for unit in units:
+            name = _unit_file_name(unit)
+            if name in own_files:
+                continue
+            problems.append(f"{wrong_scope}: {unit}" if name in other_files else f"listed without a file: {unit}")
+    problems += [f"excluded without a file: {name}" for name in excluded if name not in system_files | user_files]
     problems += [f"excluded without a reason: {name}" for name, reason in excluded.items() if not reason.strip()]
     return problems
 
@@ -1218,19 +1243,28 @@ def _inventory_problems(systemd_dir: Path, listed: tuple[str, ...], excluded: di
 def test_every_tracked_node27_unit_is_listed_or_excluded() -> None:
     """Decision 4: a new `nhms-node27-*` unit file cannot land without the audit
     either expecting it on node-27 or saying, with a reason, why it does not."""
-    assert _inventory_problems(_SYSTEMD_DIR, governance.DEFAULT_SERVICES, dict(governance.NOT_EXPECTED_UNITS)) == []
+    assert (
+        _inventory_problems(
+            _SYSTEMD_DIR,
+            governance.DEFAULT_SERVICES,
+            governance.SYSTEM_SCOPE_SERVICES,
+            dict(governance.NOT_EXPECTED_UNITS),
+        )
+        == []
+    )
 
 
 def test_system_scope_units_are_never_listed() -> None:
-    """The collector asks `systemctl --user`, which reports a system-scope unit as
-    `not-found`: listing one would be a false critical every day. A name that exists
-    only under `infra/systemd/system/` belongs in the exclusion table, not the list."""
+    """The user-scope query (`systemctl --user`) reports a system-scope unit as
+    `not-found`: listing one there would be a false critical every day. A name that
+    exists only under `infra/systemd/system/` is in the system-scope inventory or
+    the exclusion table, never in the user-scope list (#3598)."""
     system_dir = _SYSTEMD_DIR / "system"
     system_only = {path.name for path in system_dir.rglob("nhms-node27-*")} - {
         path.name for path in _SYSTEMD_DIR.rglob("nhms-node27-*") if system_dir not in path.parents
     }
     assert system_only, "no system-scope node-27 unit file found; the guard below would be vacuous"
-    assert system_only <= set(governance.NOT_EXPECTED_UNITS)
+    assert system_only <= set(governance.SYSTEM_SCOPE_SERVICES) | set(governance.NOT_EXPECTED_UNITS)
     assert not system_only & {_unit_file_name(unit) for unit in governance.DEFAULT_SERVICES}
 
 
@@ -1266,6 +1300,30 @@ def test_default_services_carry_the_lanes_3593_found_missing() -> None:
         ("listed-and-excluded", [f"listed and excluded: {_RESIDENCY_TIMER}"]),
         ("excluded-without-reason", ["excluded without a reason: nhms-node27-timeseries-compression-replay.service"]),
         ("phantom-name", ["listed without a file: nhms-node27-ghost.timer"]),
+        ("extra-system-timer-file", ["unregistered: nhms-node27-new-system-lane.timer"]),
+        ("system-name-unregistered", [f"unregistered: {_CANONICAL_SERVICE}"]),
+        (
+            "system-name-moved-to-user-list",
+            [
+                f"unregistered: {_CANONICAL_TIMER}",
+                f"system-scope file listed as a user unit: {_CANONICAL_TIMER}",
+            ],
+        ),
+        (
+            "user-name-moved-to-system-list",
+            [
+                f"unregistered: {_RESIDENCY_TIMER}",
+                f"user-scope file listed as a system unit: {_RESIDENCY_TIMER}",
+            ],
+        ),
+        (
+            "listed-in-both-scopes",
+            [
+                f"listed in both scopes: {_CANONICAL_TIMER}",
+                f"system-scope file listed as a user unit: {_CANONICAL_TIMER}",
+            ],
+        ),
+        ("system-name-listed-and-excluded", [f"listed and excluded: {_CANONICAL_TIMER}"]),
     ),
 )
 def test_inventory_check_bites_on_a_copy_of_the_unit_directory(tmp_path: Path, change: str, expected: list) -> None:
@@ -1276,17 +1334,32 @@ def test_inventory_check_bites_on_a_copy_of_the_unit_directory(tmp_path: Path, c
         copy.parent.mkdir(parents=True, exist_ok=True)
         copy.write_bytes(path.read_bytes())
     listed = governance.DEFAULT_SERVICES
+    system_listed = governance.SYSTEM_SCOPE_SERVICES
     excluded = dict(governance.NOT_EXPECTED_UNITS)
-    assert _inventory_problems(tmp_path, listed, excluded) == []
+    assert _inventory_problems(tmp_path, listed, system_listed, excluded) == []
     if change == "extra-timer-file":
         (tmp_path / "nhms-node27-new-lane.timer").write_text("[Timer]\n", encoding="utf-8")
     elif change == "listed-and-excluded":
         excluded[_RESIDENCY_TIMER] = "x"
     elif change == "excluded-without-reason":
         excluded["nhms-node27-timeseries-compression-replay.service"] = " "
-    else:
+    elif change == "phantom-name":
         listed = (*listed, "nhms-node27-ghost.timer")
-    assert _inventory_problems(tmp_path, listed, excluded) == expected
+    elif change == "extra-system-timer-file":
+        (tmp_path / "system/nhms-node27-new-system-lane.timer").write_text("[Timer]\n", encoding="utf-8")
+    elif change == "system-name-unregistered":
+        system_listed = tuple(unit for unit in system_listed if unit != _CANONICAL_SERVICE)
+    elif change == "system-name-moved-to-user-list":
+        system_listed = tuple(unit for unit in system_listed if unit != _CANONICAL_TIMER)
+        listed = (*listed, _CANONICAL_TIMER)
+    elif change == "user-name-moved-to-system-list":
+        listed = tuple(unit for unit in listed if unit != _RESIDENCY_TIMER)
+        system_listed = (*system_listed, _RESIDENCY_TIMER)
+    elif change == "listed-in-both-scopes":
+        listed = (*listed, _CANONICAL_TIMER)
+    else:
+        excluded[_CANONICAL_TIMER] = "x"
+    assert _inventory_problems(tmp_path, listed, system_listed, excluded) == expected
 
 
 def test_listed_unit_not_found_is_critical_and_exits_one(
@@ -1355,7 +1428,7 @@ def test_excluded_units_are_never_queried(
     _, _, _, calls = _audit_with_systemctl(monkeypatch, tmp_path, capsys, _installed_replies(), "queried")
 
     queried = [argv[argv.index("show") + 1] for argv in calls if "show" in argv]
-    assert queried == list(governance.DEFAULT_SERVICES)
+    assert queried == list(governance.DEFAULT_SERVICES) + list(governance.SYSTEM_SCOPE_SERVICES)
     excluded = governance.NOT_EXPECTED_UNITS
     assert not [argv for argv in calls if any(name in token for name in excluded for token in argv)]
 
@@ -1458,3 +1531,346 @@ def test_unqueryable_systemctl_leaves_the_exit_code_alone(
 
     assert receipt["systemd"]["services"][_RESIDENCY_TIMER]["properties"] == {}
     assert (rc, receipt["recommendations"], capsys.readouterr().err) == (0, [], "")
+
+
+# ---------------------------------------------------------------------------
+# #3598 — the audit reads its system-scope lane units too
+# ---------------------------------------------------------------------------
+
+_SYSTEM_ALERT_TEMPLATE = "nhms-node27-system-unit-failure-alert@.service"
+#: The `systemctl … show <unit>` property arguments of every unit query, in order.
+_SHOW_PROPERTY_ARGS = [
+    token
+    for name in (
+        "Id",
+        "ActiveState",
+        "SubState",
+        "Result",
+        "ExecMainStatus",
+        "MemoryCurrent",
+        "NRestarts",
+        "LoadState",
+        "UnitFileState",
+    )
+    for token in ("-p", name)
+]
+#: The user-scope remedies as #3593 shipped them; a system-scope finding must not change them.
+_USER_NOT_LOADED_ACTION = (
+    "Install (or unmask / fix) the unit on node-27 from infra/systemd/, or list it in NOT_EXPECTED_UNITS with a reason."
+)
+_USER_NOT_ENABLED_ACTION = (
+    "Enable the timer (systemctl --user enable --now), or list it in NOT_EXPECTED_UNITS with a reason."
+)
+_SYSTEM_RUNBOOK = "docs/runbooks/production-ops/artifacts-and-storage.md"
+
+
+def _show_target(argv: list[str]) -> str:
+    return argv[argv.index("show") + 1]
+
+
+def test_each_scope_is_queried_with_its_own_command(monkeypatch: pytest.MonkeyPatch) -> None:
+    """User-scope units with `--user`, system-scope units without it, the same property
+    list for both; excluded names in neither; the system answers under `system_services`."""
+    calls: list[list[str]] = []
+    monkeypatch.setattr(governance, "_run_command", _fake_systemctl({}, calls))
+
+    payload = governance.collect_systemd(governance.DEFAULT_SERVICES)
+
+    shows = [argv for argv in calls if "show" in argv]
+    user = [argv for argv in shows if "--user" in argv]
+    system = [argv for argv in shows if "--user" not in argv]
+    assert [_show_target(argv) for argv in user] == list(governance.DEFAULT_SERVICES)
+    assert [_show_target(argv) for argv in system] == [_CANONICAL_SERVICE, _CANONICAL_TIMER]
+    for argv in user:
+        target = _show_target(argv)
+        assert argv == ["systemctl", "--user", "--no-pager", "--plain", "show", target, *_SHOW_PROPERTY_ARGS]
+    for argv in system:
+        assert argv == ["systemctl", "--no-pager", "--plain", "show", _show_target(argv), *_SHOW_PROPERTY_ARGS]
+    # No system-scope `list-timers`: the only other call is the user-scope one.
+    assert [argv for argv in calls if "show" not in argv] == [
+        ["systemctl", "--user", "list-timers", "--all", "--no-pager"]
+    ]
+    excluded = governance.NOT_EXPECTED_UNITS
+    assert not [argv for argv in calls if any(name in token for name in excluded for token in argv)]
+    assert list(payload.get("system_services", {})) == [_CANONICAL_SERVICE, _CANONICAL_TIMER]
+    for unit in (_CANONICAL_SERVICE, _CANONICAL_TIMER):
+        observed = payload["system_services"][unit]
+        assert observed["command"]["args"] == system[[_show_target(argv) for argv in system].index(unit)]
+        assert observed["properties"]["LoadState"] == "loaded"
+
+
+def test_system_scope_leaves_the_user_scope_receipt_shape_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`systemd.services` / `systemd.timers` are what a run without any system-scope
+    unit produces from the same answers; the system answers sit beside them."""
+    replies = {_CANONICAL_TIMER: _NEVER_INSTALLED_REPLY, _COVERAGE_TIMER: _DISABLED_TIMER_REPLY}
+    monkeypatch.setattr(governance, "_run_command", _fake_systemctl(replies, []))
+    with_system = governance.collect_systemd(governance.DEFAULT_SERVICES)
+    monkeypatch.setattr(governance, "SYSTEM_SCOPE_SERVICES", (), raising=False)
+    without_system = governance.collect_systemd(governance.DEFAULT_SERVICES)
+
+    assert set(with_system) == {"services", "timers", "system_services"}
+    assert with_system["services"] == without_system["services"]
+    assert with_system["timers"] == without_system["timers"]
+    assert list(with_system["services"]) == list(governance.DEFAULT_SERVICES)
+    assert without_system.get("system_services") == {}
+
+
+def _system_scope_findings(replies: dict[str, str]) -> tuple[list[dict], dict]:
+    """Recommendations and the `systemd` section for one collection in which the system-scope
+    units answer from `replies` (absent: loaded + enabled), through the real collector and rule."""
+    receipt = _healthy_receipt(_maintenance_section([]))
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(governance, "_run_command", _fake_systemctl(replies, []))
+        receipt["systemd"] = governance.collect_systemd(())
+    return governance._recommendations(receipt, governance.AuditThresholds()), receipt["systemd"]
+
+
+@pytest.mark.parametrize("unit", (_CANONICAL_SERVICE, _CANONICAL_TIMER), ids=("service", "timer"))
+@pytest.mark.parametrize(
+    ("load_state", "unit_file_state"), (("not-found", ""), ("masked", "masked")), ids=("not-found", "masked")
+)
+def test_system_scope_unit_not_loaded_is_critical(unit: str, load_state: str, unit_file_state: str) -> None:
+    findings, _ = _system_scope_findings({unit: _show_reply(load_state, unit_file_state)})
+    assert [(item["severity"], item["code"], item["evidence"]) for item in findings] == [
+        (
+            "critical",
+            "SYSTEMD_UNIT_NOT_LOADED",
+            {"unit": unit, "LoadState": load_state, "UnitFileState": unit_file_state, "scope": "system"},
+        )
+    ]
+
+
+@pytest.mark.parametrize("unit_file_state", ("disabled", ""), ids=("disabled", "empty"))
+def test_system_scope_timer_not_enabled_is_critical(unit_file_state: str) -> None:
+    findings, _ = _system_scope_findings({_CANONICAL_TIMER: _show_reply("loaded", unit_file_state)})
+    assert [(item["severity"], item["code"], item["evidence"]) for item in findings] == [
+        (
+            "critical",
+            "SYSTEMD_TIMER_NOT_ENABLED",
+            {"unit": _CANONICAL_TIMER, "LoadState": "loaded", "UnitFileState": unit_file_state, "scope": "system"},
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    "replies",
+    (
+        {_CANONICAL_SERVICE: _STATIC_SERVICE_REPLY, _CANONICAL_TIMER: _ENABLED_TIMER_REPLY},
+        {_CANONICAL_TIMER: _show_reply("loaded", None)},
+        {_CANONICAL_TIMER: "Id=stub\nActiveState=inactive\nUnitFileState=disabled\n"},
+        {_CANONICAL_SERVICE: "Id=stub\nActiveState=inactive\n"},
+    ),
+    ids=("healthy", "timer-no-file-state", "timer-no-load-state", "service-no-load-state"),
+)
+def test_system_scope_loaded_or_unobserved_raises_nothing(replies: dict[str, str]) -> None:
+    findings, systemd = _system_scope_findings(replies)
+    assert findings == []
+    assert set(systemd.get("system_services", {})) == {_CANONICAL_SERVICE, _CANONICAL_TIMER}
+
+
+def _system_scope_failing(status: str, user_replies: dict[str, str], calls: list[list[str]]):
+    """`_run_command` stand-in: every call without `--user` (the system manager) ends with
+    `status`; user-scope calls answer as `_fake_systemctl(user_replies)`."""
+    user = _fake_systemctl(user_replies, calls)
+
+    def _run(args, *, timeout: int = 20) -> dict:
+        argv = list(args)
+        if "--user" in argv:
+            return user(argv, timeout=timeout)
+        calls.append(argv)
+        return {"status": status, "args": argv}
+
+    return _run
+
+
+@pytest.mark.parametrize("status", ("failed", "timeout", "unavailable"))
+def test_unreadable_system_manager_raises_nothing_and_keeps_the_failed_query(status: str) -> None:
+    receipt = _healthy_receipt(_maintenance_section([]))
+    calls: list[list[str]] = []
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(governance, "_run_command", _system_scope_failing(status, {}, calls))
+        receipt["systemd"] = governance.collect_systemd(())
+    assert governance._recommendations(receipt, governance.AuditThresholds()) == []
+    system = receipt["systemd"].get("system_services", {})
+    assert list(system) == [_CANONICAL_SERVICE, _CANONICAL_TIMER]
+    for unit in system:
+        assert system[unit]["command"]["status"] == status
+        assert system[unit]["properties"] == {}
+
+
+@pytest.mark.parametrize("key", ("services", "system_services"))
+@pytest.mark.parametrize(("status", "expected"), (("failed", []), ("ok", ["SYSTEMD_UNIT_NOT_LOADED"])))
+def test_status_guard_holds_in_both_maps(key: str, status: str, expected: list) -> None:
+    """An injected entry that reports `not-found` but whose `show` did not succeed is not
+    observed; the same entry with `ok` is the finding (so the injection itself can bite)."""
+    receipt = _healthy_receipt(_maintenance_section([]))
+    receipt["systemd"] = {
+        key: {_CANONICAL_TIMER: {"command": {"status": status}, "properties": {"LoadState": "not-found"}}}
+    }
+    findings = governance._recommendations(receipt, governance.AuditThresholds())
+    assert [item["code"] for item in findings] == expected
+
+
+def test_receipt_without_system_services_raises_nothing() -> None:
+    """An older receipt (no `system_services` key) is judged as before, without error."""
+    receipt = _healthy_receipt(_maintenance_section([]))
+    receipt["systemd"] = {
+        "services": {_RESIDENCY_TIMER: {"command": {"status": "ok"}, "properties": {"LoadState": "loaded"}}},
+        "timers": {"status": "ok"},
+    }
+    assert governance._recommendations(receipt, governance.AuditThresholds()) == []
+
+
+def test_user_scope_action_texts_are_unchanged() -> None:
+    receipt = _healthy_receipt(_maintenance_section([]))
+    receipt["systemd"] = {
+        "services": {
+            _LISTED_SERVICE: {"command": {"status": "ok"}, "properties": {"LoadState": "not-found"}},
+            _RESIDENCY_TIMER: {
+                "command": {"status": "ok"},
+                "properties": {"LoadState": "loaded", "UnitFileState": "disabled"},
+            },
+        }
+    }
+    findings = governance._recommendations(receipt, governance.AuditThresholds())
+    assert [item["action"] for item in findings] == [_USER_NOT_LOADED_ACTION, _USER_NOT_ENABLED_ACTION]
+    assert [set(item["evidence"]) for item in findings] == [{"unit", "LoadState", "UnitFileState"}] * 2
+
+
+def test_user_finding_comes_before_the_system_finding_and_keeps_its_texts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    unit = "nhms-node27-download@GFS.timer"
+    replies = _installed_replies(**{unit: _NEVER_INSTALLED_REPLY, _CANONICAL_TIMER: _DISABLED_TIMER_REPLY})
+    rc, receipt, err, _ = _audit_with_systemctl(monkeypatch, tmp_path, capsys, replies, "both-scopes")
+
+    assert rc == 1
+    user, system = receipt["recommendations"]
+    assert (user["code"], user["evidence"], user["action"]) == (
+        "SYSTEMD_UNIT_NOT_LOADED",
+        {"unit": unit, "LoadState": "not-found", "UnitFileState": ""},
+        _USER_NOT_LOADED_ACTION,
+    )
+    assert (system["severity"], system["code"], system["evidence"]) == (
+        "critical",
+        "SYSTEMD_TIMER_NOT_ENABLED",
+        {"unit": _CANONICAL_TIMER, "LoadState": "loaded", "UnitFileState": "disabled", "scope": "system"},
+    )
+    assert "--user" not in system["action"]
+    assert "root" in system["action"]
+    assert _SYSTEM_RUNBOOK in system["action"]
+    assert err.splitlines() == [
+        f"{_CRITICAL_ANCHOR}SYSTEMD_UNIT_NOT_LOADED",
+        f"systemd unit: unit={unit} LoadState=not-found UnitFileState=",
+        f"{_CRITICAL_ANCHOR}SYSTEMD_TIMER_NOT_ENABLED",
+        f"systemd unit: unit={_CANONICAL_TIMER} LoadState=loaded UnitFileState=disabled scope=system",
+    ]
+
+
+def test_system_scope_not_loaded_unit_fails_the_audit_through_main(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rc, receipt, err, _ = _audit_with_systemctl(
+        monkeypatch, tmp_path, capsys, _installed_replies(**{_CANONICAL_TIMER: _NEVER_INSTALLED_REPLY}), "system"
+    )
+    assert rc == 1
+    assert receipt["status"] == "completed"
+    assert receipt["systemd"]["system_services"][_CANONICAL_TIMER]["properties"]["LoadState"] == "not-found"
+    assert [item["code"] for item in receipt["recommendations"]] == ["SYSTEMD_UNIT_NOT_LOADED"]
+    action = receipt["recommendations"][0]["action"]
+    assert "--user" not in action
+    assert "root" in action
+    assert _SYSTEM_RUNBOOK in action
+    assert err.splitlines() == [
+        f"{_CRITICAL_ANCHOR}SYSTEMD_UNIT_NOT_LOADED",
+        f"systemd unit: unit={_CANONICAL_TIMER} LoadState=not-found UnitFileState= scope=system",
+    ]
+
+
+def _audit_with_run_command(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str], run_command, label: str
+) -> tuple[int, dict, str]:
+    """`_audit_with_systemctl` with an arbitrary `_run_command` stand-in."""
+    healthy = _healthy_receipt(_maintenance_section([]))
+    working_set = {**healthy["working_set"], "projection_status": "no_uncompressed_chunk"}
+    del working_set["projected_peak_bytes"]
+    monkeypatch.setattr(governance, "collect_filesystem", lambda _config: json.loads(json.dumps(healthy["filesystem"])))
+    monkeypatch.setattr(governance, "collect_postgres", lambda _url: json.loads(json.dumps(healthy["postgres"])))
+    monkeypatch.setattr(governance, "collect_working_set", lambda *_a, **_k: dict(working_set))
+    monkeypatch.setattr(governance, "_run_command", run_command)
+    summary_path = tmp_path / f"governance-{label}.json"
+    rc = governance.main(["--summary-path", str(summary_path), "--quiet"])
+    return rc, json.loads(summary_path.read_text(encoding="utf-8")), capsys.readouterr().err
+
+
+def test_healthy_host_in_both_scopes_exits_as_without_the_systemd_observation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    healthy = _installed_replies(**{_CANONICAL_SERVICE: _STATIC_SERVICE_REPLY, _CANONICAL_TIMER: _ENABLED_TIMER_REPLY})
+    observed = _audit_with_run_command(monkeypatch, tmp_path, capsys, _fake_systemctl(healthy, []), "healthy")
+    unobserved = _audit_with_run_command(
+        monkeypatch, tmp_path, capsys, lambda args, **_k: {"status": "unavailable", "args": list(args)}, "unobserved"
+    )
+    assert (observed[0], observed[1]["recommendations"], observed[2]) == (0, [], "")
+    assert (observed[0], observed[1]["recommendations"], observed[2]) == (
+        unobserved[0],
+        unobserved[1]["recommendations"],
+        unobserved[2],
+    )
+
+
+@pytest.mark.parametrize("status", ("failed", "timeout", "unavailable"))
+def test_unreadable_system_manager_leaves_the_user_scope_finding_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], status: str
+) -> None:
+    unit = "nhms-node27-download@GFS.timer"
+    run = _system_scope_failing(status, _installed_replies(**{unit: _NEVER_INSTALLED_REPLY}), [])
+    rc, receipt, err = _audit_with_run_command(monkeypatch, tmp_path, capsys, run, status)
+    assert rc == 1
+    assert [(item["code"], item["evidence"]["unit"]) for item in receipt["recommendations"]] == [
+        ("SYSTEMD_UNIT_NOT_LOADED", unit)
+    ]
+    assert err.splitlines() == [
+        f"{_CRITICAL_ANCHOR}SYSTEMD_UNIT_NOT_LOADED",
+        f"systemd unit: unit={unit} LoadState=not-found UnitFileState=",
+    ]
+    assert receipt["systemd"].get("system_services", {}).get(_CANONICAL_TIMER, {}).get("command") == {
+        "status": status,
+        "args": ["systemctl", "--no-pager", "--plain", "show", _CANONICAL_TIMER, *_SHOW_PROPERTY_ARGS],
+    }
+
+
+def test_system_scope_inventory_is_the_canonical_retention_lane() -> None:
+    assert getattr(governance, "SYSTEM_SCOPE_SERVICES", None) == (_CANONICAL_SERVICE, _CANONICAL_TIMER)
+
+
+def test_system_alert_template_is_excluded_as_its_user_twin() -> None:
+    reason = "Template instantiated by OnFailure=; no standing instance."
+    assert governance.NOT_EXPECTED_UNITS[_SYSTEM_ALERT_TEMPLATE] == reason
+    assert governance.NOT_EXPECTED_UNITS["nhms-node27-unit-failure-alert@.service"] == reason
+
+
+def test_every_system_scope_unit_file_is_listed_there_or_excluded() -> None:
+    system_listed = set(getattr(governance, "SYSTEM_SCOPE_SERVICES", ()))
+    files = sorted(
+        path.name
+        for pattern in ("nhms-node27-*.service", "nhms-node27-*.timer")
+        for path in (_SYSTEMD_DIR / "system").rglob(pattern)
+    )
+    assert files, "no system-scope node-27 unit file found; the check below would be vacuous"
+    assert [name for name in files if name not in system_listed and name not in governance.NOT_EXPECTED_UNITS] == []
+
+
+def test_scopes_never_cross_and_no_name_is_in_two_tables() -> None:
+    system_dir = _SYSTEMD_DIR / "system"
+    system_files = {path.name for path in system_dir.rglob("nhms-node27-*")}
+    other_files = {path.name for path in _SYSTEMD_DIR.rglob("nhms-node27-*") if system_dir not in path.parents}
+    user_listed = set(governance.DEFAULT_SERVICES)
+    system_listed = set(getattr(governance, "SYSTEM_SCOPE_SERVICES", ()))
+    excluded = set(governance.NOT_EXPECTED_UNITS)
+
+    assert not (system_files - other_files) & {_unit_file_name(unit) for unit in user_listed}
+    assert not (other_files - system_files) & {_unit_file_name(unit) for unit in system_listed}
+    assert not user_listed & system_listed
+    assert not user_listed & excluded
+    assert not system_listed & excluded

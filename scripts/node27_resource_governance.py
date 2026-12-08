@@ -61,15 +61,18 @@ DEFAULT_SERVICES = (
     "nhms-node27-timeseries-retention.service",
     "nhms-node27-timeseries-retention.timer",
 )
+# #3598: the system-scope lane units (`infra/systemd/system/`, installed by root), read with the
+# system manager's query — `systemctl --user` reports them `not-found`. Not configurable.
+SYSTEM_SCOPE_SERVICES = (
+    "nhms-node27-canonical-retention.service",
+    "nhms-node27-canonical-retention.timer",
+)
 # #3593: tracked `nhms-node27-*` unit files anywhere under `infra/systemd/` deliberately not expected
 # on node-27 as a loaded, enabled unit. Never queried; read by the inventory test.
-_SYSTEM_SCOPE_REASON = "System scope (infra/systemd/system/); `systemctl --user` cannot see it — not audited here."
 NOT_EXPECTED_UNITS = {
-    "nhms-node27-canonical-retention.service": _SYSTEM_SCOPE_REASON,
-    "nhms-node27-canonical-retention.timer": _SYSTEM_SCOPE_REASON,
     "nhms-node27-download@.service": "Template; audited through its @GFS / @IFS instances.",
     "nhms-node27-download@.timer": "Template; audited through its @GFS / @IFS instances.",
-    "nhms-node27-system-unit-failure-alert@.service": _SYSTEM_SCOPE_REASON,
+    "nhms-node27-system-unit-failure-alert@.service": "Template instantiated by OnFailure=; no standing instance.",
     "nhms-node27-timeseries-compression-replay.service": "Manual replay unit with no timer; not installed.",
     "nhms-node27-unit-failure-alert@.service": "Template instantiated by OnFailure=; no standing instance.",
 }
@@ -123,46 +126,41 @@ def _json_default(value: Any) -> Any:
     return str(value)
 
 
-def collect_systemd(services: Iterable[str]) -> dict[str, Any]:
+_SHOW_PROPERTIES = (
+    "Id",
+    "ActiveState",
+    "SubState",
+    "Result",
+    "ExecMainStatus",
+    "MemoryCurrent",
+    "NRestarts",
+    "LoadState",
+    "UnitFileState",
+)
+
+
+def _show_units(units: Iterable[str], scope: tuple[str, ...]) -> dict[str, Any]:
+    """`systemctl show` of each unit's properties; `scope` is `("--user",)` or `()` (the system manager)."""
     collected: dict[str, Any] = {}
-    for service in services:
-        output = _run_command(
-            [
-                "systemctl",
-                "--user",
-                "--no-pager",
-                "--plain",
-                "show",
-                service,
-                "-p",
-                "Id",
-                "-p",
-                "ActiveState",
-                "-p",
-                "SubState",
-                "-p",
-                "Result",
-                "-p",
-                "ExecMainStatus",
-                "-p",
-                "MemoryCurrent",
-                "-p",
-                "NRestarts",
-                "-p",
-                "LoadState",
-                "-p",
-                "UnitFileState",
-            ]
-        )
+    for unit in units:
+        properties = [token for name in _SHOW_PROPERTIES for token in ("-p", name)]
+        output = _run_command(["systemctl", *scope, "--no-pager", "--plain", "show", unit, *properties])
         parsed: dict[str, str] = {}
         if output["status"] == "ok":
             for line in str(output.get("stdout", "")).splitlines():
                 if "=" in line:
                     key, value = line.split("=", 1)
                     parsed[key] = value
-        collected[service] = {"command": output, "properties": parsed}
+        collected[unit] = {"command": output, "properties": parsed}
+    return collected
+
+
+def collect_systemd(services: Iterable[str]) -> dict[str, Any]:
+    collected = _show_units(services, ("--user",))
     timers = _run_command(["systemctl", "--user", "list-timers", "--all", "--no-pager"])
-    return {"services": collected, "timers": timers}
+    # #3598: the system-scope lane units, same query without `--user`; beside, never inside, `services`.
+    system_services = _show_units(SYSTEM_SCOPE_SERVICES, ())
+    return {"services": collected, "timers": timers, "system_services": system_services}
 
 
 def _first_database_size(postgres: Mapping[str, Any], name: str = "nhms") -> int | None:
@@ -464,44 +462,64 @@ def _recommendations(receipt: Mapping[str, Any], thresholds: AuditThresholds) ->
     # ...), or a listed loaded timer that is not enabled, is a lane that silently
     # never runs. State that was not observed (`show` did not succeed, or did not
     # report the property at all) is no finding; a reported empty value is observed.
+    # #3598: the same rules for the system-scope units, after the user-scope ones;
+    # their evidence carries `scope: "system"` and their remedy is root's step.
     systemd = receipt.get("systemd")
-    units = systemd.get("services") if isinstance(systemd, Mapping) else None
-    for unit, observed in units.items() if isinstance(units, Mapping) else ():
-        command = observed.get("command") if isinstance(observed, Mapping) else None
-        properties = observed.get("properties") if isinstance(observed, Mapping) else None
-        if not isinstance(command, Mapping) or command.get("status") != "ok" or not isinstance(properties, Mapping):
-            continue
-        if "LoadState" not in properties:
-            continue
-        load_state = properties["LoadState"]
-        if load_state != "loaded":
-            code = SYSTEMD_UNIT_NOT_LOADED_CODE
-            action = (
-                "Install (or unmask / fix) the unit on node-27 from infra/systemd/, "
-                "or list it in NOT_EXPECTED_UNITS with a reason."
-            )
-        elif (
-            str(unit).endswith(".timer")
-            and "UnitFileState" in properties
-            and properties["UnitFileState"] != "enabled"
-        ):
-            code = SYSTEMD_TIMER_NOT_ENABLED_CODE
-            action = "Enable the timer (systemctl --user enable --now), or list it in NOT_EXPECTED_UNITS with a reason."
-        else:
-            continue
-        recommendations.append(
-            {
-                "severity": "critical",
-                "area": "systemd",
-                "code": code,
-                "evidence": {
-                    "unit": unit,
-                    "LoadState": load_state,
-                    "UnitFileState": properties.get("UnitFileState"),
-                },
-                "action": action,
+    system_runbook = "the canonical-retention section of docs/runbooks/production-ops/artifacts-and-storage.md"
+    for key, scope, not_loaded_action, not_enabled_action in (
+        (
+            "services",
+            None,
+            "Install (or unmask / fix) the unit on node-27 from infra/systemd/, "
+            "or list it in NOT_EXPECTED_UNITS with a reason.",
+            "Enable the timer (systemctl --user enable --now), or list it in NOT_EXPECTED_UNITS with a reason.",
+        ),
+        (
+            "system_services",
+            "system",
+            "System-scope unit: root installs (or unmasks / fixes) it on node-27 from infra/systemd/system/, "
+            f"see {system_runbook}; or move it from SYSTEM_SCOPE_SERVICES to NOT_EXPECTED_UNITS with a reason.",
+            f"System-scope timer: root enables it on node-27, see {system_runbook}; "
+            "or move it from SYSTEM_SCOPE_SERVICES to NOT_EXPECTED_UNITS with a reason.",
+        ),
+    ):
+        units = systemd.get(key) if isinstance(systemd, Mapping) else None
+        for unit, observed in units.items() if isinstance(units, Mapping) else ():
+            command = observed.get("command") if isinstance(observed, Mapping) else None
+            properties = observed.get("properties") if isinstance(observed, Mapping) else None
+            if not isinstance(command, Mapping) or command.get("status") != "ok" or not isinstance(properties, Mapping):
+                continue
+            if "LoadState" not in properties:
+                continue
+            load_state = properties["LoadState"]
+            if load_state != "loaded":
+                code = SYSTEMD_UNIT_NOT_LOADED_CODE
+                action = not_loaded_action
+            elif (
+                str(unit).endswith(".timer")
+                and "UnitFileState" in properties
+                and properties["UnitFileState"] != "enabled"
+            ):
+                code = SYSTEMD_TIMER_NOT_ENABLED_CODE
+                action = not_enabled_action
+            else:
+                continue
+            evidence = {
+                "unit": unit,
+                "LoadState": load_state,
+                "UnitFileState": properties.get("UnitFileState"),
             }
-        )
+            if scope is not None:
+                evidence["scope"] = scope
+            recommendations.append(
+                {
+                    "severity": "critical",
+                    "area": "systemd",
+                    "code": code,
+                    "evidence": evidence,
+                    "action": action,
+                }
+            )
     return recommendations
 
 
@@ -921,7 +939,8 @@ def _critical_detail_lines(code: str, item: Mapping[str, Any], receipt: Mapping[
     if code in {SYSTEMD_UNIT_NOT_LOADED_CODE, SYSTEMD_TIMER_NOT_ENABLED_CODE}:
         evidence = item.get("evidence")
         values = evidence if isinstance(evidence, Mapping) else {}
-        return [_diagnostic_fields("systemd unit: ", values, ("unit", "LoadState", "UnitFileState"))]
+        names = ("unit", "LoadState", "UnitFileState") + (("scope",) if "scope" in values else ())
+        return [_diagnostic_fields("systemd unit: ", values, names)]
     working_set = receipt.get("working_set") or {}
     if code == RUNWAY_CRITICAL_CODE:
         evidence = item.get("evidence")

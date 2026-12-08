@@ -8792,6 +8792,11 @@ before a receipt exists.
      `LoadState` is not `loaded` is `SYSTEMD_UNIT_NOT_LOADED`, a loaded listed
      timer whose `UnitFileState` is not `enabled` is `SYSTEMD_TIMER_NOT_ENABLED`,
      both critical; a unit whose state could not be queried raises neither.
+     Since #3598 the same two rules also judge the system-scope lane units
+     (`SYSTEM_SCOPE_SERVICES`: the canonical-retention service and timer),
+     read by a second query without `--user` and recorded under the receipt
+     key `systemd.system_services`; such a finding's evidence carries
+     `scope: "system"`.
      Database-size recommendations remain `info`, not a critical proxy for
      destination capacity. The lag (172800 seconds), the safety margin and the
      other thresholds are unchanged; the peak formula still fills
