@@ -749,7 +749,9 @@ done < "$PIN_DIR/pins.tsv"
 
   #3593 起 `critical` 也包括 unit 清单：清单里的 unit 未加载（`SYSTEMD_UNIT_NOT_LOADED`）或
   timer 没启用（`SYSTEMD_TIMER_NOT_ENABLED`）。bring-up 时先把 `infra/systemd/` 下各车道的
-  unit 装齐、timer 全部 `enable --now`，否则第一个每日 tick 就会发信。
+  unit 装齐、timer 全部 `enable --now`，否则第一个每日 tick 就会发信。#3598 起清单也包括系统级的
+  `nhms-node27-canonical-retention.{service,timer}`（root 按
+  `docs/runbooks/production-ops/artifacts-and-storage.md` 的「node-27 canonical 删除持锁」一节安装）。
 
 ---
 
