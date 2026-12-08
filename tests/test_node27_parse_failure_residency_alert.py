@@ -18,6 +18,7 @@ injected clock), not from the implementation.
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 from collections.abc import Callable
@@ -389,7 +390,7 @@ def test_cli_flags_override_the_env(tmp_path: Path, capsys: pytest.CaptureFixtur
 
 def test_a_held_lock_skips_the_tick_without_alerting(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     config = alert.config_from_env(_env(tmp_path))
-    fd = alert.acquire_lock(config.lock_path)
+    fd = alert.acquire_lock(config.lock_path, T0)
     assert fd is not None
     try:
         rc, lines = _tick(tmp_path, capsys, T0, [_row("run-a")], NHMS_PARSE_RESIDENCY_THRESHOLD_HOURS="0")
@@ -761,3 +762,176 @@ def test_the_observation_query_reads_both_sources_and_ignores_the_forcing_store(
         ("run-pub-latest", "MODEL_RIVER_FILE_MALFORMED", "published_reparse"),
         ("run-pub-never-parsed", "", "published_reparse"),
     ]
+
+
+# ---------------------------------------------------------------------------
+# #3576: a lock held beyond the bound is reported, not skipped forever.
+# The bound (900 s) is the unit's TimeoutStartSec=300 plus the 180 s systemd
+# needs to kill a oneshot that reaches it, with margin; the holder stamps the
+# lock file's mtime with its own `now`, a blocked pass reads that stamp.
+# ---------------------------------------------------------------------------
+
+LOCK_BOUND_SECONDS = 900
+_RUNBOOK = "docs/runbooks/production-ops/parse-failure-residency-alert.md"
+_SKIP_LINE = "parse-failure-residency: another instance holds the lock; tick skipped"
+_VALID_STATE = json.dumps({"schema_version": 1, "runs": {}})
+
+
+def _lock_file(tmp_path: Path) -> Path:
+    return tmp_path / "state" / "state.json.lock"
+
+
+def _hold_lock_with_mtime(tmp_path: Path, mtime: int) -> int:
+    """Another pass's descriptor holding the lock, the lock file's mtime set to ``mtime`` (epoch seconds)."""
+    _lock_file(tmp_path).parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(_lock_file(tmp_path), os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    os.utime(_lock_file(tmp_path), (mtime, mtime))
+    return fd
+
+
+def _write_state_text(tmp_path: Path, text: str) -> bytes:
+    state_path = tmp_path / "state" / "state.json"
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    state_path.write_text(text, encoding="utf-8")
+    return state_path.read_bytes()
+
+
+def _held_minutes(line: str) -> str:
+    (value,) = [token.split("=", 1)[1] for token in line.split() if token.startswith("held_minutes=")]
+    return value
+
+
+def _held_tick(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], mtime: int, *, now: datetime = T0
+) -> tuple[int, list[str], _Observer, float]:
+    """One pass while another descriptor holds the lock stamped ``mtime``; returns the lock mtime after it."""
+    observer = _Observer()
+    fd = _hold_lock_with_mtime(tmp_path, mtime)
+    try:
+        rc = alert.main([], now=now, observe=observer, env=_env(tmp_path, NHMS_PARSE_RESIDENCY_THRESHOLD_HOURS="0"))
+        after = os.stat(_lock_file(tmp_path)).st_mtime
+    finally:
+        os.close(fd)
+    return rc, capsys.readouterr().out.splitlines(), observer, after
+
+
+@pytest.mark.parametrize(
+    "offset_seconds", [-899, -900, 901, 3600], ids=["899s-ago", "900s-ago", "901s-ahead", "1h-ahead"]
+)
+def test_a_lock_held_within_the_bound_still_skips_the_tick_with_the_one_line(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], offset_seconds: int
+) -> None:
+    before = _write_state_text(tmp_path, _VALID_STATE)
+    mtime = int(T0.timestamp()) + offset_seconds
+
+    rc, lines, observer, after = _held_tick(tmp_path, capsys, mtime)
+
+    assert rc == 0
+    assert lines == [_SKIP_LINE]
+    assert (tmp_path / "state" / "state.json").read_bytes() == before
+    assert observer.floors == []
+    assert after == mtime  # a blocked pass never stamps
+
+
+@pytest.mark.parametrize("state", ["absent", "valid", "corrupt"])
+def test_a_lock_held_beyond_the_bound_is_exit_2_lock_held_naming_the_lock(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], state: str
+) -> None:
+    state_path = tmp_path / "state" / "state.json"
+    before = None
+    if state == "valid":
+        before = _write_state_text(tmp_path, _VALID_STATE)
+    elif state == "corrupt":
+        before = _write_state_text(tmp_path, "{not json")
+    mtime = int(T0.timestamp()) - (LOCK_BOUND_SECONDS + 1)
+
+    rc, lines, observer, after = _held_tick(tmp_path, capsys, mtime)
+
+    assert rc == 2
+    assert len(lines) == 1, lines
+    assert lines[0].startswith("PARSE_FAILURE_RESIDENCY_LOCK_HELD reason="), lines
+    assert str(_lock_file(tmp_path)) in lines[0]
+    assert _held_minutes(lines[0]) == "15"
+    assert lines[0].endswith(f"runbook={_RUNBOOK}")
+    if before is None:
+        assert not state_path.exists()
+    else:
+        assert state_path.read_bytes() == before
+    assert observer.floors == []
+    assert after == mtime
+
+
+def test_a_lock_held_for_hours_reports_its_age_in_whole_minutes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # 5 h 59 s: floor 300, rounding 301.
+    rc, lines, _observer, _after = _held_tick(tmp_path, capsys, int(T0.timestamp()) - 5 * 3600 - 59)
+
+    assert rc == 2
+    assert _held_minutes(lines[0]) == "300", lines
+
+
+def test_the_pass_holding_the_lock_stamps_its_own_now_and_a_stale_unheld_stamp_is_no_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    later = T0 + timedelta(minutes=30)
+
+    rc_first, lines_first = _tick(tmp_path, capsys, T0, [])
+    first_mtime = os.stat(_lock_file(tmp_path)).st_mtime
+    rc_second, lines_second = _tick(tmp_path, capsys, later, [])
+    second_mtime = os.stat(_lock_file(tmp_path)).st_mtime
+
+    # The second pass finds a 30-minute-old stamp and nobody holding the lock: a normal pass.
+    assert (rc_first, rc_second) == (0, 0)
+    assert lines_first[0].startswith("parse-failure-residency now=2026-09-19T05:55:00Z watched=0 ")
+    assert lines_second[0].startswith("parse-failure-residency now=2026-09-19T06:25:00Z watched=0 ")
+    assert int(first_mtime) == int(T0.timestamp())
+    assert int(second_mtime) == int(later.timestamp())
+
+
+def test_a_lock_that_cannot_be_stamped_is_config_invalid_and_the_lock_is_released(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    before = _write_state_text(tmp_path, _VALID_STATE)
+    stamped: list[object] = []
+
+    def refuse(target: object, *args: object, **kwargs: object) -> None:
+        stamped.append(target)
+        raise OSError("utime refused")
+
+    monkeypatch.setattr(alert.os, "utime", refuse)
+    observer = _Observer([_row("run-a")])
+    rc = alert.main([], now=T0, observe=observer, env=_env(tmp_path))
+    monkeypatch.undo()
+    lines = capsys.readouterr().out.splitlines()
+
+    assert rc == 2
+    _assert_typed(lines, "CONFIG_INVALID")
+    assert "utime refused" in lines[0]
+    assert len(stamped) == 1
+    assert observer.floors == []
+    assert (tmp_path / "state" / "state.json").read_bytes() == before
+    # Released: another descriptor takes it at once ...
+    probe = os.open(_lock_file(tmp_path), os.O_RDWR)
+    try:
+        fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(probe, fcntl.LOCK_UN)
+    finally:
+        os.close(probe)
+    # ... and the next pass is a normal one.
+    rc_next, lines_next = _tick(tmp_path, capsys, T0 + TICK, [])
+    assert rc_next == 0
+    assert lines_next[0].startswith("parse-failure-residency now=2026-09-19T06:25:00Z watched=0 ")
+
+
+def _directive_values(path: Path, key: str) -> list[str]:
+    return [line.split("=", 1)[1] for line in _directives(path) if line.startswith(f"{key}=")]
+
+
+def test_the_lock_bound_covers_the_longest_hold_of_a_pass_started_by_the_unit() -> None:
+    # A oneshot reaching TimeoutStartSec gets SIGTERM, SIGKILL after the default
+    # 90 s stop timeout, and is failed after another 90 s.
+    (timeout_start,) = _directive_values(_SERVICE_PATH, "TimeoutStartSec")
+    assert _directive_values(_SERVICE_PATH, "TimeoutStopSec") == []
+    assert alert.LOCK_HELD_MAX_SECONDS > int(timeout_start) + 180

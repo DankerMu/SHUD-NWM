@@ -9,6 +9,7 @@ sendmail, no network, no sleeps.
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import re
@@ -782,7 +783,7 @@ def test_b13_second_instance_is_a_structured_no_op(
 ) -> None:
     env = _env(tmp_path)
     config = alerter.config_from_env(env)
-    held = alerter.acquire_lock(config.lock_path)
+    held = alerter.acquire_lock(config.lock_path, T0)
     assert held is not None
     try:
         code = main_with(
@@ -808,7 +809,7 @@ def test_b13_lock_is_released_so_the_next_tick_runs(tmp_path: Path) -> None:
     assert main_with(env, now=T0, observe=_provider(_baseline_snapshot()), sendmail=sendmail) == 0
     assert config.state_path.exists()
 
-    fd = alerter.acquire_lock(config.lock_path)
+    fd = alerter.acquire_lock(config.lock_path, T0)
     assert fd is not None
     alerter.release_lock(fd)
 
@@ -2035,7 +2036,7 @@ def test_b27_unexpected_lock_stage_error_is_a_structured_config_error(
 
     monkeypatch.setattr(alerter.os, "open", exploding_open)
     with pytest.raises(alerter.FrontierAlertConfigError) as excinfo:
-        alerter.acquire_lock(tmp_path / "state" / "frontier.lock")
+        alerter.acquire_lock(tmp_path / "state" / "frontier.lock", T0)
     assert "ValueError" in str(excinfo.value)
 
 
@@ -2189,3 +2190,316 @@ def test_b34_the_folded_stderr_tail_is_bounded(monkeypatch: pytest.MonkeyPatch) 
     assert result.error is not None
     assert len(result.error) < 1_000
     assert "SMTP-FAILED stage=login" in result.error  # the TAIL is what is kept
+
+
+# ---------------------------------------------------------------------------
+# #3576 — a lock held beyond the bound is reported, not skipped forever.
+# The bound (1500 s) is the unit's TimeoutStartSec=900 plus the 180 s systemd
+# needs to kill a oneshot that reaches it, with margin, and below the 30-min
+# tick. The holder stamps the lock file's mtime with its own `now`; a blocked
+# pass reads that stamp. Beyond the bound the pass mails a lock-held notice
+# itself (the unit has no OnFailure=) on every tick and touches no file.
+# ---------------------------------------------------------------------------
+
+LOCK_BOUND_SECONDS = 1500
+_TIMER_PATH = _REPO_ROOT / "infra/systemd/nhms-node27-frontier-alert.timer"
+_LOCK_HELD_SUBJECT = "[NHMS] monitoring-degraded: lock-held on node-27 frontier alerter"
+_LOCK_HELD_EMAIL_KEYS = {"event", "detail", "subject", "sent", "dry_run", "returncode", "error", "evidence"}
+
+
+def _hold_lock_with_mtime(config: alerter.AlertConfig, mtime: int) -> int:
+    """Another pass's descriptor holding the lock, the lock file's mtime set to ``mtime`` (epoch seconds)."""
+    config.lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(config.lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    os.utime(config.lock_path, (mtime, mtime))
+    return fd
+
+
+def _held_main(
+    env: Mapping[str, str],
+    capsys: pytest.CaptureFixture[str],
+    mtime: int,
+    *,
+    now: datetime = T0,
+    sendmail: Any,
+    argv: list[str] | None = None,
+) -> tuple[int, dict[str, Any], float]:
+    """One pass while another descriptor holds the lock stamped ``mtime``; returns the lock mtime after it."""
+    config = alerter.config_from_env(env)
+    fd = _hold_lock_with_mtime(config, mtime)
+    try:
+        code = main_with(env, now=now, observe=_exploding_provider(), sendmail=sendmail, argv=argv)
+        after = os.stat(config.lock_path).st_mtime
+    finally:
+        os.close(fd)
+    stdout = capsys.readouterr().out
+    # stdout lands in frontier-alert.log: the mail address never does.
+    assert RECIPIENT not in stdout
+    out = stdout.strip().splitlines()
+    assert len(out) == 1, out
+    return code, json.loads(out[0]), after
+
+
+def _no_lane_file(config: alerter.AlertConfig) -> bool:
+    return not any(path.exists() for path in (config.state_path, config.receipt_path, config.events_path))
+
+
+def _body(message: str) -> str:
+    return message.split("\r\n\r\n", 1)[1]
+
+
+@pytest.mark.parametrize(
+    "offset_seconds", [-1499, -1500, 1501, 3600], ids=["1499s-ago", "1500s-ago", "1501s-ahead", "1h-ahead"]
+)
+def test_a_lock_held_within_the_bound_is_still_the_structured_no_op(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], offset_seconds: int
+) -> None:
+    env = _env(tmp_path)
+    config = alerter.config_from_env(env)
+    mtime = int(T0.timestamp()) + offset_seconds
+
+    code, payload, after = _held_main(env, capsys, mtime, sendmail=ExplodingSendmail())
+
+    assert code == 0
+    assert payload == {
+        "status": "skipped",
+        "code": "FRONTIER_ALERT_CONCURRENT_INVOCATION",
+        "generated_at": "2026-08-13T00:00:00+00:00",
+        "lock_path": str(config.lock_path),
+    }
+    assert _no_lane_file(config)
+    assert after == mtime  # a blocked pass never stamps
+
+
+@pytest.mark.parametrize("lane_files", ["absent", "present"])
+def test_a_lock_held_beyond_the_bound_mails_one_lock_held_notice_and_touches_no_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], lane_files: str
+) -> None:
+    env = _env(tmp_path)
+    config = alerter.config_from_env(env)
+    before: dict[Path, bytes] = {}
+    if lane_files == "present":
+        snapshot = _baseline_snapshot()
+        _bootstrap(config, snapshot, now=T0 - timedelta(hours=5))
+        _tick(config, now=T0 - timedelta(hours=1), snapshot=snapshot, sendmail=FakeSendmail())
+        before = {path: path.read_bytes() for path in (config.state_path, config.receipt_path, config.events_path)}
+    sendmail = FakeSendmail()
+    mtime = int(T0.timestamp()) - (LOCK_BOUND_SECONDS + 1)
+
+    code, payload, after = _held_main(env, capsys, mtime, sendmail=sendmail)
+
+    assert code == 1
+    assert len(sendmail.calls) == 1
+    assert sendmail.header("X-NHMS-Alert-Event") == "monitoring-degraded"
+    assert sendmail.subject() == _LOCK_HELD_SUBJECT
+    body = _body(sendmail.messages[0])
+    assert str(config.lock_path) in body
+    assert " 25 minutes" in body
+    assert "(bound 1500 s)" in body
+    assert "No frontier stall observation is being made" in body
+    assert "a manual run left open" in body
+    assert "Now: 2026-08-13T00:00:00+00:00" in body
+    assert f"Runbook: {alerter.RUNBOOK_REFERENCE}" in body
+    assert payload["status"] == "degraded"
+    assert payload["code"] == "FRONTIER_ALERT_LOCK_HELD"
+    assert payload["generated_at"] == "2026-08-13T00:00:00+00:00"
+    assert payload["lock_path"] == str(config.lock_path)
+    assert payload["held_minutes"] == 25
+    assert payload["bound_seconds"] == 1500
+    (record,) = payload["emails"]
+    assert set(record) == _LOCK_HELD_EMAIL_KEYS
+    assert record["sent"] is True
+    assert record["dry_run"] is False
+    assert record["event"] == "monitoring-degraded"
+    assert record["detail"] == "lock-held"
+    assert record["subject"] == _LOCK_HELD_SUBJECT
+    assert record["returncode"] == 0
+    assert "evidence" in record
+    assert after == mtime
+    if lane_files == "absent":
+        assert _no_lane_file(config)
+    else:
+        for path, payload_bytes in before.items():
+            assert path.read_bytes() == payload_bytes, path
+
+
+def test_a_lock_held_for_hours_reports_its_age_in_whole_minutes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sendmail = FakeSendmail()
+    # 5 h 59 s: floor 300, rounding 301.
+    code, payload, _after = _held_main(
+        _env(tmp_path), capsys, int(T0.timestamp()) - 5 * 3600 - 59, sendmail=sendmail
+    )
+
+    assert code == 1
+    assert payload["held_minutes"] == 300
+    assert " 300 minutes" in _body(sendmail.messages[0])
+
+
+def test_the_lock_held_notice_uses_the_production_runner_when_none_is_injected(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    production = FakeSendmail()
+    monkeypatch.setattr(alerter, "default_sendmail_runner", production)
+
+    code, payload, _after = _held_main(
+        _env(tmp_path), capsys, int(T0.timestamp()) - (LOCK_BOUND_SECONDS + 1), sendmail=None
+    )
+
+    assert code == 1
+    assert len(production.calls) == 1
+    assert set(payload["emails"][0]) == _LOCK_HELD_EMAIL_KEYS
+    assert payload["emails"][0]["sent"] is True
+
+
+def test_a_lock_held_notice_is_sent_on_every_tick(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    env = _env(tmp_path)
+    sendmail = FakeSendmail()
+    mtime = int(T0.timestamp()) - (LOCK_BOUND_SECONDS + 1)
+
+    first, _payload, _after = _held_main(env, capsys, mtime, sendmail=sendmail)
+    second, payload, _after = _held_main(env, capsys, mtime, now=T0 + timedelta(minutes=30), sendmail=sendmail)
+
+    assert (first, second) == (1, 1)
+    assert len(sendmail.calls) == 2
+    assert [sendmail.subject(index) for index in range(2)] == [_LOCK_HELD_SUBJECT, _LOCK_HELD_SUBJECT]
+    assert payload["held_minutes"] == 55
+    assert _no_lane_file(alerter.config_from_env(env))
+
+
+def test_a_dry_run_beyond_the_bound_records_the_notice_and_sends_nothing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    env = _env(tmp_path)
+
+    code, payload, _after = _held_main(
+        env,
+        capsys,
+        int(T0.timestamp()) - (LOCK_BOUND_SECONDS + 1),
+        sendmail=ExplodingSendmail(),
+        argv=["--once", "--dry-run"],
+    )
+
+    assert code == 1
+    assert payload["code"] == "FRONTIER_ALERT_LOCK_HELD"
+    (record,) = payload["emails"]
+    assert set(record) == _LOCK_HELD_EMAIL_KEYS
+    assert record["dry_run"] is True
+    assert record["sent"] is False
+    assert record["detail"] == "lock-held"
+    assert _no_lane_file(alerter.config_from_env(env))
+
+
+def test_a_failed_lock_held_send_is_recorded_and_changes_nothing_else(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    env = _env(tmp_path)
+    sendmail = FakeSendmail([alerter.SendResult(returncode=69, error="SMTP-FAILED stage=connect")])
+
+    code, payload, _after = _held_main(
+        env, capsys, int(T0.timestamp()) - (LOCK_BOUND_SECONDS + 1), sendmail=sendmail
+    )
+
+    assert code == 1
+    assert len(sendmail.calls) == 1
+    assert payload["code"] == "FRONTIER_ALERT_LOCK_HELD"
+    (record,) = payload["emails"]
+    assert set(record) == _LOCK_HELD_EMAIL_KEYS
+    assert record["sent"] is False
+    assert record["returncode"] == 69
+    assert "SMTP-FAILED stage=connect" in record["error"]
+    assert _no_lane_file(alerter.config_from_env(env))
+
+
+def test_the_pass_holding_the_lock_stamps_its_own_now_and_a_stale_unheld_stamp_is_no_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    env = _env(tmp_path)
+    config = alerter.config_from_env(env)
+    later = T0 + timedelta(minutes=30)
+
+    first = main_with(env, now=T0, observe=_provider(_baseline_snapshot()), sendmail=FakeSendmail())
+    first_mtime = os.stat(config.lock_path).st_mtime
+    second = main_with(env, now=later, observe=_provider(_baseline_snapshot()), sendmail=FakeSendmail())
+    second_mtime = os.stat(config.lock_path).st_mtime
+
+    # The second pass finds a 30-minute-old stamp and nobody holding the lock: a normal pass.
+    assert (first, second) == (0, 0)
+    printed = [json.loads(line) for line in capsys.readouterr().out.strip().splitlines()]
+    assert [entry["status"] for entry in printed] == ["ok", "ok"]
+    assert int(first_mtime) == int(T0.timestamp())
+    assert int(second_mtime) == int(later.timestamp())
+
+
+def test_a_lock_that_cannot_be_stamped_is_config_invalid_with_no_mail_and_the_lock_is_released(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = _env(tmp_path)
+    config = alerter.config_from_env(env)
+    sendmail = FakeSendmail()
+    stamped: list[object] = []
+
+    def refuse(target: object, *args: object, **kwargs: object) -> None:
+        stamped.append(target)
+        raise OSError("utime refused")
+
+    monkeypatch.setattr(alerter.os, "utime", refuse)
+    code = main_with(env, now=T0, observe=_exploding_provider(), sendmail=sendmail)
+    monkeypatch.undo()
+
+    assert code == 2
+    assert sendmail.calls == []
+    assert len(stamped) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    payload = json.loads(captured.err.strip().splitlines()[-1])
+    assert payload["status"] == "failed"
+    assert payload["code"] == "FRONTIER_ALERT_CONFIG_INVALID"
+    assert "utime refused" in payload["reason"]
+    assert _no_lane_file(config)
+    # Released: another descriptor takes it at once ...
+    probe = os.open(config.lock_path, os.O_RDWR)
+    try:
+        fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(probe, fcntl.LOCK_UN)
+    finally:
+        os.close(probe)
+    # ... and the next pass is a normal one.
+    assert main_with(env, now=T0, observe=_provider(_baseline_snapshot()), sendmail=sendmail) == 0
+    assert config.state_path.exists()
+
+
+def test_a_dry_run_pass_that_gets_the_lock_stamps_it(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    env = _env(tmp_path)
+    config = alerter.config_from_env(env)
+
+    code = main_with(
+        env, now=T0, observe=_provider(_baseline_snapshot()), sendmail=ExplodingSendmail(), argv=["--once", "--dry-run"]
+    )
+
+    assert code == 0
+    assert json.loads(capsys.readouterr().out.strip().splitlines()[-1])["dry_run"] is True
+    assert int(os.stat(config.lock_path).st_mtime) == int(T0.timestamp())
+    assert _no_lane_file(config)
+
+
+def _directive_values(path: Path, key: str) -> list[str]:
+    lines = path.read_text(encoding="utf-8").splitlines()
+    return [line.split("=", 1)[1] for line in lines if line.startswith(f"{key}=")]
+
+
+def test_the_frontier_unit_still_has_no_on_failure() -> None:
+    """The lane mails itself; an OnFailure= would mail an empty `append:` body."""
+    assert _directive_values(_SERVICE_PATH, "OnFailure") == []
+
+
+def test_the_lock_bound_covers_the_longest_hold_of_a_pass_started_by_the_unit_and_is_below_the_tick() -> None:
+    # A oneshot reaching TimeoutStartSec gets SIGTERM, SIGKILL after the default
+    # 90 s stop timeout, and is failed after another 90 s.
+    (timeout_start,) = _directive_values(_SERVICE_PATH, "TimeoutStartSec")
+    assert _directive_values(_SERVICE_PATH, "TimeoutStopSec") == []
+    assert alerter.LOCK_HELD_MAX_SECONDS > int(timeout_start) + 180
+    assert _directive_values(_TIMER_PATH, "OnCalendar") == ["*:00/30"]
+    assert alerter.LOCK_HELD_MAX_SECONDS < 1800

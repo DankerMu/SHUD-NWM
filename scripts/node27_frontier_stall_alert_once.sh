@@ -112,7 +112,9 @@ cd "$REPO" || blocked "REPO_UNAVAILABLE"
 
 echo "[$(ts)] node27-frontier-alert: start" >> "$LOG_FILE"
 # Single-instance mutex is inside the runner; a contended tick exits 0 with a
-# structured FRONTIER_ALERT_CONCURRENT_INVOCATION log line.
+# structured FRONTIER_ALERT_CONCURRENT_INVOCATION log line while the holder's
+# stamp on the lock is at most the runner's LOCK_HELD_MAX_SECONDS old, and
+# beyond it mails a lock-held notice and exits 1 with FRONTIER_ALERT_LOCK_HELD.
 "$PYTHON_BIN" "$SCRIPT" --once "$@" >> "$LOG_FILE" 2>&1
 RC=$?
 echo "[$(ts)] node27-frontier-alert: done rc=$RC" >> "$LOG_FILE"
