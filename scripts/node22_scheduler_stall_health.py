@@ -2267,6 +2267,157 @@ def collect(*, now: datetime, config: Config) -> Observations:
     return observations
 
 
+# ---------------------------------------------------------------------------
+# The stuck cycles on the journal (#3574)
+# ---------------------------------------------------------------------------
+
+#: The two verdicts that mean "work is not moving"; only they name cycles.
+STUCK_VERDICTS = frozenset({VERDICT_SUBMISSION_STALLED, VERDICT_NO_PROGRESS_CIRCUIT_OPEN})
+MAX_STUCK_GROUP_LINES = 6
+MAX_STUCK_EXAMPLES = 3
+MAX_STUCK_FIELD_LENGTH = 64
+STUCK_UNKNOWN_CYCLE = "unknown"
+_ASCII_DIGITS = frozenset("0123456789")
+#: The candidate id's time, ``YYYY-MM-DDTHH:MM:SS``; ``D`` is one ASCII digit.
+_CANDIDATE_TIME_SHAPE = "DDDD-DD-DDTDD:DD:DD"
+
+
+def candidate_cycle_key_and_model(subject_id: str) -> tuple[str, str] | None:
+    """``(<source lower>_<YYYYMMDDHH>, <model>)`` of a candidate-form id, else ``None``.
+
+    The form the scheduler writes, ``<source>:<YYYY-MM-DDTHH:MM:SS>Z:<model>[:...]``
+    (``+00:00`` accepted for ``Z``); the pattern is
+    ``^([^:]+):(\\d{4})-(\\d{2})-(\\d{2})T(\\d{2}):\\d{2}:\\d{2}(Z|\\+00:00):([^:]+)(:|$)``
+    with ASCII digits.  Read only to label the stuck lines: the frontier
+    bypass (``subject_on_frontier``) deliberately does not use it (#3596).
+    """
+
+    source, separator, rest = subject_id.partition(":")
+    if not separator or not source:
+        return None
+    stamp = rest[: len(_CANDIDATE_TIME_SHAPE)]
+    if len(stamp) != len(_CANDIDATE_TIME_SHAPE) or not all(
+        char in _ASCII_DIGITS if shape == "D" else char == shape
+        for char, shape in zip(stamp, _CANDIDATE_TIME_SHAPE, strict=True)
+    ):
+        return None
+    after = rest[len(_CANDIDATE_TIME_SHAPE) :]
+    for zone in ("Z:", "+00:00:"):
+        if after.startswith(zone):
+            model = after[len(zone) :].partition(":")[0]
+            if not model:
+                return None
+            return f"{source.lower()}_{stamp[0:4]}{stamp[5:7]}{stamp[8:10]}{stamp[11:13]}", model
+    return None
+
+
+def _job_cycle_key(subject_id: str) -> str | None:
+    """``<name lower>_<10 digits>`` at the first ``(^|_)<name>_<10 digits>(_|$)``, else ``None``."""
+
+    segments = subject_id.split("_")
+    for index in range(len(segments) - 1):
+        name, digits = segments[index], segments[index + 1]
+        if name and len(digits) == 10 and all(char in _ASCII_DIGITS for char in digits):
+            return f"{name.lower()}_{digits}"
+    return None
+
+
+def _stuck_field(value: str) -> str:
+    """Printable ASCII only, one ``?`` per other character, cut to 64."""
+
+    return "".join(char if "!" <= char <= "~" else "?" for char in value)[:MAX_STUCK_FIELD_LENGTH]
+
+
+def _stuck_cycle(subject_id: str) -> tuple[tuple[int, str, str], str, str]:
+    """``(order key, printed cycle, printed example token)`` of one subject id."""
+
+    parsed = candidate_cycle_key_and_model(subject_id)
+    if parsed is not None:
+        key, token = parsed
+    else:
+        key, token = _job_cycle_key(subject_id), subject_id
+    if key is None:
+        return (1, "", ""), STUCK_UNKNOWN_CYCLE, _stuck_field(token)
+    name, _underscore, digits = key.rpartition("_")
+    return (0, digits, name), _stuck_field(key), _stuck_field(token)
+
+
+def _stuck_group_line(cycle: str, reason: str, entries: list[TrackerEntry], tokens: set[str]) -> str:
+    passes = [entry.consecutive_passes for entry in entries]
+    line = (
+        f"{PROGRAM}: stuck cycle={cycle} reason={reason} subjects={len(entries)} "
+        f"passes={min(passes)}..{max(passes)}"
+    )
+    examples: list[str] = []
+    for token in sorted(tokens)[:MAX_STUCK_EXAMPLES]:
+        if len(f"{line} e.g. {', '.join([*examples, token])}") > MAX_SIGNAL_LENGTH:
+            break
+        examples.append(token)
+    if examples:
+        line = f"{line} e.g. {', '.join(examples)}"
+    return _clip(line)
+
+
+def _stuck_frontier_line(cycle_keys: frozenset[str]) -> str:
+    keys = sorted(_stuck_field(key) for key in cycle_keys)
+    prefix = f"{PROGRAM}: stuck frontier_cycles="
+    printed: list[str] = []
+    for key in keys[:MAX_STUCK_GROUP_LINES]:
+        rest = len(keys) - len(printed) - 1
+        if len(prefix + ",".join([*printed, key]) + (f",+{rest}" if rest else "")) > MAX_SIGNAL_LENGTH:
+            break
+        printed.append(key)
+    rest = len(keys) - len(printed)
+    return prefix + ",".join(printed) + (f",+{rest}" if rest else "")
+
+
+def stuck_cycle_lines(
+    *, verdict: str, config: Config, tracker_entries: list[TrackerEntry], records: list[PassRecord]
+) -> list[str]:
+    """The lines naming the stuck cycles for a work-stalled verdict, else ``[]``.
+
+    The tracker entries the existing partition calls open --- at the circuit
+    threshold for ``no_progress_circuit_open`` (exactly the entries that made
+    it), from one pass on for ``submission_stalled`` --- grouped by printed
+    cycle and reason, earliest cycle first, ``unknown`` last; at most six group
+    lines and one line counting the rest.  With no group line, one line naming
+    the frontier's cycles instead, when there are any.  Every field is
+    printable ASCII and every line at most ``MAX_SIGNAL_LENGTH`` characters,
+    so a subject id can neither add a line nor fake the verdict line.
+    """
+
+    if verdict not in STUCK_VERDICTS:
+        return []
+    frontier_keys = frontier_cycle_keys(records, window=config.streak_window)
+    open_entries, _suppressed, _bypassed = partition_tracker_entries(
+        tracker_entries,
+        threshold=config.circuit_passes if verdict == VERDICT_NO_PROGRESS_CIRCUIT_OPEN else 1,
+        suppressed_reasons=config.suppressed_reasons,
+        frontier_cycle_keys=frontier_keys,
+    )
+    groups: dict[tuple[str, str], tuple[tuple[int, str, str], list[TrackerEntry], set[str]]] = {}
+    for entry in open_entries:
+        order, cycle, token = _stuck_cycle(entry.subject_id)
+        key = (cycle, _stuck_field(entry.reason))
+        known_order, members, tokens = groups.get(key, (order, [], set()))
+        members.append(entry)
+        tokens.add(token)
+        # Two raw cycles can print alike; the group sorts by its earliest one.
+        groups[key] = (min(known_order, order), members, tokens)
+    if not groups:
+        return [_stuck_frontier_line(frontier_keys)] if frontier_keys else []
+    ordered = sorted(groups.items(), key=lambda item: (item[1][0], item[0][1]))
+    lines = [
+        _stuck_group_line(cycle, reason, members, tokens)
+        for (cycle, reason), (_order, members, tokens) in ordered[:MAX_STUCK_GROUP_LINES]
+    ]
+    rest = ordered[MAX_STUCK_GROUP_LINES:]
+    if rest:
+        subjects = sum(len(members) for _key, (_order, members, _tokens) in rest)
+        lines.append(f"{PROGRAM}: stuck not listed: groups={len(rest)} subjects={subjects}")
+    return lines
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     arguments = parser.parse_args(argv)
@@ -2292,6 +2443,14 @@ def main(argv: list[str] | None = None) -> int:
     # failure must not also swallow the verdict.
     for message in observations.evidence_errors:
         print(f"{PROGRAM}: {message}", file=sys.stderr)
+    # #3574: the stuck cycles, before the verdict line so that it stays last.
+    for line in stuck_cycle_lines(
+        verdict=verdict,
+        config=config,
+        tracker_entries=observations.tracker_entries,
+        records=observations.records,
+    ):
+        print(line, file=sys.stderr)
     if verdict != VERDICT_OK:
         print(
             f"{PROGRAM}: verdict={verdict} exit_code={exit_code} "
