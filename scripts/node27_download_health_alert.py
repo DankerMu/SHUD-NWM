@@ -16,12 +16,12 @@ short read-only pass per timer tick, per source (GFS, IFS):
   ``InactiveExitTimestampMonotonic`` (microseconds on the monotonic clock; a
   oneshot never gets an ``ActiveEnterTimestamp``). ``inactive`` and
   ``failed`` pass: a failing download is the runner's ordinary retry path.
-- **(B) cycle incomplete** -- the newest cycle at one of the runner's allowed
-  hours whose deadline (cycle time + per-source hours, default GFS 10 / IFS
-  12) has passed must be ``ready`` by the scheduler's raw-manifest readiness
-  rule, called with the arguments the runner passes. Any other status is the
-  breach ``cycle_incomplete:<SRC>:<YYYYMMDDHH>``, an unreadable object-store
-  root included.
+- **(B) cycle incomplete** -- the newest allowed cycle whose deadline (cycle
+  time + per-source hours, default GFS 10 / IFS 12) has passed, and every older
+  allowed cycle of the runner's continuity window for that source, must be
+  ``ready`` by the scheduler's raw-manifest readiness rule, called with the
+  arguments the runner passes. Each other status is the breach
+  ``cycle_incomplete:<SRC>:<YYYYMMDDHH>``, an unreadable root included.
 - **cannot see** -- ``systemctl`` failing, timing out or answering something
   unusable, the unit not loaded, the readiness call raising, the configuration,
   the download env file or the state file unusable, the lock held beyond the bound: exit 2,
@@ -71,6 +71,9 @@ EXIT_ERROR = 2
 
 STATE_SCHEMA_VERSION = 1
 MAX_REPORT_LINES = 24
+# Keys named per VERDICT list; the rest is one ``+<n>`` item (a mail line holds
+# at most 998 characters; the state file keeps every key).
+MAX_VERDICT_KEYS = 8
 SYSTEMCTL_TIMEOUT_SECONDS = 30.0
 
 SUPPORTED_SOURCES = ("GFS", "IFS")
@@ -101,16 +104,24 @@ KEY_ROOT = "OBJECT_STORE_ROOT"
 KEY_PREFIX = "OBJECT_STORE_PREFIX"
 KEY_HOURS = "NHMS_NODE27_DOWNLOAD_ALLOWED_CYCLE_HOURS_UTC"
 KEY_DELAY = "NODE27_DOWNLOAD_CYCLE_DELAY_HOURS"
+# The runner's continuity window: an explicit begin, else the lookback.
+KEY_WINDOW_BEGIN = "NODE27_DOWNLOAD_CONTINUITY_START_TIME"
+KEY_LOOKBACK = "NODE27_DOWNLOAD_CONTINUITY_LOOKBACK_DAYS"
 DOWNLOAD_ENV_KEYS = (
     KEY_ROOT,
     KEY_PREFIX,
     KEY_HOURS,
     KEY_DELAY,
     *(f"{KEY_DELAY}_{source}" for source in SUPPORTED_SOURCES),
+    KEY_WINDOW_BEGIN,
+    KEY_LOOKBACK,
 )
 # The runner's default delay and its accepted range.
 DEFAULT_DELAY_HOURS = 8.0
 MAX_DELAY_HOURS = 72.0
+# The runner's default lookback and its accepted range (0 < days <= 90).
+DEFAULT_LOOKBACK_DAYS = 14.0
+MAX_LOOKBACK_DAYS = 90.0
 
 UNIT_TEMPLATE = "nhms-node27-download@{source}.service"
 SHOW_PROPERTIES = ("LoadState", "ActiveState", "SubState", "InactiveExitTimestampMonotonic")
@@ -343,11 +354,41 @@ def cycle_delay_hours(values: Mapping[str, str], source: str) -> float:
     return hours
 
 
+def continuity_window_begin(raw: str) -> datetime:
+    """The runner's parse of an explicit window begin; not aligned, not bounded."""
+
+    try:
+        from packages.common.contracts.time_normalization import parse_cycle_time
+    except Exception as error:  # noqa: BLE001 - a parser that cannot be loaded is a configuration error
+        raise ProbeError(CODE_CONFIG, key=KEY_WINDOW_BEGIN, reason=f"parser:{_token(type(error).__name__)}") from None
+    try:
+        return parse_cycle_time(raw).astimezone(UTC)
+    except (ValueError, OverflowError):
+        raise ProbeError(CODE_CONFIG, key=KEY_WINDOW_BEGIN, reason="not_a_cycle_time") from None
+
+
+def continuity_lookback(raw: str) -> timedelta:
+    """The runner's rule: empty = 14 days, else a number with 0 < days <= 90."""
+
+    if not raw:
+        return timedelta(days=DEFAULT_LOOKBACK_DAYS)
+    try:
+        days = float(raw)
+    except ValueError:
+        raise ProbeError(CODE_CONFIG, key=KEY_LOOKBACK, reason="not_days_in_0_90") from None
+    if not math.isfinite(days) or days <= 0 or days > MAX_LOOKBACK_DAYS:
+        raise ProbeError(CODE_CONFIG, key=KEY_LOOKBACK, reason="not_days_in_0_90")
+    return timedelta(days=days)
+
+
 @dataclass(frozen=True)
 class DownloadSettings:
     object_store_root: Path
     object_store_prefix: str
     hours: tuple[int, ...]
+    delay_hours: Mapping[str, float]  # per source of the configuration
+    window_begin: datetime | None  # the explicit begin, else None
+    lookback: timedelta | None  # read only without an explicit begin
 
 
 def download_settings(values: Mapping[str, str], config: Config) -> DownloadSettings:
@@ -358,6 +399,7 @@ def download_settings(values: Mapping[str, str], config: Config) -> DownloadSett
         hours = allowed_cycle_hours(values[KEY_HOURS])
     except ValueError:
         raise ProbeError(CODE_CONFIG, key=KEY_HOURS, reason="not_utc_hours") from None
+    delays: dict[str, float] = {}
     for plan in config.sources:
         try:
             delay = cycle_delay_hours(values, plan.source)
@@ -374,10 +416,18 @@ def download_settings(values: Mapping[str, str], config: Config) -> DownloadSett
                 deadline_hours=_number(plan.deadline_hours),
                 delay_hours=_number(delay),
             )
+        delays[plan.source] = delay
+    # The runner reads the lookback only without an explicit begin.
+    raw_begin = values.get(KEY_WINDOW_BEGIN, "")
+    explicit_begin = continuity_window_begin(raw_begin) if raw_begin else None
+    lookback = continuity_lookback(values.get(KEY_LOOKBACK, "")) if explicit_begin is None else None
     return DownloadSettings(
         object_store_root=Path(values[KEY_ROOT]),
         object_store_prefix=values.get(KEY_PREFIX, ""),
         hours=hours,
+        delay_hours=delays,
+        window_begin=explicit_begin,
+        lookback=lookback,
     )
 
 
@@ -416,13 +466,18 @@ def default_systemctl(unit: str, properties: Sequence[str], *, binary: str = DEF
 @dataclass
 class Check:
     source: str
-    kind: str  # "run" or "cycle"
+    kind: str  # "run", "cycle" or "backlog"
     detail: list[str] = field(default_factory=list)
     breach: str | None = None
     error: ProbeError | None = None
+    backlog_breaches: list[str] = field(default_factory=list)  # "backlog" only, oldest first
+
+    @property
+    def breaches(self) -> list[str]:
+        return ([self.breach] if self.breach else []) + self.backlog_breaches
 
     def line(self) -> str:
-        result = "ERROR" if self.error is not None else ("BREACH" if self.breach else "ok")
+        result = "ERROR" if self.error is not None else ("BREACH" if self.breaches else "ok")
         parts = [REPORT_PREFIX, f"source={self.source}", f"check={self.kind}", *self.detail, f"result={result}"]
         return " ".join(parts)
 
@@ -519,6 +574,97 @@ def check_cycle(plan: SourcePlan, settings: DownloadSettings, now: datetime, rea
     if status != "ready":
         check.detail.append(f"reason={_token(reason) if reason is not None else '-'}")
         check.breach = f"cycle_incomplete:{plan.source}:{cycle_id}"
+    return check
+
+
+def allowed_cycles(first: datetime, last: datetime, hours: Sequence[int]) -> list[datetime]:
+    """Allowed cycles C with first <= C <= last, oldest first (the runner's iteration)."""
+
+    cycles = []
+    day = first.astimezone(UTC).date()
+    while day <= last.astimezone(UTC).date():
+        for hour in sorted(hours):
+            cycle = datetime(day.year, day.month, day.day, hour, tzinfo=UTC)
+            if first <= cycle <= last:
+                cycles.append(cycle)
+        day += timedelta(days=1)
+    return cycles
+
+
+def latest_allowed_cycle(now: datetime, hours: Sequence[int], delay_hours: float) -> datetime:
+    """The runner's latest allowed cycle: the newest allowed cycle C with C + delay <= now."""
+
+    return due_cycle(now, hours, delay_hours)
+
+
+def is_manifest_file(path: Path) -> bool:
+    """``Path.is_file``; an OSError it raises (EACCES, ESTALE, EIO) counts as "not a file"."""
+
+    try:
+        return path.is_file()
+    except OSError:
+        return False
+
+
+def raw_manifest_exists(root: Path, source: str, cycle: datetime) -> bool:
+    """The runner's manifest test: ``raw/<dir>/<YYYYMMDDHH>/manifest.json``, dir = S, s, S."""
+
+    cycle_id = cycle.strftime("%Y%m%d%H")
+    names = dict.fromkeys((source, source.lower(), source.upper()))
+    return any(is_manifest_file(root / "raw" / name / cycle_id / "manifest.json") for name in names)
+
+
+def window_begin(settings: DownloadSettings, source: str, now: datetime) -> datetime | None:
+    """Where the runner's continuity window begins for a pass over ``source`` alone.
+
+    The explicit begin when set; else the oldest allowed cycle with a raw
+    manifest file in [latest allowed - lookback, latest allowed]; else None.
+    """
+
+    if settings.window_begin is not None:
+        return settings.window_begin
+    assert settings.lookback is not None  # download_settings reads it without an explicit begin
+    latest = latest_allowed_cycle(now, settings.hours, settings.delay_hours[source])
+    for cycle in allowed_cycles(latest - settings.lookback, latest, settings.hours):
+        if raw_manifest_exists(settings.object_store_root, source, cycle):
+            return cycle
+    return None
+
+
+def check_backlog(plan: SourcePlan, settings: DownloadSettings, now: datetime, readiness: Readiness) -> Check | None:
+    """Every allowed cycle of the window older than the due cycle; None when there is none."""
+
+    first = window_begin(settings, plan.source, now)
+    if first is None:
+        return None
+    due = due_cycle(now, settings.hours, plan.deadline_hours)
+    cycles = [cycle for cycle in allowed_cycles(first, due, settings.hours) if cycle < due]
+    if not cycles:
+        return None
+    check = Check(source=plan.source, kind="backlog", detail=[f"from={cycles[0]:%Y%m%d%H}"])
+    not_ready: list[str] = []
+    for cycle in cycles:
+        cycle_id = cycle.strftime("%Y%m%d%H")
+        try:
+            result = readiness(
+                source_id=plan.source,
+                cycle_time=cycle,
+                object_store_root=settings.object_store_root,
+                object_store_prefix=settings.object_store_prefix,
+            )
+            status = result.get("status")
+        except Exception as error:  # noqa: BLE001 - any failure of the readiness call is "cannot see"
+            name = _token(type(error).__name__)
+            check.detail.extend([f"cycle={cycle_id}", f"reason={name}"])
+            check.error = ProbeError(CODE_READINESS, source=plan.source, cycle=cycle_id, reason=name)
+            break
+        if status != "ready":
+            not_ready.append(cycle_id)
+    check.backlog_breaches = [f"cycle_incomplete:{plan.source}:{cycle_id}" for cycle_id in not_ready]
+    if check.error is None:
+        check.detail.extend([f"cycles={len(cycles)}", f"not_ready={len(not_ready)}"])
+        if not_ready:
+            check.detail.extend([f"oldest={not_ready[0]}", f"newest={not_ready[-1]}"])
     return check
 
 
@@ -684,9 +830,18 @@ def _error_report(error: ProbeError) -> int:
     return EXIT_ERROR
 
 
+def _key_list(keys: Sequence[str]) -> str:
+    """The first MAX_VERDICT_KEYS keys, then ``+<n>`` for the keys not named."""
+
+    named = list(keys[:MAX_VERDICT_KEYS])
+    if len(keys) > MAX_VERDICT_KEYS:
+        named.append(f"+{len(keys) - MAX_VERDICT_KEYS}")
+    return ",".join(named)
+
+
 def _ordered_lines(checks: Sequence[Check]) -> list[str]:
     sources = list(dict.fromkeys(check.source for check in checks))
-    troubled = [s for s in sources if any(c.source == s and (c.breach or c.error) for c in checks)]
+    troubled = [s for s in sources if any(c.source == s and (c.breaches or c.error) for c in checks)]
     order = troubled + [s for s in sources if s not in troubled]
     return [check.line() for source in order for check in checks if check.source == source]
 
@@ -694,8 +849,8 @@ def _ordered_lines(checks: Sequence[Check]) -> list[str]:
 def build_parser() -> argparse.ArgumentParser:
     return argparse.ArgumentParser(
         description="node-27 raw download health alert (#3534): exit 1 when a raw download unit runs too "
-        "long or the due raw cycle is incomplete, exit 2 when the probe cannot see; knobs come from "
-        "the environment (see infra/env/node27-download-health-alert.example)"
+        "long or a raw cycle of the runner's window (the due one or older) is incomplete, exit 2 when "
+        "the probe cannot see; knobs come from the environment (see infra/env/node27-download-health-alert.example)"
     )
 
 
@@ -746,13 +901,16 @@ def main(
         for plan in config.sources:
             checks.append(check_run(plan, systemctl, clock))
             checks.append(check_cycle(plan, settings, stamp, probe_readiness))
+            backlog = check_backlog(plan, settings, stamp, probe_readiness)
+            if backlog is not None:
+                checks.append(backlog)
         lines = _ordered_lines(checks)
-        breaches = [check.breach for check in checks if check.breach]
+        breaches = [key for check in checks for key in check.breaches]
         errors = [check.error for check in checks if check.error is not None]
         if errors:
             lines.extend(error.verdict_line() for error in errors)
             if breaches:
-                lines.append(f"VERDICT: breaching={','.join(breaches)}")
+                lines.append(f"VERDICT: breaching={_key_list(breaches)}")
             lines.append(f"VERDICT: runbook={RUNBOOK_REFERENCE}")
             _emit(lines)
             return EXIT_ERROR
@@ -768,10 +926,10 @@ def main(
         release_lock(fd)
 
     if due:
-        lines.append(f"VERDICT: FAIL breaching={','.join(breaches)} due={','.join(due)}")
+        lines.append(f"VERDICT: FAIL breaching={_key_list(breaches)} due={_key_list(due)}")
     elif breaches:
         realert_hours = _number(config.realert.total_seconds() / 3600)
-        lines.append(f"VERDICT: OK suppressed={','.join(breaches)} realert_hours={realert_hours}")
+        lines.append(f"VERDICT: OK suppressed={_key_list(breaches)} realert_hours={realert_hours}")
     else:
         lines.append("VERDICT: OK")
     lines.append(f"VERDICT: runbook={RUNBOOK_REFERENCE}")

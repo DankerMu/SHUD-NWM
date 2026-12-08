@@ -22,6 +22,7 @@ import json
 import os
 import re
 import stat
+import sys
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -31,6 +32,7 @@ import pytest
 
 from scripts import node27_download_cycles as runner
 from scripts import node27_download_health_alert as alert
+from tests.test_node27_download_cycles import _write_complete_cycle
 from tests.test_source_cycle_raw_manifest import _write_manifest
 
 _ROOT = Path(__file__).resolve().parents[1]
@@ -1139,6 +1141,7 @@ def test_the_shipped_download_template_is_accepted_as_it_is(
         "NODE27_DOWNLOAD_CYCLE_DELAY_HOURS": "8",
         "NODE27_DOWNLOAD_CYCLE_DELAY_HOURS_GFS": "6",
         "NHMS_NODE27_DOWNLOAD_ALLOWED_CYCLE_HOURS_UTC": "0,12",
+        "NODE27_DOWNLOAD_CONTINUITY_LOOKBACK_DAYS": "14",
     }
     readiness = FakeReadiness()
 
@@ -1844,3 +1847,750 @@ def test_a_run_maximum_of_exactly_72_hours_is_accepted(
     )
     assert check.breach == "run_too_long:GFS"
     assert check.error is None
+
+
+# ---------------------------------------------------------------------------
+# #3545: every cycle of the runner's continuity window, not only the due one.
+# ---------------------------------------------------------------------------
+
+KEY_BEGIN = "NODE27_DOWNLOAD_CONTINUITY_START_TIME"
+KEY_LOOKBACK = "NODE27_DOWNLOAD_CONTINUITY_LOOKBACK_DAYS"
+READY = {"status": "ready", "reason": None}
+MISSING = {"status": "missing", "reason": "manifest_not_found"}
+#: The directory spelling the live object store uses per source.
+RAW_DIR = {"GFS": "gfs", "IFS": "IFS"}
+OTHER = {"GFS": "IFS", "IFS": "GFS"}
+RUNBOOK_LINE = "VERDICT: runbook=docs/runbooks/production-ops/download-health-alert.md"
+
+
+def _cycle(compact: str) -> datetime:
+    return datetime.strptime(compact, "%Y%m%d%H").replace(tzinfo=UTC)
+
+
+def _compact(cycle: datetime) -> str:
+    return cycle.strftime("%Y%m%d%H")
+
+
+def _half_days(first: str, count: int) -> list[str]:
+    """``count`` cycles 12 h apart from ``first`` (hours 0,12), oldest first."""
+    return [_compact(_cycle(first) + timedelta(hours=12 * index)) for index in range(count)]
+
+
+def _touch_manifest(root: Path, source_dir: str, compact: str) -> None:
+    """An empty ``manifest.json``: enough for the window rule, which tests files only."""
+    path = root / "raw" / source_dir / compact / "manifest.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"")
+
+
+class CycleReadiness:
+    """Records every call; answers per ``(source, YYYYMMDDHH)``, ``default`` otherwise."""
+
+    def __init__(self, answers: Mapping[tuple[str, str], Any] | None = None, *, default: Any = READY) -> None:
+        self.answers = dict(answers or {})
+        self.default = default
+        self.calls: list[dict[str, Any]] = []
+
+    def __call__(self, **kwargs: Any) -> Mapping[str, Any]:
+        self.calls.append(kwargs)
+        answer = self.answers.get((kwargs["source_id"], _compact(kwargs["cycle_time"])), self.default)
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
+
+    def called(self) -> list[str]:
+        return [f"{call['source_id']}:{_compact(call['cycle_time'])}" for call in self.calls]
+
+
+def _window_env(tmp_path: Path, **values: str | None) -> dict[str, str]:
+    """Write the download env file with these values over the defaults; return the same mapping."""
+    mapping: dict[str, str | None] = {
+        "OBJECT_STORE_ROOT": str(tmp_path / "object-store"),
+        "OBJECT_STORE_PREFIX": "s3://nhms",
+        "NODE27_DOWNLOAD_CYCLE_DELAY_HOURS": "8",
+        "NODE27_DOWNLOAD_CYCLE_DELAY_HOURS_GFS": "6",
+        "NHMS_NODE27_DOWNLOAD_ALLOWED_CYCLE_HOURS_UTC": "0,12",
+    }
+    mapping.update(values)
+    _write_download_env(
+        tmp_path, **{key: (f"{key}={value}" if value is not None else None) for key, value in mapping.items()}
+    )
+    return {key: value for key, value in mapping.items() if value is not None}
+
+
+def _runner_window_begin(env: dict[str, str], source: str, now: datetime) -> datetime | None:
+    """The runner's window begin for a pass over ``source`` alone."""
+    return runner._automatic_continuity_start(
+        env,
+        Path(env["OBJECT_STORE_ROOT"]),
+        [source],
+        allowed_hours=runner._allowed_cycle_hours(env),
+        latest_allowed=runner._latest_allowed_cycle(env, now=now, sources=[source]),
+    )
+
+
+def _probe_window_begin(tmp_path: Path, source: str, now: datetime, **knobs: str) -> datetime | None:
+    config = alert.config_from_env(_env(tmp_path, NHMS_DOWNLOAD_HEALTH_SOURCES=source, **knobs))
+    settings = alert.download_settings(alert.read_download_env(config.download_env_file), config)
+    return alert.window_begin(settings, source, now)
+
+
+def test_an_older_cycle_still_incomplete_after_it_stopped_being_due_is_a_breach(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """2.1: the window opens on a GFS manifest at D-1 12Z; that cycle is not ready, D 00Z (due) is."""
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    _, plain_lines = _run(plain, capsys, readiness=CycleReadiness())
+    _touch_manifest(tmp_path / "object-store", "gfs", "2026120512")
+    readiness = CycleReadiness({("GFS", "2026120512"): MISSING})
+
+    rc, lines = _run(tmp_path, capsys, readiness=readiness)
+
+    assert rc == 1, lines
+    due_line = "download-health: source=GFS check=cycle cycle=2026120600 deadline_hours=10 readiness=ready result=ok"
+    assert plain_lines[1] == due_line
+    assert lines == [
+        "download-health: source=GFS check=run state=inactive result=ok",
+        due_line,
+        "download-health: source=GFS check=backlog from=2026120512 cycles=1 not_ready=1 "
+        "oldest=2026120512 newest=2026120512 result=BREACH",
+        "download-health: source=IFS check=run state=inactive result=ok",
+        "download-health: source=IFS check=cycle cycle=2026120600 deadline_hours=12 readiness=ready result=ok",
+        "VERDICT: FAIL breaching=cycle_incomplete:GFS:2026120512 due=cycle_incomplete:GFS:2026120512",
+        RUNBOOK_LINE,
+    ]
+    assert readiness.called() == ["GFS:2026120600", "GFS:2026120512", "IFS:2026120600"]
+    assert _state(tmp_path)["breaches"] == {
+        "cycle_incomplete:GFS:2026120512": {
+            "first_observed_at": "2026-12-06T14:10:00Z",
+            "last_alerted_at": "2026-12-06T14:10:00Z",
+        }
+    }
+
+
+#: 2.2 cases at T0 = 2026-12-06T14:10Z unless the geometry is ``due_before_latest``: then
+#: D 13:30Z with a delay of 1 h and a deadline of 12 h -> due D 00Z, latest allowed D 12Z.
+#: ``manifests`` are (whose, cycle): "self" = the source under test, "other" = the other one.
+#: ``older`` = the hand-counted number of older cycles the probe evaluates.
+WINDOW_CASES: dict[str, dict[str, Any]] = {
+    "i-explicit-on-an-allowed-hour": {
+        "values": {KEY_BEGIN: "2026120412"},
+        "manifests": [],
+        "begin": datetime(2026, 12, 4, 12, tzinfo=UTC),
+        "older": 3,
+    },
+    "ii-explicit-between-two-allowed-hours": {
+        "values": {KEY_BEGIN: "2026-12-04T05:00:00Z"},
+        "manifests": [],
+        "begin": datetime(2026, 12, 4, 5, tzinfo=UTC),
+        "older": 3,
+    },
+    "iii-explicit-later-than-the-due-cycle-control": {
+        "values": {KEY_BEGIN: "2026-12-06T06:00:00Z"},
+        "manifests": [],
+        "begin": datetime(2026, 12, 6, 6, tzinfo=UTC),
+        "older": 0,
+    },
+    "iv-oldest-manifest-in-the-lookback-wins": {
+        "values": {},
+        "manifests": [("self", "2026112112"), ("self", "2026112200"), ("self", "2026120112")],
+        "begin": datetime(2026, 11, 22, 0, tzinfo=UTC),
+        "older": 28,
+    },
+    "iv-a-half-day-lookback-is-used": {
+        "values": {KEY_LOOKBACK: "0.5"},
+        # latest allowed D 00Z - 12 h = 2026120512 (included); 2026120500 lies before it.
+        "manifests": [("self", "2026120500"), ("self", "2026120512")],
+        "begin": datetime(2026, 12, 5, 12, tzinfo=UTC),
+        "older": 1,
+    },
+    "iv-the-other-sources-manifest-opens-nothing": {
+        "values": {},
+        "manifests": [("other", "2026112200"), ("self", "2026120112")],
+        "begin": datetime(2026, 12, 1, 12, tzinfo=UTC),
+        "older": 9,
+    },
+    "v-no-manifest-in-the-lookback-control": {
+        "values": {},
+        "manifests": [("self", "2026112112"), ("other", "2026120112")],
+        "begin": None,
+        "older": 0,
+    },
+    "v-only-the-due-cycle-has-a-manifest-control": {
+        "values": {},
+        "manifests": [("self", "2026120600")],
+        "begin": datetime(2026, 12, 6, 0, tzinfo=UTC),
+        "older": 0,
+    },
+    "vii-due-before-latest-a-manifest-after-due-opens-nothing-older": {
+        "geometry": "due_before_latest",
+        "values": {},
+        # 2026112200 = due - 14 d lies before latest allowed - 14 d = 2026-11-22T12Z.
+        "manifests": [("self", "2026112200"), ("self", "2026120612")],
+        "begin": datetime(2026, 12, 6, 12, tzinfo=UTC),
+        "older": 0,
+    },
+    "vii-due-before-latest-a-manifest-at-d-1-12z-opens-the-window": {
+        "geometry": "due_before_latest",
+        "values": {},
+        "manifests": [("self", "2026120512")],
+        "begin": datetime(2026, 12, 5, 12, tzinfo=UTC),
+        "older": 1,
+    },
+}
+
+
+def _case_inputs(case: dict[str, Any], source: str) -> tuple[dict[str, str | None], dict[str, str], datetime]:
+    values: dict[str, str | None] = dict(case["values"])
+    knobs: dict[str, str] = {}
+    now = T0
+    if case.get("geometry") == "due_before_latest":
+        now = datetime(2026, 12, 6, 13, 30, tzinfo=UTC)
+        if source == "GFS":
+            values["NODE27_DOWNLOAD_CYCLE_DELAY_HOURS_GFS"] = "1"
+            knobs["NHMS_DOWNLOAD_HEALTH_CYCLE_DEADLINE_HOURS_GFS"] = "12"
+        else:
+            values["NODE27_DOWNLOAD_CYCLE_DELAY_HOURS"] = "1"
+    return values, knobs, now
+
+
+@pytest.mark.parametrize("source", ["GFS", "IFS"])
+@pytest.mark.parametrize("case_id", list(WINDOW_CASES))
+def test_the_window_begin_and_the_cycles_checked_match_the_runner(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], source: str, case_id: str
+) -> None:
+    """2.2 (i)-(v), (vii): the runner's functions on the same tree, environment and now are the oracle."""
+    case = WINDOW_CASES[case_id]
+    values, knobs, now = _case_inputs(case, source)
+    env = _window_env(tmp_path, **values)
+    for whose, compact in case["manifests"]:
+        owner = source if whose == "self" else OTHER[source]
+        _touch_manifest(tmp_path / "object-store", RAW_DIR[owner], compact)
+    due = datetime(2026, 12, 6, 0, tzinfo=UTC)
+    readiness = CycleReadiness()
+
+    rc, lines = _run(tmp_path, capsys, now=now, readiness=readiness, NHMS_DOWNLOAD_HEALTH_SOURCES=source, **knobs)
+
+    runner_begin = _runner_window_begin(env, source, now)
+    assert runner_begin == case["begin"]
+    expected_older = (
+        [cycle for cycle in runner._iter_allowed_cycles(runner_begin, due, (0, 12)) if cycle < due]
+        if runner_begin is not None
+        else []
+    )
+    assert len(expected_older) == case["older"]
+    assert rc == 0, lines
+    assert [(call["source_id"], call["cycle_time"]) for call in readiness.calls] == [
+        (source, due),
+        *((source, cycle) for cycle in expected_older),
+    ]
+    backlog = [line for line in lines if " check=backlog " in line]
+    if expected_older:
+        assert backlog == [
+            f"download-health: source={source} check=backlog from={_compact(expected_older[0])} "
+            f"cycles={len(expected_older)} not_ready=0 result=ok"
+        ]
+    else:
+        assert backlog == []
+        assert len(lines) == 4
+    assert _probe_window_begin(tmp_path, source, now, **knobs) == runner_begin
+
+
+@pytest.mark.parametrize("source", ["GFS", "IFS"])
+def test_the_manifest_paths_tried_are_the_runners_in_its_order(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, source: str
+) -> None:
+    """2.2 (vi): no manifest anywhere, so every spelling of every cycle of the lookback is tried.
+
+    Recorded through ``Path.is_file`` because a case-insensitive file system finds one
+    spelling through another. GFS and IFS are their own upper case, so the third spelling
+    only shows for a mixed-case name (the direct call below)."""
+    env = _window_env(tmp_path)
+    root = tmp_path / "object-store"
+    root.mkdir()
+    tried: list[Path] = []
+
+    def record(path: Path) -> bool:
+        tried.append(path)
+        return False
+
+    monkeypatch.setattr(Path, "is_file", record)
+    rc, lines = _run(tmp_path, capsys, NHMS_DOWNLOAD_HEALTH_SOURCES=source)
+    probe_tried, tried[:] = list(tried), []
+    _runner_window_begin(env, source, T0)
+    runner_tried, tried[:] = list(tried), []
+    alert.raw_manifest_exists(root, "Gfs", datetime(2026, 12, 1, 12, tzinfo=UTC))
+    mixed_tried = list(tried)
+    monkeypatch.undo()
+
+    assert rc == 0, lines
+    first = [path for path in probe_tried if "2026112200" in path.parts]
+    spellings = dict.fromkeys([source, source.lower()])
+    assert first == [root / "raw" / name / "2026112200" / "manifest.json" for name in spellings]
+    assert len(probe_tried) == 29 * len(first)
+    assert probe_tried == runner_tried
+    assert mixed_tried == [
+        root / "raw" / name / "2026120112" / "manifest.json" for name in runner._raw_manifest_source_dirs("Gfs")
+    ]
+    assert runner._raw_manifest_source_dirs("Gfs") == ("Gfs", "gfs", "GFS")
+
+
+def test_moving_the_window_begin_past_a_dead_cycle_clears_its_key(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """2.3: pass 1 alerts on 2026120500; the operator sets the begin to 2026120512."""
+    _touch_manifest(tmp_path / "object-store", "gfs", "2026120500")
+    readiness = CycleReadiness({("GFS", "2026120500"): MISSING})
+
+    rc, lines = _run(tmp_path, capsys, readiness=readiness)
+    assert rc == 1, lines
+    assert list(_state(tmp_path)["breaches"]) == ["cycle_incomplete:GFS:2026120500"]
+
+    _window_env(tmp_path, **{KEY_BEGIN: "2026120512"})
+    moved = CycleReadiness({("GFS", "2026120500"): MISSING})
+    rc, lines = _run(tmp_path, capsys, now=T0 + timedelta(minutes=30), readiness=moved)
+
+    assert rc == 0, lines
+    assert _verdict(lines) == ["VERDICT: OK", RUNBOOK_LINE]
+    assert _state(tmp_path)["breaches"] == {}
+    assert "GFS:2026120500" not in moved.called()
+    assert moved.called() == ["GFS:2026120600", "GFS:2026120512", "IFS:2026120600", "IFS:2026120512"]
+
+
+def test_older_cycle_keys_dedup_one_clock_per_key(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """2.4: two older GFS cycles not ready; one recovers; the other re-alerts after 6 h."""
+    _touch_manifest(tmp_path / "object-store", "gfs", "2026120500")
+    k0, k1 = "cycle_incomplete:GFS:2026120500", "cycle_incomplete:GFS:2026120512"
+    both = {("GFS", "2026120500"): MISSING, ("GFS", "2026120512"): MISSING}
+    first = {"first_observed_at": "2026-12-06T14:10:00Z", "last_alerted_at": "2026-12-06T14:10:00Z"}
+
+    rc, lines = _run(tmp_path, capsys, readiness=CycleReadiness(both))
+    assert rc == 1
+    assert _verdict(lines)[0] == f"VERDICT: FAIL breaching={k0},{k1} due={k0},{k1}"
+
+    rc, lines = _run(tmp_path, capsys, now=T0 + timedelta(minutes=30), readiness=CycleReadiness(both))
+    assert rc == 0
+    assert _verdict(lines)[0] == f"VERDICT: OK suppressed={k0},{k1} realert_hours=6"
+    assert _state(tmp_path)["breaches"] == {k0: first, k1: first}
+
+    one = {("GFS", "2026120512"): MISSING}
+    rc, lines = _run(tmp_path, capsys, now=T0 + timedelta(minutes=60), readiness=CycleReadiness(one))
+    assert rc == 0
+    assert _verdict(lines)[0] == f"VERDICT: OK suppressed={k1} realert_hours=6"
+    assert _state(tmp_path)["breaches"] == {k1: first}
+
+    rc, lines = _run(tmp_path, capsys, now=T0 + timedelta(hours=6), readiness=CycleReadiness(one))
+    assert rc == 1
+    assert _verdict(lines)[0] == f"VERDICT: FAIL breaching={k1} due={k1}"
+    assert _state(tmp_path)["breaches"] == {
+        k1: {"first_observed_at": "2026-12-06T14:10:00Z", "last_alerted_at": "2026-12-06T20:10:00Z"}
+    }
+
+    new_due = {**one, ("GFS", "2026120600"): MISSING}
+    rc, lines = _run(tmp_path, capsys, now=T0 + timedelta(hours=6, minutes=30), readiness=CycleReadiness(new_due))
+    assert rc == 1
+    assert _verdict(lines)[0] == (
+        f"VERDICT: FAIL breaching=cycle_incomplete:GFS:2026120600,{k1} due=cycle_incomplete:GFS:2026120600"
+    )
+
+
+def test_a_window_of_28_not_ready_cycles_per_source_stays_within_the_report_bound(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """2.5: lookback 14 d from D 00Z -> 2026112200 .. 2026120512 = 28 older cycles per source."""
+    for source in ("GFS", "IFS"):
+        _touch_manifest(tmp_path / "object-store", RAW_DIR[source], "2026112200")
+    older = _half_days("2026112200", 28)
+    assert older[-1] == "2026120512"
+    keys = [f"cycle_incomplete:{source}:{cycle}" for source in ("GFS", "IFS") for cycle in older]
+    answers = {("GFS", "2026120600"): READY, ("IFS", "2026120600"): READY}
+
+    rc, lines = _run(tmp_path, capsys, readiness=CycleReadiness(answers, default=MISSING))
+
+    assert rc == 1
+    _assert_verdict_last(lines)
+    assert len(lines) == 8
+    named = ",".join(keys[:8])
+    assert lines[-2:] == [f"VERDICT: FAIL breaching={named},+48 due={named},+48", RUNBOOK_LINE]
+    for source in ("GFS", "IFS"):
+        assert sum(f"source={source} " in line for line in lines) == 3
+        assert (
+            f"download-health: source={source} check=backlog from=2026112200 cycles=28 not_ready=28 "
+            "oldest=2026112200 newest=2026120512 result=BREACH"
+        ) in lines
+    assert sorted(_state(tmp_path)["breaches"]) == sorted(keys)
+
+    rc, lines = _run(
+        tmp_path, capsys, now=T0 + timedelta(minutes=30), readiness=CycleReadiness(answers, default=MISSING)
+    )
+    assert rc == 0
+    assert _verdict(lines)[0] == f"VERDICT: OK suppressed={named},+48 realert_hours=6"
+    assert len(_state(tmp_path)["breaches"]) == 56
+
+
+@pytest.mark.parametrize(("begin", "count", "tail"), [("2026120200", 8, ""), ("2026120112", 9, ",+1")])
+def test_the_verdict_names_eight_keys_and_counts_the_rest(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], begin: str, count: int, tail: str
+) -> None:
+    """2.5 boundary: 8 keys -> no count item; 9 -> ``+1``."""
+    _window_env(tmp_path, **{KEY_BEGIN: begin})
+    keys = [f"cycle_incomplete:GFS:{cycle}" for cycle in _half_days(begin, count)]
+    readiness = CycleReadiness({("GFS", "2026120600"): READY}, default=MISSING)
+
+    rc, lines = _run(tmp_path, capsys, readiness=readiness, NHMS_DOWNLOAD_HEALTH_SOURCES="GFS")
+
+    assert rc == 1
+    named = ",".join(keys[:8])
+    assert _verdict(lines)[0] == f"VERDICT: FAIL breaching={named}{tail} due={named}{tail}"
+    assert sorted(_state(tmp_path)["breaches"]) == sorted(keys)
+
+    rc, lines = _run(
+        tmp_path, capsys, now=T0 + timedelta(minutes=30), readiness=readiness, NHMS_DOWNLOAD_HEALTH_SOURCES="GFS"
+    )
+    assert rc == 0
+    assert _verdict(lines)[0] == f"VERDICT: OK suppressed={named}{tail} realert_hours=6"
+
+
+LOOKBACK_INPUTS = ["abc", "nan", "inf", "0", "-1", "90.5", "90", "0.5", "14", "1e1"]
+LOOKBACK_REJECTED = {"abc", "nan", "inf", "0", "-1", "90.5"}
+
+
+def _runner_accepts_lookback(raw: str) -> bool:
+    try:
+        runner._automatic_continuity_lookback({KEY_LOOKBACK: raw})
+    except (ValueError, OverflowError):
+        return False
+    return True
+
+
+def _assert_config_error(lines: list[str], key: str, reason: str, raw: str) -> None:
+    assert lines == [f"VERDICT: ERROR code=CONFIG key={key} reason={reason}", RUNBOOK_LINE]
+    if len(raw) > 2:
+        assert raw not in "\n".join(lines)
+
+
+@pytest.mark.parametrize("raw", LOOKBACK_INPUTS)
+def test_the_lookback_is_accepted_exactly_when_the_runner_accepts_it(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], raw: str
+) -> None:
+    """2.6: ``0 < days <= 90``; the runner's own function is the parity oracle."""
+    _window_env(tmp_path, **{KEY_LOOKBACK: raw})
+    systemctl, readiness = FakeSystemctl(), CycleReadiness()
+
+    rc, lines = _run(tmp_path, capsys, systemctl=systemctl, readiness=readiness)
+
+    assert _runner_accepts_lookback(raw) == (raw not in LOOKBACK_REJECTED)
+    if raw in LOOKBACK_REJECTED:
+        assert rc == 2
+        _assert_config_error(lines, KEY_LOOKBACK, "not_days_in_0_90", raw)
+        assert systemctl.calls == []
+        assert readiness.calls == []
+        assert not _state_path(tmp_path).exists()
+    else:
+        assert rc == 0, lines
+
+
+BEGIN_REJECTED = ["2026-13-01T00:00:00Z", "yesterday", "0001-01-01T00:00:00+01:00"]
+BEGIN_ACCEPTED = ["2026120100", "2026-12-01T00:00:00Z", "2026-12-01T08:00:00+08:00"]
+
+
+@pytest.mark.parametrize("raw", BEGIN_REJECTED)
+def test_a_window_begin_the_runner_rejects_is_exit_2_config(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], raw: str
+) -> None:
+    """2.6: ``0001-01-01T00:00:00+01:00`` passes the value shape and overflows in the UTC conversion."""
+    env = _window_env(tmp_path, **{KEY_BEGIN: raw})
+    systemctl, readiness = FakeSystemctl(), CycleReadiness()
+
+    rc, lines = _run(tmp_path, capsys, systemctl=systemctl, readiness=readiness)
+
+    with pytest.raises((ValueError, OverflowError)):
+        _runner_window_begin(env, "GFS", T0)
+    assert rc == 2
+    _assert_config_error(lines, KEY_BEGIN, "not_a_cycle_time", raw)
+    assert systemctl.calls == []
+    assert readiness.calls == []
+    assert not _state_path(tmp_path).exists()
+
+
+@pytest.mark.parametrize("raw", BEGIN_ACCEPTED)
+def test_a_window_begin_the_runner_accepts_is_its_instant(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], raw: str
+) -> None:
+    env = _window_env(tmp_path, **{KEY_BEGIN: raw})
+    readiness = CycleReadiness()
+
+    rc, lines = _run(tmp_path, capsys, readiness=readiness, NHMS_DOWNLOAD_HEALTH_SOURCES="GFS")
+
+    assert runner.parse_cycle_time(raw).astimezone(UTC) == datetime(2026, 12, 1, 0, tzinfo=UTC)
+    assert _runner_window_begin(env, "GFS", T0) == datetime(2026, 12, 1, 0, tzinfo=UTC)
+    assert rc == 0, lines
+    assert readiness.called() == ["GFS:2026120600", *(f"GFS:{cycle}" for cycle in _half_days("2026120100", 10))]
+
+
+def test_a_quoted_window_begin_is_exit_2_download_env_value_shape(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """2.6, the stated difference: the runner's wrapper sources the file and drops the quotes."""
+    _write_download_env(tmp_path, **{KEY_BEGIN: f'{KEY_BEGIN}="2026-12-01T00:00:00Z"'})
+    systemctl = FakeSystemctl()
+
+    rc, lines = _run(tmp_path, capsys, systemctl=systemctl)
+
+    assert rc == 2
+    assert systemctl.calls == []
+    assert lines[0].startswith(f"VERDICT: ERROR code=DOWNLOAD_ENV key={KEY_BEGIN} line=")
+    assert lines[0].endswith(" reason=value_shape")
+    assert "2026-12-01" not in "\n".join(lines)
+    assert not _state_path(tmp_path).exists()
+
+
+def test_a_lookback_the_runner_would_reject_is_not_read_when_a_begin_is_set_control(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """2.6 control: the runner reads the lookback only without an explicit begin."""
+    env = _window_env(tmp_path, **{KEY_BEGIN: "2026120412", KEY_LOOKBACK: "abc"})
+    readiness = CycleReadiness()
+
+    rc, lines = _run(tmp_path, capsys, readiness=readiness, NHMS_DOWNLOAD_HEALTH_SOURCES="GFS")
+
+    assert _runner_window_begin(env, "GFS", T0) == datetime(2026, 12, 4, 12, tzinfo=UTC)
+    assert rc == 0, lines
+    assert _verdict(lines)[0] == "VERDICT: OK"
+
+
+def test_the_cycle_time_parser_is_imported_only_when_a_begin_is_set(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(sys.modules, "packages.common.contracts.time_normalization", None)
+    systemctl = FakeSystemctl()
+
+    _window_env(tmp_path, **{KEY_BEGIN: "2026120412"})
+    rc, lines = _run(tmp_path, capsys, systemctl=systemctl)
+
+    assert rc == 2
+    assert lines == [f"VERDICT: ERROR code=CONFIG key={KEY_BEGIN} reason=parser:ModuleNotFoundError", RUNBOOK_LINE]
+    assert systemctl.calls == []
+    assert not _state_path(tmp_path).exists()
+
+    _window_env(tmp_path, **{KEY_BEGIN: None, KEY_LOOKBACK: "14"})
+    rc, lines = _run(tmp_path, capsys)
+    assert rc == 0, lines
+
+
+@pytest.mark.parametrize(
+    ("begin", "failing", "not_ready"), [("2026120400", "2026120412", 1), ("2026120100", "2026120512", 9)]
+)
+def test_readiness_raising_on_an_older_cycle_is_exit_2_and_stops_that_sources_backlog(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], begin: str, failing: str, not_ready: int
+) -> None:
+    """2.7: the older cycles before ``failing`` are not ready, ``failing`` raises, later ones are never asked."""
+    _window_env(tmp_path, **{KEY_BEGIN: begin})
+    older = _half_days(begin, (_cycle("2026120600") - _cycle(begin)) // timedelta(hours=12))
+    before = older[: older.index(failing)]
+    assert len(before) == not_ready
+    answers: dict[tuple[str, str], Any] = {("GFS", cycle): MISSING for cycle in before}
+    answers[("GFS", failing)] = RuntimeError("boom")
+    readiness = CycleReadiness(answers)
+
+    lines, _ = _cannot_see_twice(tmp_path, capsys, readiness=readiness)
+
+    keys = [f"cycle_incomplete:GFS:{cycle}" for cycle in before]
+    named = ",".join(keys[:8]) + (f",+{len(keys) - 8}" if len(keys) > 8 else "")
+    assert lines == [
+        "download-health: source=GFS check=run state=inactive result=ok",
+        "download-health: source=GFS check=cycle cycle=2026120600 deadline_hours=10 readiness=ready result=ok",
+        f"download-health: source=GFS check=backlog from={begin} cycle={failing} reason=RuntimeError result=ERROR",
+        "download-health: source=IFS check=run state=inactive result=ok",
+        "download-health: source=IFS check=cycle cycle=2026120600 deadline_hours=12 readiness=ready result=ok",
+        f"download-health: source=IFS check=backlog from={begin} cycles={len(older)} not_ready=0 result=ok",
+        f"VERDICT: ERROR code=READINESS source=GFS cycle={failing} reason=RuntimeError",
+        f"VERDICT: breaching={named}",
+        RUNBOOK_LINE,
+    ]
+    if len(keys) > 8:
+        assert named.endswith(",+1")
+    one_pass = [
+        "GFS:2026120600",
+        *(f"GFS:{cycle}" for cycle in [*before, failing]),
+        "IFS:2026120600",
+        *(f"IFS:{cycle}" for cycle in older),
+    ]
+    assert readiness.called() == one_pass * 2
+
+
+def test_real_readiness_on_a_real_store_names_the_incomplete_older_cycles(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """2.8: due 2026062612 ready; window from 2026062500 (complete), 2026062512 (a file
+    missing), 2026062600 (no directory at all). The pass writes nothing under the root."""
+    from services.orchestrator.source_cycle_raw_manifest import nfs_raw_manifest_readiness
+
+    root = tmp_path / "object-store"
+    _write_complete_cycle(root, "GFS", "2026062500", prefix="s3://nhms")
+    _write_complete_cycle(root, "GFS", "2026062512", prefix="s3://nhms")[0].unlink()
+    _write_complete_cycle(root, "GFS", "2026062612", prefix="s3://nhms")
+
+    rc, lines = _assert_store_untouched_by(tmp_path, capsys)
+
+    assert rc == 1, lines
+    assert lines[:3] == [
+        "download-health: source=GFS check=run state=inactive result=ok",
+        "download-health: source=GFS check=cycle cycle=2026062612 deadline_hours=10 readiness=ready result=ok",
+        "download-health: source=GFS check=backlog from=2026062500 cycles=3 not_ready=2 "
+        "oldest=2026062512 newest=2026062600 result=BREACH",
+    ]
+    keys = "cycle_incomplete:GFS:2026062512,cycle_incomplete:GFS:2026062600"
+    assert _verdict(lines)[0] == f"VERDICT: FAIL breaching={keys} due={keys}"
+    assert sorted(_state(tmp_path)["breaches"]) == keys.split(",")
+
+    def reason(compact: str) -> tuple[object, object]:
+        result = nfs_raw_manifest_readiness(
+            source_id="GFS", cycle_time=_cycle(compact), object_store_root=root, object_store_prefix="s3://nhms"
+        )
+        return result.get("status"), result.get("reason")
+
+    assert reason("2026062500") == ("ready", None)
+    assert reason("2026062512") == ("invalid", "raw_files_missing")
+    assert reason("2026062600") == ("missing", "manifest_not_found")
+
+
+def test_an_os_error_on_a_manifest_path_does_not_open_the_window(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2.9: the path test raises PermissionError for 2026120500; the pass ends as without that manifest."""
+    answers = {("GFS", "2026120512"): MISSING}
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    _touch_manifest(plain / "object-store", "gfs", "2026120512")
+    _, plain_lines = _run(plain, capsys, readiness=CycleReadiness(answers))
+    _touch_manifest(tmp_path / "object-store", "gfs", "2026120500")
+    _touch_manifest(tmp_path / "object-store", "gfs", "2026120512")
+    env = _window_env(tmp_path)
+    original = Path.is_file
+
+    def refuse_one(path: Path) -> bool:
+        if "2026120500" in path.parts:
+            raise PermissionError(13, "Permission denied", str(path))
+        return original(path)
+
+    monkeypatch.setattr(Path, "is_file", refuse_one)
+    rc, lines = _run(tmp_path, capsys, readiness=CycleReadiness(answers))
+    with pytest.raises(PermissionError):
+        _runner_window_begin(env, "GFS", T0)  # the runner itself fails on the same path
+    monkeypatch.undo()
+
+    assert rc == 1, lines
+    assert lines == plain_lines
+    assert (
+        "download-health: source=GFS check=backlog from=2026120512 cycles=1 not_ready=1 "
+        "oldest=2026120512 newest=2026120512 result=BREACH"
+    ) in lines
+
+
+@pytest.mark.parametrize(
+    "window_lines",
+    [{KEY_BEGIN: "2026120412", KEY_LOOKBACK: "14"}, {KEY_LOOKBACK: "14"}, {KEY_LOOKBACK: "abc"}],
+    ids=["begin-and-lookback", "lookback-with-a-manifest", "bad-lookback"],
+)
+def test_the_two_window_keys_beside_a_database_url_reach_nothing_else(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, window_lines: dict[str, str]
+) -> None:
+    """2.10: the secrets control with the two new keys next to the DSN line."""
+    monkeypatch.setattr(os, "environ", dict(os.environ))
+    _window_env(tmp_path, **window_lines)
+    assert DSN_LINE in (tmp_path / "node27-download.env").read_text(encoding="utf-8")
+    _touch_manifest(tmp_path / "object-store", "gfs", "2026120500")
+    environment_before = dict(os.environ)
+
+    rc, lines = _run(tmp_path, capsys, readiness=CycleReadiness({("GFS", "2026120500"): MISSING}))
+
+    assert rc == (2 if window_lines[KEY_LOOKBACK] == "abc" and KEY_BEGIN not in window_lines else 1), lines
+    _assert_no_secret(tmp_path, lines)
+    assert dict(os.environ) == environment_before
+
+
+def test_the_script_source_does_not_import_the_runner_control() -> None:
+    """2.11: the test module imports the runner, so ``sys.modules`` proves nothing."""
+    source = _SCRIPT_PATH.read_text(encoding="utf-8")
+
+    assert "node27_download_cycles" not in source
+
+
+def test_a_source_whose_only_trouble_is_its_backlog_is_reported_first(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Review P2: IFS's older cycle 2026120512 is not ready, everything of GFS (listed first) is."""
+    _touch_manifest(tmp_path / "object-store", "IFS", "2026120512")
+    readiness = CycleReadiness({("IFS", "2026120512"): MISSING})
+
+    rc, lines = _run(tmp_path, capsys, readiness=readiness)
+
+    assert rc == 1, lines
+    assert lines == [
+        "download-health: source=IFS check=run state=inactive result=ok",
+        "download-health: source=IFS check=cycle cycle=2026120600 deadline_hours=12 readiness=ready result=ok",
+        "download-health: source=IFS check=backlog from=2026120512 cycles=1 not_ready=1 "
+        "oldest=2026120512 newest=2026120512 result=BREACH",
+        "download-health: source=GFS check=run state=inactive result=ok",
+        "download-health: source=GFS check=cycle cycle=2026120600 deadline_hours=10 readiness=ready result=ok",
+        "VERDICT: FAIL breaching=cycle_incomplete:IFS:2026120512 due=cycle_incomplete:IFS:2026120512",
+        RUNBOOK_LINE,
+    ]
+
+
+@pytest.mark.parametrize(
+    "empty_keys", [[KEY_BEGIN], [KEY_LOOKBACK], [KEY_BEGIN, KEY_LOOKBACK]], ids=["begin", "lookback", "both"]
+)
+def test_an_empty_window_key_is_the_absent_key(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], empty_keys: list[str]
+) -> None:
+    """Review P2: ``KEY=`` reads like no line at all; the default 14-day lookback finds 2026112200."""
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    _touch_manifest(plain / "object-store", "gfs", "2026112200")
+    plain_readiness = CycleReadiness()
+    plain_rc, plain_lines = _run(plain, capsys, readiness=plain_readiness)
+    _window_env(tmp_path, **dict.fromkeys(empty_keys, ""))
+    assert all(f"\n{key}=\n" in (tmp_path / "node27-download.env").read_text() for key in empty_keys)
+    _touch_manifest(tmp_path / "object-store", "gfs", "2026112200")
+    readiness = CycleReadiness()
+
+    rc, lines = _run(tmp_path, capsys, readiness=readiness)
+
+    assert (rc, plain_rc) == (0, 0), lines
+    assert lines == plain_lines
+    assert (
+        "download-health: source=GFS check=backlog from=2026112200 cycles=28 not_ready=0 result=ok"
+    ) in lines
+    assert readiness.called() == plain_readiness.called()
+    assert len(readiness.called()) == 1 + 28 + 1
+
+
+def test_the_due_cycle_raising_while_the_window_is_open_is_exit_2_and_the_backlog_still_runs(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Review P3: pins the shape the code produces -- rule 3 does not depend on rule 1's outcome."""
+    _touch_manifest(tmp_path / "object-store", "gfs", "2026120500")
+    readiness = CycleReadiness(
+        {("GFS", "2026120600"): RuntimeError("boom"), ("GFS", "2026120512"): ValueError("bad")},
+        default=MISSING,
+    )
+    readiness.answers.update({("IFS", "2026120600"): READY})
+
+    lines, _ = _cannot_see_twice(tmp_path, capsys, readiness=readiness)
+
+    assert lines == [
+        "download-health: source=GFS check=run state=inactive result=ok",
+        "download-health: source=GFS check=cycle cycle=2026120600 deadline_hours=10 reason=RuntimeError result=ERROR",
+        "download-health: source=GFS check=backlog from=2026120500 cycle=2026120512 reason=ValueError result=ERROR",
+        "download-health: source=IFS check=run state=inactive result=ok",
+        "download-health: source=IFS check=cycle cycle=2026120600 deadline_hours=12 readiness=ready result=ok",
+        "VERDICT: ERROR code=READINESS source=GFS cycle=2026120600 reason=RuntimeError",
+        "VERDICT: ERROR code=READINESS source=GFS cycle=2026120512 reason=ValueError",
+        "VERDICT: breaching=cycle_incomplete:GFS:2026120500",
+        RUNBOOK_LINE,
+    ]
+    one_pass = ["GFS:2026120600", "GFS:2026120500", "GFS:2026120512", "IFS:2026120600"]
+    assert readiness.called() == one_pass * 2

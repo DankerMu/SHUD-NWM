@@ -9,9 +9,10 @@
 # 2); leave the line commented to keep the default.
 #
 # No DSN and no secret belongs here. The probe reads OBJECT_STORE_ROOT,
-# OBJECT_STORE_PREFIX, NHMS_NODE27_DOWNLOAD_ALLOWED_CYCLE_HOURS_UTC and the
-# NODE27_DOWNLOAD_CYCLE_DELAY_HOURS keys from the download env file below as
-# text; nothing else of that file reaches the probe.
+# OBJECT_STORE_PREFIX, NHMS_NODE27_DOWNLOAD_ALLOWED_CYCLE_HOURS_UTC, the
+# NODE27_DOWNLOAD_CYCLE_DELAY_HOURS keys, NODE27_DOWNLOAD_CONTINUITY_START_TIME
+# and NODE27_DOWNLOAD_CONTINUITY_LOOKBACK_DAYS from the download env file below
+# as text; nothing else of that file reaches the probe.
 #
 # Sources to check (GFS and/or IFS, comma-separated, at least one).
 # NHMS_DOWNLOAD_HEALTH_SOURCES=GFS,IFS
@@ -25,8 +26,12 @@
 # NHMS_DOWNLOAD_HEALTH_RUN_MAX_MINUTES_IFS=90
 #
 # (B) cycle deadline, hours after cycle time (finite, > 0, <= 72): the newest
-# allowed cycle whose deadline has passed must be raw-ready. Must be later than
-# the runner's delay for that source (exit 2 otherwise).
+# allowed cycle whose deadline has passed must be raw-ready, and so must every
+# older allowed cycle of the runner's continuity window for that source (from
+# NODE27_DOWNLOAD_CONTINUITY_START_TIME when set, else from the oldest raw
+# manifest within NODE27_DOWNLOAD_CONTINUITY_LOOKBACK_DAYS, default 14; one key
+# per cycle). Must be later than the runner's delay for that source (exit 2
+# otherwise).
 # NHMS_DOWNLOAD_HEALTH_CYCLE_DEADLINE_HOURS_GFS=10
 # NHMS_DOWNLOAD_HEALTH_CYCLE_DEADLINE_HOURS_IFS=12
 #
