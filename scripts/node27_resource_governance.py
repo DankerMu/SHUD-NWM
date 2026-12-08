@@ -40,19 +40,41 @@ DEFAULT_SERVICES = (
     "nhms-node27-autopipe.timer",
     "nhms-node27-coverage-freshness-alert.service",
     "nhms-node27-coverage-freshness-alert.timer",
+    "nhms-node27-download-health-alert.service",
+    "nhms-node27-download-health-alert.timer",
     "nhms-node27-download@GFS.service",
     "nhms-node27-download@GFS.timer",
     "nhms-node27-download@IFS.service",
     "nhms-node27-download@IFS.timer",
     "nhms-node27-frontier-alert.service",
     "nhms-node27-frontier-alert.timer",
+    "nhms-node27-mvt-cache-retention.service",
+    "nhms-node27-mvt-cache-retention.timer",
+    "nhms-node27-parse-failure-residency-alert.service",
+    "nhms-node27-parse-failure-residency-alert.timer",
     "nhms-node27-raw-retention.service",
     "nhms-node27-raw-retention.timer",
+    "nhms-node27-resource-governance.service",
+    "nhms-node27-resource-governance.timer",
     "nhms-node27-timeseries-compression.service",
     "nhms-node27-timeseries-compression.timer",
     "nhms-node27-timeseries-retention.service",
     "nhms-node27-timeseries-retention.timer",
 )
+# #3593: tracked `nhms-node27-*` unit files anywhere under `infra/systemd/` deliberately not expected
+# on node-27 as a loaded, enabled unit. Never queried; read by the inventory test.
+_SYSTEM_SCOPE_REASON = "System scope (infra/systemd/system/); `systemctl --user` cannot see it — not audited here."
+NOT_EXPECTED_UNITS = {
+    "nhms-node27-canonical-retention.service": _SYSTEM_SCOPE_REASON,
+    "nhms-node27-canonical-retention.timer": _SYSTEM_SCOPE_REASON,
+    "nhms-node27-download@.service": "Template; audited through its @GFS / @IFS instances.",
+    "nhms-node27-download@.timer": "Template; audited through its @GFS / @IFS instances.",
+    "nhms-node27-system-unit-failure-alert@.service": _SYSTEM_SCOPE_REASON,
+    "nhms-node27-timeseries-compression-replay.service": "Manual replay unit with no timer; not installed.",
+    "nhms-node27-unit-failure-alert@.service": "Template instantiated by OnFailure=; no standing instance.",
+}
+SYSTEMD_UNIT_NOT_LOADED_CODE = "SYSTEMD_UNIT_NOT_LOADED"
+SYSTEMD_TIMER_NOT_ENABLED_CODE = "SYSTEMD_TIMER_NOT_ENABLED"
 GIB = 1024**3
 MIB = 1024**2
 
@@ -438,6 +460,48 @@ def _recommendations(receipt: Mapping[str, Any], thresholds: AuditThresholds) ->
                     }
                 )
         recommendations.extend(_maintenance_output_recommendations(postgres, thresholds))
+    # #3593: a listed unit that is not loaded (not-found, masked, bad-setting, error,
+    # ...), or a listed loaded timer that is not enabled, is a lane that silently
+    # never runs. State that was not observed (`show` did not succeed, or did not
+    # report the property at all) is no finding; a reported empty value is observed.
+    systemd = receipt.get("systemd")
+    units = systemd.get("services") if isinstance(systemd, Mapping) else None
+    for unit, observed in units.items() if isinstance(units, Mapping) else ():
+        command = observed.get("command") if isinstance(observed, Mapping) else None
+        properties = observed.get("properties") if isinstance(observed, Mapping) else None
+        if not isinstance(command, Mapping) or command.get("status") != "ok" or not isinstance(properties, Mapping):
+            continue
+        if "LoadState" not in properties:
+            continue
+        load_state = properties["LoadState"]
+        if load_state != "loaded":
+            code = SYSTEMD_UNIT_NOT_LOADED_CODE
+            action = (
+                "Install (or unmask / fix) the unit on node-27 from infra/systemd/, "
+                "or list it in NOT_EXPECTED_UNITS with a reason."
+            )
+        elif (
+            str(unit).endswith(".timer")
+            and "UnitFileState" in properties
+            and properties["UnitFileState"] != "enabled"
+        ):
+            code = SYSTEMD_TIMER_NOT_ENABLED_CODE
+            action = "Enable the timer (systemctl --user enable --now), or list it in NOT_EXPECTED_UNITS with a reason."
+        else:
+            continue
+        recommendations.append(
+            {
+                "severity": "critical",
+                "area": "systemd",
+                "code": code,
+                "evidence": {
+                    "unit": unit,
+                    "LoadState": load_state,
+                    "UnitFileState": properties.get("UnitFileState"),
+                },
+                "action": action,
+            }
+        )
     return recommendations
 
 
@@ -853,7 +917,11 @@ def _diagnostic_fields(label: str, values: Mapping[str, Any], names: tuple[str, 
 
 
 def _critical_detail_lines(code: str, item: Mapping[str, Any], receipt: Mapping[str, Any]) -> list[str]:
-    """The numbers an operator needs in the OnFailure mail, for the capacity criticals only."""
+    """The numbers an operator needs in the OnFailure mail, for the capacity and systemd-unit criticals."""
+    if code in {SYSTEMD_UNIT_NOT_LOADED_CODE, SYSTEMD_TIMER_NOT_ENABLED_CODE}:
+        evidence = item.get("evidence")
+        values = evidence if isinstance(evidence, Mapping) else {}
+        return [_diagnostic_fields("systemd unit: ", values, ("unit", "LoadState", "UnitFileState"))]
     working_set = receipt.get("working_set") or {}
     if code == RUNWAY_CRITICAL_CODE:
         evidence = item.get("evidence")

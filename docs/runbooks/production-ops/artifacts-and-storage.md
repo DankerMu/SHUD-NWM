@@ -120,6 +120,14 @@ working_set_free_bytes − safety_margin_bytes < runway_critical_days × daily_a
 这是源码/模板契约修正，**不表示旧 pinned runtime 已部署修正或服务健康**；
 I8 前须取得批准的 #2273 目标容量 receipt，不能用旧 `/home` PASS 代替。
 
+同一份审计还判 node-27 的 unit 清单（#3593）：脚本里 `DEFAULT_SERVICES` 列的每个 unit，
+`LoadState` 不是 `loaded` → `SYSTEMD_UNIT_NOT_LOADED`；timer 已加载但 `UnitFileState` 不是
+`enabled` → `SYSTEMD_TIMER_NOT_ENABLED`。两条都是 critical、都发信，信里有一行
+`systemd unit: unit=… LoadState=… UnitFileState=…`。处置：按该车道 runbook 的安装一节把 unit
+装上 / `enable --now` timer；确实不该在 node-27 上常驻的 unit 文件，写进脚本的
+`NOT_EXPECTED_UNITS` 并给出理由（走 PR）。`infra/systemd/` 下新增 `nhms-node27-*` unit 文件
+而不登记，CI 里的清单测试会红。查询 systemd 失败时不出这两条。
+
 重建 `nhms-db` 容器的流程见
 `docs/runbooks/tier-node27-timeseries-storage.md` §4.3.3；**不要**拿
 `infra/docker-compose.dev.yml` 当模板，那是本地 dev 栈。

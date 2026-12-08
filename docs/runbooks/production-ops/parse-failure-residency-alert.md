@@ -197,25 +197,45 @@ run 的处置决定重新产出 / 重新解析，或按业务口径将其 supers
 | `NHMS_PARSE_RESIDENCY_REPORT_RUNS` | `--report-runs` | 10 | 1..20（邮件正文要装进 30 行 journal 尾巴） |
 | `NHMS_PARSE_RESIDENCY_STATE_PATH` | `--state-path` | `/home/nwm/node27-parse-failure-residency-alert/state.json` | 绝对路径；锁文件为 `<path>.lock` |
 
-### 13.5 安装（部署步骤，#2529 的 PR 不做）
+### 13.5 安装
 
 DSN 用只读角色 **`nhms_display_ro`**（对 `hydro.hydro_run` 只有 `SELECT`），直接复用 §10 的
 `infra/env/node27-frontier-alert.env`（同一份密钥，0600 契约由 §10 的 wrapper 每 30 分钟校验）。
-与 §10/§11 两条已启用的车道不同，**本 timer 不随 PR 启用**：`/home/nwm/NWM` 的部署 checkout 落后于
-master、还没有这个脚本；启用是下一次 node-27 部署的一部分：
+本车道自己的 env 文件（`infra/env/node27-parse-failure-residency-alert.env`）可选，不存在即全默认。
+
+**现状：node-27 上已启用（2026-12-08，#3593）。** 这条车道在 #2529 合并时没有随 PR 启用，之后也一直
+没装；2026-12-08 按下面的步骤装上并启用。
+重装（换机、重建用户环境）照同样的顺序做：
 
 ```bash
 ssh -p 32099 nwm@210.77.77.27
 cd /home/nwm/NWM
+# 1. 先用临时 state 路径手工跑一趟（不碰生产 state、不经 unit，所以不会发信）
+mkdir -p /home/nwm/tmp/residency-trial
+( set -a; . infra/env/node27-frontier-alert.env; set +a
+  PYTHONPATH=/home/nwm/NWM .venv/bin/python scripts/node27_parse_failure_residency_alert.py \
+    --state-path /home/nwm/tmp/residency-trial/state.json; echo "rc=$?" )
+rm -rf /home/nwm/tmp/residency-trial
+# 2. 装 unit，只启用 timer
 install -m 644 infra/systemd/nhms-node27-parse-failure-residency-alert.service ~/.config/systemd/user/
 install -m 644 infra/systemd/nhms-node27-parse-failure-residency-alert.timer   ~/.config/systemd/user/
 systemctl --user daemon-reload
 systemd-analyze --user verify nhms-node27-parse-failure-residency-alert.service
-systemctl --user start nhms-node27-parse-failure-residency-alert.service   # 先手跑一次
-journalctl --user -u nhms-node27-parse-failure-residency-alert.service -n 30 --no-pager
 systemctl --user enable --now nhms-node27-parse-failure-residency-alert.timer
 systemctl --user list-timers 'nhms-node27-parse-failure-residency-alert.timer' --no-pager
+# 3. 第一个 :15 / :45 tick 之后
+journalctl --user -u nhms-node27-parse-failure-residency-alert.service -n 30 --no-pager
+ls -la /home/nwm/node27-parse-failure-residency-alert/     # state.json 与 state.json.lock 由第一趟创建
 ```
+
+- **不要用 `systemctl --user start …service` 做冒烟**：那一趟用生产 state，rc=1（有驻留）或 rc=2 时会经
+  `OnFailure=` 发真实告警邮件。试跑一律用第 1 步的临时 `--state-path`。
+- 第 1 步的 rc：0 = 没有到期的驻留；1 = 有（启用后第一个 tick 就会发信，属预期）；2 = 配置 / 数据库 / state
+  错误，先修好再启用。
+- 每日资源治理审计（`scripts/node27_resource_governance.py`）把本车道的 service 与 timer 列在期望清单里：
+  unit 未加载（`LoadState` 不是 `loaded`：`not-found` / `masked` / `bad-setting` / `error`）出
+  critical `SYSTEMD_UNIT_NOT_LOADED`，timer 已加载但 `UnitFileState` 不是 `enabled` 出 critical
+  `SYSTEMD_TIMER_NOT_ENABLED`；审计非零退出并经 `OnFailure=` 每天发信，直到修好（#3593）。
 
 手工在 shell 里跑与 unit 同口径：
 

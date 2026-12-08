@@ -533,7 +533,10 @@ retention runner 的 basemap 阶段（`.pbf` lane 结构上进不去 `basemap/`�
 `systemctl --user enable --now nhms-node27-mvt-cache-retention.timer`。锁改动要
 在已安装 unit 的节点上用 `systemctl --user restart nhms-display-api.service` 重启 display API 才生效；不要调用会按进程模式批量终止 uvicorn 的启动脚本。回滚：
 `systemctl --user disable --now nhms-node27-mvt-cache-retention.timer`，或在 env 里置
-`NODE27_MVT_CACHE_RETENTION_ENABLED=false`。
+`NODE27_MVT_CACHE_RETENTION_ENABLED=false`。timer 在每日资源治理审计的清单里（#3593）：
+disable 着跨过审计的 tick（04:10 UTC），审计就报 `SYSTEMD_TIMER_NOT_ENABLED` 并发信，每天一封，
+直到重新 enable；想不发信地停，用 env 开关，或长期停用时走 PR 把它写进
+`scripts/node27_resource_governance.py` 的 `NOT_EXPECTED_UNITS`。
 
 ## node-27 Live Receipt（2026-06-08，本机实测）
 

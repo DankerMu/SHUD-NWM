@@ -212,20 +212,6 @@ The coverage freshness check SHALL distinguish its two failure stages by exit co
 - **WHEN** an observation failure is mailed because the database is unreachable, a statement timed out, permission was denied, the configured database lacks the lane's relations, or the display module raised during observation
 - **THEN** the documentation routes each of those causes to its own first step using the reason's exception-class prefix and the driver class that follows it, and a cause that matches none of them has an explicit fallback rather than landing on another cause's remediation
 
-### Requirement: Every node-27 coverage freshness unit SHALL be registered in the governance liveness inventory
-
-The coverage freshness service and timer SHALL appear in the node-27 resource-governance audit's default service inventory, and the audit SHALL collect, for every unit in that inventory, the unit's load state and unit-file state, so that a disabled or masked timer is distinguishable in the governance receipt from one that was never installed, rather than being visible only in the alerting lane's own absence of mail. Registration makes that state visible for periodic human reading; it is not an alert, and the documentation SHALL NOT describe it as one. The installation documentation for the lane SHALL state that registration as part of its closure, as the sibling frontier-stall lane's documentation does.
-
-#### Scenario: A disabled timer is visible to the governance oracle
-
-- **WHEN** the governance audit collects systemd state over its default service inventory
-- **THEN** the receipt carries an entry for both the coverage freshness service and its timer, including each unit's load state and unit-file state, so a timer that was installed and later disabled reads differently there from one that was never installed
-
-#### Scenario: Registration is visibility, not an alert
-
-- **WHEN** a registered timer is disabled
-- **THEN** the governance audit's exit code and recommendations are unchanged, and the lane's documentation states that a disabled timer is found by reading the receipt, not by an alert
-
 ### Requirement: A read-only audit SHALL report populated coverage rows whose facts are gone
 
 The coverage refresh CLI SHALL offer a read-only audit that counts populated coverage rows whose river facts no longer exist, split into rows inside the retention window, rows outside it (on the same cutoff the refresh uses), and rows with no stored river valid-time end, together with the watermark and cutoff it used. Each probe SHALL be bounded to the row's stored valid-time range and run as its own short statement with a statement timeout and a lock timeout, so the audit holds no lock across chunks that could block retention; a probe that times out SHALL be counted as failed and the audit SHALL continue. The audit SHALL write nothing, and SHALL exit with a typed failure when the window is not configured or the watermark cannot be read.
@@ -255,3 +241,17 @@ When a non-fatal step of the autopipe cron wrapper fails, the logged line SHALL 
 - **GIVEN** the MVT prewarm step exits with status 3
 - **WHEN** the wrapper logs the non-fatal failure
 - **THEN** the log line reads `rc=3`
+
+### Requirement: The coverage freshness units SHALL be registered in the governance unit inventory
+
+The coverage freshness service and timer SHALL appear in the node-27 resource-governance audit's default service inventory, and the audit SHALL collect, for every unit in that inventory, the unit's load state and unit-file state, so that a disabled or masked timer is distinguishable in the governance receipt from one that was never installed, rather than being visible only in the alerting lane's own absence of mail. A registered unit that is not loaded, and a registered timer that is not enabled, SHALL be a critical finding of that audit as `node27-governance-unit-inventory` requires; the lane's documentation SHALL say so and SHALL NOT describe the state as something found only by reading the receipt. The installation documentation for the lane SHALL state that registration as part of its closure, as the sibling frontier-stall lane's documentation does.
+
+#### Scenario: A disabled timer is visible to the governance oracle
+
+- **WHEN** the governance audit collects systemd state over its default service inventory
+- **THEN** the receipt carries an entry for both the coverage freshness service and its timer, including each unit's load state and unit-file state, so a timer that was installed and later disabled reads differently there from one that was never installed
+
+#### Scenario: A disabled registered timer fails the audit
+
+- **WHEN** the coverage freshness timer is loaded and disabled
+- **THEN** the governance audit records a critical recommendation naming the timer and exits non-zero, and the lane's documentation states that the audit's failure mail reports it

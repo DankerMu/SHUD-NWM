@@ -379,9 +379,9 @@ env key 这类标识符里；分册里带日期的现场记录和写着"原 node
 
 完整内容见 [`production-ops/parse-failure-residency-alert.md`](production-ops/parse-failure-residency-alert.md#134-阈值旋钮)。
 
-### 13.5 安装（部署步骤，#2529 的 PR 不做）
+### 13.5 安装
 
-完整内容见 [`production-ops/parse-failure-residency-alert.md`](production-ops/parse-failure-residency-alert.md#135-安装部署步骤2529-的-pr-不做)。
+完整内容见 [`production-ops/parse-failure-residency-alert.md`](production-ops/parse-failure-residency-alert.md#135-安装)。
 
 ## 14. 下载健康告警（download health alert）
 

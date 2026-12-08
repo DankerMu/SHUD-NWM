@@ -323,3 +323,7 @@ systemctl --user disable --now nhms-node27-download-health-alert.timer
 ```
 
 状态文件可以留着；再次启用时，仍然存在的 breach 按各自的 `last_alerted_at` 继续去重。
+timer 在每日资源治理审计的清单里（#3593）：disable 着跨过审计的 tick（04:10 UTC），审计就报
+`SYSTEMD_TIMER_NOT_ENABLED` 并发信，每天一封，直到重新 enable。临时暂停用
+`systemctl --user stop`（审计不看 timer 是否在跑，只看装没装、启没启用）；长期停用走 PR 把它写进
+`scripts/node27_resource_governance.py` 的 `NOT_EXPECTED_UNITS` 并给出理由。
