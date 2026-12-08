@@ -26,8 +26,8 @@ from urllib.parse import urlparse
 import pytest
 
 from packages.common.object_store import LocalObjectStore, ObjectStoreError, sha256_bytes
-from packages.common.status_vocab import CYCLE_UPSERT_PRESERVED
-from tests.test_ifs_adapter import FakeMetRepository, build_adapter
+from tests.met_repository_helpers import FakeMetRepository
+from tests.test_ifs_adapter import build_adapter
 
 ifs_module = importlib.import_module("workers.data_adapters.ifs_adapter")
 IFSAdapter = ifs_module.IFSAdapter
@@ -188,16 +188,6 @@ def patch_progress_write(
 
     monkeypatch.setattr(LocalObjectStore, "write_bytes_atomic", write_bytes_atomic)
     return progress_writes
-
-
-class RealUpsertRepository(FakeMetRepository):
-    """``upsert_forecast_cycle`` like ``packages/common/met_store.py``: preserved statuses survive the upsert."""
-
-    def upsert_forecast_cycle(self, **kwargs: Any) -> dict[str, Any]:
-        existing = self.cycles.get((kwargs["source_id"], kwargs["cycle_time"]))
-        if existing is not None and existing.get("status") in CYCLE_UPSERT_PRESERVED:
-            kwargs = {**kwargs, "status": existing["status"]}
-        return super().upsert_forecast_cycle(**kwargs)
 
 
 # --- 2.1 the progress file ---------------------------------------------------------------
@@ -656,7 +646,7 @@ def adapter_warnings(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord
 
 
 def test_download_run_again_after_a_later_stage_failure_fetches_every_bundle(tmp_path: Path) -> None:
-    repository = RealUpsertRepository()
+    repository = FakeMetRepository()
     adapter = build_adapter(tmp_path, repository=repository)
     hours = [0, 3, 6]
     _, first = run_pass(adapter, hours, Downloader())

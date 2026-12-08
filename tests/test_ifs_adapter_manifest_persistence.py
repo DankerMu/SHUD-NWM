@@ -29,7 +29,7 @@ import pytest
 
 from packages.common.met_store import MetStoreError
 from packages.common.object_store import LocalObjectStore, ObjectStoreError, sha256_bytes
-from tests.test_ifs_adapter_resume import RealUpsertRepository
+from tests.met_repository_helpers import FakeMetRepository
 
 ifs_module = importlib.import_module("workers.data_adapters.ifs_adapter")
 IFSAdapter = ifs_module.IFSAdapter
@@ -94,8 +94,8 @@ class ManifestExistsFailsObjectStore(LocalObjectStore):
         return super().exists(key_or_uri)
 
 
-class RecordingRepository(RealUpsertRepository):
-    """``RealUpsertRepository`` that also records the arguments of every ``upsert_forecast_cycle`` call."""
+class RecordingRepository(FakeMetRepository):
+    """``FakeMetRepository`` that also records the arguments of every ``upsert_forecast_cycle`` call."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -115,7 +115,7 @@ class CycleReadFailsRepository(RecordingRepository):
 
 def make_adapter(
     store: LocalObjectStore,
-    repository: RealUpsertRepository | None,
+    repository: FakeMetRepository | None,
     upstream: Upstream,
 ) -> Any:
     config = IFSAdapterConfig(workspace_root=store.root, max_retries=1, retry_backoff_seconds=(0,))
@@ -134,8 +134,8 @@ def run_command(adapter: Any) -> tuple[Any, Any]:
     return manifest, adapter.download_plan(manifest)
 
 
-def complete_cycle(tmp_path: Path) -> tuple[Any, RealUpsertRepository, Upstream]:
-    repository = RealUpsertRepository()
+def complete_cycle(tmp_path: Path) -> tuple[Any, FakeMetRepository, Upstream]:
+    repository = FakeMetRepository()
     upstream = Upstream()
     adapter = make_adapter(LocalObjectStore(tmp_path), repository, upstream)
     _manifest, result = run_command(adapter)
@@ -146,7 +146,7 @@ def complete_cycle(tmp_path: Path) -> tuple[Any, RealUpsertRepository, Upstream]
     return adapter, repository, upstream
 
 
-def row(repository: RealUpsertRepository) -> dict[str, Any]:
+def row(repository: FakeMetRepository) -> dict[str, Any]:
     (cycle_row,) = repository.cycles.values()
     return cycle_row
 
@@ -434,7 +434,7 @@ def test_manifest_exists_check_error_means_write_as_today(tmp_path: Path) -> Non
 
 
 def test_2_9_first_completion_stores_the_observation_of_the_bytes_on_disk(tmp_path: Path) -> None:
-    adapter = make_adapter(LocalObjectStore(tmp_path), RealUpsertRepository(), Upstream())
+    adapter = make_adapter(LocalObjectStore(tmp_path), FakeMetRepository(), Upstream())
 
     _manifest, result = run_command(adapter)
 
@@ -451,7 +451,7 @@ def test_2_9_first_completion_stores_the_observation_of_the_bytes_on_disk(tmp_pa
 
 def refresh_fixture(tmp_path: Path) -> tuple[Any, Any, CountingObjectStore]:
     store = CountingObjectStore(tmp_path)
-    adapter = make_adapter(store, RealUpsertRepository(), Upstream())
+    adapter = make_adapter(store, FakeMetRepository(), Upstream())
     for hour in HOURS:
         store.write_bytes_atomic(bundle_key(hour), payload(hour, "first"))
     manifest = adapter.build_manifest(CYCLE)
