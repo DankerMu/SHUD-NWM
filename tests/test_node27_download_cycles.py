@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import errno
 import fcntl
 import json
 import os
+import re
 import subprocess
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -2482,3 +2484,194 @@ def test_failed_emptying_after_the_command_keeps_the_result_and_the_next_pass_fa
     assert fake.calls == ["IFS"]
     assert summary["downloads"]["details"] == [_tmpdir_unavailable_detail("IFS", "io")]
     _assert_pass_failed(rc, summary)
+
+
+# ---------------------------------------------------------------------------
+# #3583: a download command that cannot be started (missing, not executable,
+# the fork refused) fails its source with 127 / DOWNLOAD_COMMAND_NOT_STARTED;
+# the pass goes on and writes its summary.
+# ---------------------------------------------------------------------------
+
+NOT_STARTED_SECRET_URL = "https://u:p@host/x?sig=FAKE-SIG-3583"
+
+
+def _not_started_run(error: OSError, calls: list[str], tmpdirs: list[str], *, plant: bool = False):
+    """Fake ``subprocess.run``: the GFS command raises ``error``, the IFS command succeeds, any other argv is real."""
+    real_run = subprocess.run
+
+    def fake_run(command, **kwargs):
+        argv = [str(part) for part in command]
+        name = Path(argv[0]).name if argv else ""
+        if len(argv) >= 2 and name in {"nhms-gfs", "nhms-ifs"} and argv[1] == "download":
+            calls.append(name)
+            tmpdir = kwargs["env"].get("TMPDIR")
+            tmpdirs.append(tmpdir)
+            if name == "nhms-gfs":
+                if plant and tmpdir:
+                    (Path(tmpdir) / "tmpbefore-start.grib2").write_bytes(b"global-grib")
+                raise error
+            stdout = "progress\n" + json.dumps({"status": "raw_complete"}) + "\n"
+            return subprocess.CompletedProcess(command, 0, stdout=stdout, stderr="")
+        return real_run(command, **kwargs)
+
+    return fake_run
+
+
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [
+        pytest.param(
+            FileNotFoundError(errno.ENOENT, "No such file or directory", "nhms-gfs"),
+            "FileNotFoundError",
+            id="missing",
+        ),
+        pytest.param(
+            PermissionError(errno.EACCES, "Permission denied", "nhms-gfs"),
+            "PermissionError",
+            id="not-executable",
+        ),
+        pytest.param(OSError(errno.ENOMEM, "Cannot allocate memory"), "OSError", id="fork-refused"),
+    ],
+)
+def test_command_that_cannot_start_fails_its_source_and_the_pass_goes_on(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    error: OSError,
+    reason: str,
+) -> None:
+    _tmpdir_env(monkeypatch, tmp_path)
+    summary_path = tmp_path / "logs" / "not-started-summary.json"
+    summary_path.write_text('{"stale": true}\n', encoding="utf-8")
+    calls: list[str] = []
+    tmpdirs: list[str] = []
+    monkeypatch.setattr(downloader.subprocess, "run", _not_started_run(error, calls, tmpdirs))
+
+    rc, summary, _rendered = _run_main(
+        capsys, [*_lock_main_args(tmp_path, "GFS", "IFS"), "--summary-path", str(summary_path)]
+    )
+
+    _assert_pass_failed(rc, summary)
+    assert calls == ["nhms-gfs", "nhms-ifs"]
+    gfs, ifs = summary["downloads"]["details"]
+    assert gfs == {
+        "source": "GFS",
+        "cycle_time": TMPDIR_CYCLE_TIME,
+        "status": "failed",
+        "return_code": 127,
+        "command": downloader._download_command("GFS", TMPDIR_CYCLE_TIME),
+        "result": {"error_code": "DOWNLOAD_COMMAND_NOT_STARTED", "reason": reason},
+        "stdout_tail": "",
+        "stderr_tail": str(error),
+    }
+    assert (ifs["source"], ifs["status"], ifs["return_code"]) == ("IFS", "downloaded", 0)
+    assert (summary["downloads"]["failed"], summary["downloads"]["downloaded"]) == (1, 1)
+    written = json.loads(summary_path.read_text(encoding="utf-8"))
+    assert "stale" not in written
+    assert written == summary
+
+
+def test_not_started_error_text_is_redacted_and_bounded_in_the_result(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _set_ambient_tmpdir(monkeypatch, tmp_path)
+    error = OSError(errno.ENOMEM, f"{NOT_STARTED_SECRET_URL} " + "y" * 5000)
+
+    def refuse(command, **kwargs):
+        raise error
+
+    monkeypatch.setattr(downloader.subprocess, "run", refuse)
+
+    result = downloader.run_source_download("GFS", TMPDIR_CYCLE_TIME, {"PATH": str(tmp_path)})
+
+    assert (result.status, result.return_code) == ("failed", 127)
+    assert result.result == {"error_code": "DOWNLOAD_COMMAND_NOT_STARTED", "reason": "OSError"}
+    assert "FAKE-SIG-3583" not in result.stderr_tail
+    assert "u:p@" not in result.stderr_tail
+    assert len(result.stderr_tail) <= 4096
+    assert re.search(r"\.\.\.\[truncated \d+ chars\]\Z", result.stderr_tail)
+
+
+def test_not_started_error_text_is_redacted_in_the_summary_and_the_output(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _tmpdir_env(monkeypatch, tmp_path)
+    summary_path = tmp_path / "logs" / "not-started-summary.json"
+    error = OSError(errno.ENOMEM, f"{NOT_STARTED_SECRET_URL} " + "y" * 5000)
+    calls: list[str] = []
+    tmpdirs: list[str] = []
+    monkeypatch.setattr(downloader.subprocess, "run", _not_started_run(error, calls, tmpdirs))
+
+    rc, summary, rendered = _run_main(
+        capsys, [*_lock_main_args(tmp_path, "GFS", "IFS"), "--summary-path", str(summary_path)]
+    )
+
+    _assert_pass_failed(rc, summary)
+    assert summary["downloads"]["details"][0]["result"] == {
+        "error_code": "DOWNLOAD_COMMAND_NOT_STARTED",
+        "reason": "OSError",
+    }
+    written = summary_path.read_text(encoding="utf-8")
+    for secret in ("FAKE-SIG-3583", "u:p@"):
+        assert secret not in rendered
+        assert secret not in written
+
+
+def test_real_child_that_cannot_start_yields_the_not_started_result(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _set_ambient_tmpdir(monkeypatch, tmp_path)
+    missing = tmp_path / "missing-program"
+    command = [str(missing), "download", "--cycle-time", TMPDIR_CYCLE_TIME]
+    monkeypatch.setattr(downloader, "_download_command", lambda _source, _cycle_time: list(command))
+    env = {"PATH": str(tmp_path)}
+    with pytest.raises(FileNotFoundError) as raised:
+        subprocess.run(list(command), check=False, capture_output=True, env=env, text=True, timeout=5)
+    expected_text = str(raised.value)
+
+    result = downloader.run_source_download("GFS", TMPDIR_CYCLE_TIME, env)
+
+    assert (result.status, result.return_code, result.command) == ("failed", 127, command)
+    assert result.result == {"error_code": "DOWNLOAD_COMMAND_NOT_STARTED", "reason": "FileNotFoundError"}
+    assert result.stdout_tail == ""
+    assert result.stderr_tail == expected_text
+    assert result.stderr_tail and str(missing) in result.stderr_tail
+
+
+def test_command_that_cannot_start_leaves_an_empty_tmpdir(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    workspace_root, _ambient = _tmpdir_env(monkeypatch, tmp_path)
+    error = FileNotFoundError(errno.ENOENT, "No such file or directory", "nhms-gfs")
+    calls: list[str] = []
+    tmpdirs: list[str] = []
+    monkeypatch.setattr(downloader.subprocess, "run", _not_started_run(error, calls, tmpdirs, plant=True))
+
+    rc, summary, _rendered = _run_main(capsys, _lock_main_args(tmp_path, "GFS"))
+
+    (detail,) = summary["downloads"]["details"]
+    assert (detail["status"], detail["return_code"], detail["result"]) == (
+        "failed",
+        127,
+        {"error_code": "DOWNLOAD_COMMAND_NOT_STARTED", "reason": "FileNotFoundError"},
+    )
+    _assert_pass_failed(rc, summary)
+    gfs_tmp = _source_tmp(workspace_root, "gfs")
+    assert calls == ["nhms-gfs"]
+    assert tmpdirs == [str(gfs_tmp)]
+    assert gfs_tmp.is_dir() and not gfs_tmp.is_symlink()
+    assert os.listdir(gfs_tmp) == []
+
+
+def test_non_os_error_from_starting_the_command_still_propagates(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _set_ambient_tmpdir(monkeypatch, tmp_path)
+
+    def broken(command, **kwargs):
+        raise ValueError("programming error 3583")
+
+    monkeypatch.setattr(downloader.subprocess, "run", broken)
+
+    with pytest.raises(ValueError, match="programming error 3583"):
+        downloader.run_source_download("GFS", TMPDIR_CYCLE_TIME, {"PATH": str(tmp_path)})

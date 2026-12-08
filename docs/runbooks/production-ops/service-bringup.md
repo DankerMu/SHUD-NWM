@@ -89,6 +89,33 @@ systemctl --user list-timers 'nhms-node27-download@*' --no-pager
     把链接或错放的文件挪走（先看清它指向哪里、是谁放的；runner 不会跟随链接删除），下一趟自愈，
     不需要重启 unit。这个错误每个 tick 都会重复，下载健康探针（`download-health-alert.md`）
     到期后按 `cycle_incomplete` 发信。
+  - **`DOWNLOAD_COMMAND_NOT_STARTED`（明细里 `return_code: 127`，pass 为 `completed_with_failures`、rc 1；#3583）**：
+    下载命令没能启动（启动它时操作系统报错）。这个 source 记为失败，pass 继续处理下一个 source 并照常写
+    summary。`reason` 是异常类名，`stderr_tail` 是系统给的原因：
+    - `FileNotFoundError`：找不到 `nhms-gfs` / `nhms-ifs`，**或者**脚本在、但它第一行写的解释器不在
+      （重建过环境之后常见；这时报错里的路径是那个确实存在的脚本）。
+    - `PermissionError`：脚本没有可执行位，或所在目录进不去。
+    - `BlockingIOError` / `OSError` 等：看 `stderr_tail`。`Resource temporarily unavailable` / `Cannot allocate memory`
+      是主机起不了新进程（内存、进程数上限）；`Exec format error` 是脚本本身坏了（空文件、被截断、没有第一行）。
+
+    处置：
+
+    ```bash
+    cd /home/nwm/NWM
+    ls -l .venv/bin/nhms-gfs .venv/bin/nhms-ifs      # 存在、有可执行位
+    head -1 .venv/bin/nhms-gfs .venv/bin/nhms-ifs    # 第一行的解释器路径
+    ls -l "$(head -1 .venv/bin/nhms-gfs | cut -c3-)" # 该解释器确实存在
+    ```
+
+    脚本或解释器缺失、脚本损坏都说明环境坏了，重建环境（属于生产动作；先 dry-run 看它要动什么，
+    一定带 `--all-extras --dev`，裸 `uv sync` 会把测试依赖卸掉）：
+
+    ```bash
+    cd /home/nwm/NWM && export PATH=$HOME/.local/bin:$PATH && uv sync --all-extras --dev --dry-run
+    cd /home/nwm/NWM && export PATH=$HOME/.local/bin:$PATH && uv sync --all-extras --dev
+    ```
+
+    起不了进程时查 `free -h` 与 `ulimit -u`。这个错误每个 tick 都会重复，下载健康探针到期后按 `cycle_incomplete` 发信。
   - **上线后一次性核查旧残留**：#3548 之前被杀掉的命令留在系统 `/tmp` 的 `tmp*.grib2` 不会被新代码清理。
     `find /tmp -maxdepth 1 -user "$(id -un)" -name 'tmp*.grib2' -ls` 列出来；确认两个下载
     unit 都是 `inactive` 之后，是否删除由值班决定（删除不在任何自动流程里）。
