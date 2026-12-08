@@ -68,6 +68,30 @@ systemctl --user list-timers 'nhms-node27-download@*' --no-pager
   `NHMS_NODE27_DOWNLOAD_SOURCES` 只影响不带 source 的手工 pass。
 - 手工 pass（`scripts/node27_download_once.sh [SOURCE]`）与同一 source 的实例 pass 互斥：
   后到的一方以 `lock_blocked` 结束；不带 source 的手工 pass 需要两把锁都空闲。
+- **下载命令的临时目录（#3548）**：runner 给每条下载命令一个自己的 `TMPDIR`——
+  `<WORKSPACE_ROOT>/tmp/<source 小写>`（`tmp/gfs`、`tmp/ifs`），在持有该 source 的锁时、命令启动前清空，
+  命令结束后（成功、失败、超时都算）再清空一次。adapter 的临时文件（未裁剪的全球 GRIB、cdo 输出）
+  因此不再落在系统 `/tmp`（根卷）；被超时或停 unit 杀掉的命令留下的文件，由同一 source 的下一趟清掉。
+  - 正常时这两个目录在 pass 之间是空的；`<WORKSPACE_ROOT>/tmp` 下只应有这两个子目录，不要往里放别的东西
+    （`tmp/<source>` 里的内容每趟都会被删）。
+  - `skipped_ready`、`lock_blocked`、preflight 挡下、`--preflight-only` 的那一趟不建也不清目录。
+  - **`DOWNLOAD_TMPDIR_UNAVAILABLE`（明细里 `return_code: 126`，pass 为 `completed_with_failures`、rc 1）**：
+    目录准备不出来，命令没有启动（否则 Python 会悄悄退回系统 `/tmp`）。`reason` 为 `unsafe` 表示
+    `tmp` 或 `tmp/<source>` 是符号链接或不是目录；`io` 表示 I/O 或权限错误。`tmp` 本身有问题时
+    每个 source 都失败，只有 `tmp/<source>` 有问题时只挡那一个 source。处置：
+
+    ```bash
+    WR=<下载 env 文件里的 WORKSPACE_ROOT>
+    ls -ld "$WR" "$WR/tmp" "$WR/tmp/gfs" "$WR/tmp/ifs"   # 都应是属主为服务用户的真实目录
+    df -h "$WR"                                            # 卷满也会表现为 io
+    ```
+
+    把链接或错放的文件挪走（先看清它指向哪里、是谁放的；runner 不会跟随链接删除），下一趟自愈，
+    不需要重启 unit。这个错误每个 tick 都会重复，下载健康探针（`download-health-alert.md`）
+    到期后按 `cycle_incomplete` 发信。
+  - **上线后一次性核查旧残留**：#3548 之前被杀掉的命令留在系统 `/tmp` 的 `tmp*.grib2` 不会被新代码清理。
+    `find /tmp -maxdepth 1 -user "$(id -un)" -name 'tmp*.grib2' -ls` 列出来；确认两个下载
+    unit 都是 `inactive` 之后，是否删除由值班决定（删除不在任何自动流程里）。
 
 node-27 ingest 使用用户级 systemd timer 周期性启动 bounded autopipe pass：
 

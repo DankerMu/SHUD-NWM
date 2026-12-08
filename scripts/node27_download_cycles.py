@@ -17,7 +17,7 @@ import shutil
 import subprocess
 import sys
 from collections.abc import Iterator, Sequence
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -28,6 +28,7 @@ import psycopg2
 
 from packages.common.contracts.time_normalization import parse_cycle_time
 from packages.common.redaction import redact_payload, redact_text
+from packages.common.safe_fs import SafeFilesystemError, ensure_directory_no_follow, remove_tree_allow_symlinks
 from services.orchestrator.source_cycle_raw_manifest import nfs_raw_manifest_readiness
 
 DOWNLOAD_ROLE = "node27_data_plane_download"
@@ -891,6 +892,46 @@ def _download_counts(details: list[dict[str, Any]]) -> dict[str, int]:
     }
 
 
+# #3548: the adapters' temporary files (an uncropped global GRIB, cdo output)
+# outlive a command killed by the timeout or by a unit stop. Each command gets
+# ``<resolved WORKSPACE_ROOT>/tmp/<source>`` as its TMPDIR, emptied before and after.
+DOWNLOAD_TMPDIR_UNAVAILABLE = "DOWNLOAD_TMPDIR_UNAVAILABLE"
+DOWNLOAD_TMPDIR_UNAVAILABLE_RC = 126
+
+
+def _empty_source_tmp_dir(workspace_root: Path, source: str) -> Path:
+    """Remove ``<workspace_root>/tmp/<source>`` without following links and create it again, empty."""
+    tmp_dir = workspace_root / "tmp" / source.lower()
+    remove_tree_allow_symlinks(tmp_dir.parent, tmp_dir.name, containment_root=workspace_root)
+    return ensure_directory_no_follow(tmp_dir, containment_root=workspace_root)
+
+
+def _prepare_source_tmp_dir(workspace_root: Path, source: str) -> Path:
+    """Return the source's empty temporary directory; raise when it cannot be prepared safely.
+
+    ``workspace_root`` is already resolved: every walk below it is no-follow. A link or a
+    non-directory at ``tmp`` or ``tmp/<source>`` is refused before anything is removed;
+    the command must not start then, since ``tempfile`` silently falls back to the host's
+    ``/tmp`` when TMPDIR is unusable.
+    """
+    ensure_directory_no_follow(workspace_root / "tmp" / source.lower(), containment_root=workspace_root)
+    return _empty_source_tmp_dir(workspace_root, source)
+
+
+def _tmpdir_unavailable(source: str, cycle_time: str, error: SafeFilesystemError | OSError) -> SourceDownloadResult:
+    reason = error.kind if isinstance(error, SafeFilesystemError) else "io"
+    return SourceDownloadResult(
+        source=source,
+        cycle_time=cycle_time,
+        status="failed",
+        return_code=DOWNLOAD_TMPDIR_UNAVAILABLE_RC,
+        command=[],
+        result={"error_code": DOWNLOAD_TMPDIR_UNAVAILABLE, "reason": reason},
+        stdout_tail="",
+        stderr_tail="",
+    )
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run bounded node-27 GFS/IFS source downloads.")
     parser.add_argument("--cycle-time", default=os.environ.get("NODE27_DOWNLOAD_CYCLE_TIME"))
@@ -1064,6 +1105,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return LOCK_BLOCKED_RC
 
         download_env = _env_with_grib_toolchain(env)
+        # #3548: the root the preflight accepted, stripped and resolved as it does, once per pass.
+        workspace_root = Path((args.workspace_root or "").strip()).resolve()
         # #3551: with automatic selection, a source is skipped only when the
         # readiness judgement made in this pass, for the selected cycle, answered
         # ``ready``. Not judged (None, no key) or any other answer: the command runs.
@@ -1078,7 +1121,18 @@ def main(argv: Sequence[str] | None = None) -> int:
                     {"source": source, "cycle_time": cycle_time, "status": "skipped_ready", "reason": "raw_cycle_ready"}
                 )
                 continue
-            details.append(run_source_download(source, cycle_time, download_env).as_dict())
+            try:
+                source_tmp_dir = _prepare_source_tmp_dir(workspace_root, source)
+            except (SafeFilesystemError, OSError) as error:
+                details.append(_tmpdir_unavailable(source, cycle_time, error).as_dict())
+                continue
+            try:
+                source_env = {**download_env, "TMPDIR": str(source_tmp_dir)}
+                details.append(run_source_download(source, cycle_time, source_env).as_dict())
+            finally:
+                # Its failure does not change the result: the next started command's preparation is the gate.
+                with suppress(SafeFilesystemError, OSError):
+                    _empty_source_tmp_dir(workspace_root, source)
 
     counts = _download_counts(details)
     return_code = 1 if counts["failed"] else 0
