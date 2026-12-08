@@ -26,20 +26,26 @@
   与单调时钟的当前值相减。**不问原因**：只要超过上限就是 breach（见 §14.3 的两种"慢但在走"）。
   unit 为 `inactive` 或 `failed` 时 (A) 通过——下载失败是 runner 的正常重试路径，真正要紧的
   "cycle 没到"由 (B) 负责。
-- **(B) 到期 cycle 未齐 `cycle_incomplete:<SRC>:<YYYYMMDDHH>`**：**到期 cycle** 是允许小时
+- **(B) cycle 未齐 `cycle_incomplete:<SRC>:<YYYYMMDDHH>`**：**到期 cycle** 是允许小时
   （`NHMS_NODE27_DOWNLOAD_ALLOWED_CYCLE_HOURS_UTC`）上满足 `cycle 时刻 + 期限 ≤ 现在` 的最新一个
   cycle（期限默认 GFS 10 h、IFS 12 h）。它的就绪判定与 scheduler、下载 runner 用的是同一条
   （`nfs_raw_manifest_readiness`，参数与 runner 的 `_raw_cycle_readiness` 相同）。只要状态不是
   `ready`——没有 manifest、manifest 里的文件缺失或为空、object-store 根不存在或不可读——就是 breach。
-  只看这一个 cycle；还没到期限的更新 cycle 不查。
+  还没到期限的更新 cycle 不查。
+  除到期 cycle 外，还查 **runner 连续性窗口里比它更老的每一个允许 cycle**（#3545），每个未就绪的
+  cycle 各算一条 breach。窗口起点按 runner 对该源单独跑一趟时的规则算：下载 env 文件里设了
+  `NODE27_DOWNLOAD_CONTINUITY_START_TIME` 就用它；否则是 runner 的最新允许 cycle 往前
+  `NODE27_DOWNLOAD_CONTINUITY_LOOKBACK_DAYS`（默认 14 天）之内、该源**已有 manifest 文件**的最老
+  cycle；两者都没有时只查到期 cycle。到期 cycle 无论窗口起点在哪都查。
 - **看不见 ≠ 正常**：`systemctl` 失败 / 超时 / 返回不可用的结果、下载 unit 未加载
   （`LoadState` 不是 `loaded`）、配置或下载 env 文件读不成、就绪判定抛异常、状态文件损坏或写不了
   ——一律**退 2**，不报 OK，状态文件不动。
 
 **去重**：状态文件按 breach key 各存一条 `{first_observed_at, last_alerted_at}`。breach 第一次
 出现时退 1（发信）；持续期间每个重告间隔（默认 6 h）至多再退 1 一次，其间退 0 并在 `VERDICT`
-里标 `suppressed=`；breach 消失即删条目，再出现立刻告警。(B) 的 key 带 cycle，到期 cycle 换到
-下一个时旧 key 删除、新 key 另算。条目里晚于当前时刻的时间（主机时钟回拨过）不压制告警：
+里标 `suppressed=`；breach 消失即删条目，再出现立刻告警。(B) 每个 cycle 一个 key、各自计重告
+间隔；cycle 就绪、滑出窗口或被运维移到窗口起点之前，它的 key 即删除。同一个 tick 里多个 key
+到期只发一封信。条目里晚于当前时刻的时间（主机时钟回拨过）不压制告警：
 该 breach 本趟就发信，条目里晚于当前时刻的时间改写为当前时刻，之后照常按重告间隔。
 
 **退出码**：
@@ -71,11 +77,20 @@ VERDICT: FAIL breaching=run_too_long:IFS,cycle_incomplete:IFS:2026120600 due=run
 VERDICT: runbook=docs/runbooks/production-ops/download-health-alert.md
 ```
 
-- `breaching=` 是当前全部 breach，`due=` 是本次触发发信的那些（其余在重告间隔内）。
+- `breaching=` 是当前全部 breach，`due=` 是本次触发发信的那些（其余在重告间隔内）。每个列表
+  最多列 8 个 key，多出的写成末尾一项 `+<n>`；全部 key 在状态文件里。
+- 某个源查了更老的 cycle 时，它的 cycle 行后面多一行汇总（没有更老的 cycle 可查时没有这一行）：
+
+  ```text
+  download-health: source=IFS check=backlog from=2026112400 cycles=27 not_ready=2 oldest=2026112412 newest=2026120100 result=BREACH
+  ```
+
+  `from=` 是查到的最老 cycle，`cycles=` 是查了多少个更老的 cycle，`not_ready=` 是其中未就绪的
+  个数，`oldest=` / `newest=` 是未就绪里最老和最新的一个；全部就绪时是 `not_ready=0 result=ok`。
 - `VERDICT: OK`：没有 breach。`VERDICT: OK suppressed=<keys> realert_hours=<n>`：有 breach，但都在
   重告间隔内（这种 tick 不发信，只在 journal 里）。
 - `VERDICT: ERROR code=<CODE> …`：退 2。`CODE` 为 `CONFIG`（某个值非法：探针自己的旋钮，或下载
-  env 文件里的允许小时 / 启动延迟取值）、`DOWNLOAD_ENV`（下载 env 文件读不了，或需要的 key 缺失 /
+  env 文件里的允许小时 / 启动延迟 / 连续性窗口取值）、`DOWNLOAD_ENV`（下载 env 文件读不了，或需要的 key 缺失 /
   写法不规范）、`STATE`（状态文件 / 锁）、`SYSTEMCTL`（查不到 unit 状态）、`READINESS`
   （就绪判定抛异常），后面带出问题的 key、unit 或路径和一个 `reason=`。同一趟里还有 breach 时，
   多一行 `VERDICT: breaching=…`，对应的检查行标 `result=ERROR`：
@@ -125,7 +140,7 @@ raw 目录用的是存储名：GFS 是小写 `raw/gfs/`，IFS 是大写 `raw/IFS
   放行**；本探针不做任何自愈。记下 `InactiveExitTimestamp` 与日志最后几行
   再处理。
 
-**`cycle_incomplete:<SRC>:<cycle>`**——到期 cycle 的原始数据没齐：
+**`cycle_incomplete:<SRC>:<cycle>`**——这个 cycle（到期 cycle，或窗口里更老的 cycle）的原始数据没齐：
 
 ```bash
 ls /home/ghdc/nwm/object-store/raw/<gfs|IFS>/<cycle>/ | grep -vc '\.json$'   # 数据文件数，不含 JSON
@@ -145,9 +160,26 @@ tail -n 60 /home/nwm/node27-download-logs/download-<gfs|ifs>.log
   3. 某个源被从 `NHMS_NODE27_DOWNLOAD_SOURCES` 里拿掉（此时把它也从本探针的
      `NHMS_DOWNLOAD_HEALTH_SOURCES` 里拿掉）。
 - 有意暂停下载 timer 时，(A) 不会响；到下一个期限 (B) 会响一次，之后按重告间隔。
-- **盲区**：(B) 只看最新的到期 cycle。runner 先下最新的 cycle、再补最老的未完成 cycle，所以一个
-  始终下不齐的旧 cycle 只在它还是"最新到期 cycle"的那段时间（至多一个 cycle 间隔）里告警，之后
-  无声。旧 cycle 的缺口看 §11 覆盖车道。
+- **一个永远下不齐的旧 cycle**（`check=backlog` 行里 `oldest=` 长期不变，下载日志每个 tick 都在
+  同一个 cycle 上失败，例如上游已不再提供）：runner 在最新 cycle 就绪后每个 tick 都重试窗口里
+  最老的未就绪 cycle，它不走，后面的旧 cycle 也排不上队；探针每个重告间隔发一封信，直到处置。
+  处置是模板 `infra/env/node27-download.example` 写明的两步，**改下载 env 文件是生产动作，每一步
+  都先得到 owner 的放行**：
+  1. 在下载 env 文件里把 `NODE27_DOWNLOAD_CONTINUITY_START_TIME` 设到这个 cycle 之后
+     （`YYYYMMDDHH` 或 `YYYY-MM-DDTHH:MM:SSZ`，不加引号）。之后 runner 不再重试它，探针下一趟
+     删掉它的 key、不再发信。
+  2. 等这个 cycle 滑出回看窗口（早于 runner 的最新允许 cycle 减
+     `NODE27_DOWNLOAD_CONTINUITY_LOOKBACK_DAYS`，默认 14 天）后，**把这一行删掉**。显式起点不受
+     回看天数约束：不删的话，raw retention 按期删掉起点之后的旧 cycle 时，runner 会回头重下
+     它们，本探针也会把它们逐个报成 breach（每天多两个 key，每个重告间隔一封信）。
+
+  §10 前沿车道和 §11 覆盖车道比的都是前沿（最大值），中间缺一个旧 cycle 它们不会响——旧 cycle
+  只有本车道在看。
+- 停机后的回补期间，窗口里尚未补完的旧 cycle 同样是 backlog：首封立即发，之后按重告间隔，
+  补完自动清除。
+- 残余：探测窗口起点时某个 manifest 路径瞬时出错（例如 NFS stale handle），这一趟窗口会从更晚的
+  cycle 开始，更老的 key 被删除，下一趟恢复后这些 cycle 会立即重发一封。持续性的错误会让 runner
+  自己在同一路径上失败。
 
 **`VERDICT: ERROR`**：
 
@@ -155,7 +187,7 @@ tail -n 60 /home/nwm/node27-download-logs/download-<gfs|ifs>.log
 |---|---|---|
 | `SYSTEMCTL` | `systemctl --user show` 失败 / 超时 / unit 未加载 / 返回的状态或时间戳不可用 / 输出不是 UTF-8（`reason=undecodable_output`） | `systemctl --user status nhms-node27-download@<SRC>.service`；user manager 是否在（`loginctl show-user nwm -p Linger`） |
 | `DOWNLOAD_ENV` | 下载 env 文件不存在，或需要的 key 缺失 / 重复 / 形状不规范（`reason=missing_or_empty` / `assigned_twice` / `not_a_plain_assignment` / `value_shape`，带 `line=<行号>`） | 报告里点名的 key。探针只认从行首开始的 `KEY=value`，值只能由字母、数字和 `_ . / : , @ % + -` 组成；带引号、`export`、行首空白、`$` 的写法一律拒绝（shell 与探针可能读出不同的值） |
-| `CONFIG` | 报告里点名的 key 取值非法：探针自己的旋钮（§14.4）；下载 env 文件里的 `NHMS_NODE27_DOWNLOAD_ALLOWED_CYCLE_HOURS_UTC`（`reason=not_utc_hours`）或 `NODE27_DOWNLOAD_CYCLE_DELAY_HOURS[_<SRC>]`（`reason=not_hours_in_0_72`）；或某个源的期限不晚于 runner 的启动延迟（`reason=deadline_not_after_delay`，那样 (B) 每个 cycle 都会响） | 看 `key=` 属于哪个文件再改：探针旋钮见 §14.4，后两类改的是下载 env 文件或期限 |
+| `CONFIG` | 报告里点名的 key 取值非法：探针自己的旋钮（§14.4）；下载 env 文件里的 `NHMS_NODE27_DOWNLOAD_ALLOWED_CYCLE_HOURS_UTC`（`reason=not_utc_hours`）或 `NODE27_DOWNLOAD_CYCLE_DELAY_HOURS[_<SRC>]`（`reason=not_hours_in_0_72`）、`NODE27_DOWNLOAD_CONTINUITY_LOOKBACK_DAYS`（`reason=not_days_in_0_90`，只在没设起点时读）或 `NODE27_DOWNLOAD_CONTINUITY_START_TIME`（`reason=not_a_cycle_time`；`reason=parser:<异常类名>` 是解析模块导入失败，按 `READINESS` 行查部署 checkout）；或某个源的期限不晚于 runner 的启动延迟（`reason=deadline_not_after_delay`，那样 (B) 每个 cycle 都会响） | 看 `key=` 属于哪个文件再改：探针旋钮见 §14.4，后两类改的是下载 env 文件或期限 |
 | `STATE` | 状态文件损坏、锁文件打不开或打不上时间戳（`reason=lock:<异常类名>`）、状态写失败 | 状态文件不会被自动重建：看过内容后手工移走，下一趟从空状态开始（当前 breach 会重发一次） |
 | `STATE`（`reason=lock_held`） | 另一趟探针持锁超过 10 分钟（`held_minutes=`）。状态文件没有问题，不要动它 | 找卡住的探针进程（`pgrep -af node27_download_health_alert`）和 object-store 挂载（卡在 NFS 读上的进程处于不可中断睡眠，杀不掉）。锁被占期间每个 tick 一封信；进程消失后自动恢复。挂载一时修不好、要先停信：用 §14.5 末尾的停用命令停 timer |
 | `READINESS` | 就绪判定**抛了异常**（`reason=` 是异常类名）。object-store 上的权限 / I/O 错误不走这里——就绪判定把它们报成 `invalid`，那是 (B) breach；走到这里的是判定代码本身导入失败或出错（例如部署 checkout 不完整、`.venv` 缺依赖） | 探针只打印异常类名，手跑得到的信息与邮件相同。要看完整 traceback，在部署 checkout 里先直接导入判定模块：`cd /home/nwm/NWM && PYTHONPATH=/home/nwm/NWM .venv/bin/python -c "import services.orchestrator.source_cycle_raw_manifest"`。导入成功说明是判定在运行时抛的异常：用报告里那一行的 source 与 cycle 直接调用它（只读），例如 `PYTHONPATH=/home/nwm/NWM .venv/bin/python -c "from datetime import UTC, datetime; from pathlib import Path; from services.orchestrator.source_cycle_raw_manifest import nfs_raw_manifest_readiness as f; print(f(source_id='IFS', cycle_time=datetime(2026, 12, 6, 0, tzinfo=UTC), object_store_root=Path('/home/ghdc/nwm/object-store'), object_store_prefix='<下载 env 里的 OBJECT_STORE_PREFIX>'))"` |
@@ -178,8 +210,9 @@ tail -n 60 /home/nwm/node27-download-logs/download-<gfs|ifs>.log
 **下载 env 文件里有下载角色的数据库 URL，所以它不交给探针进程**：unit 没有为它写
 `EnvironmentFile=`，脚本把它当文本读，只留下这几个 key 的赋值：`OBJECT_STORE_ROOT`、
 `OBJECT_STORE_PREFIX`、`NHMS_NODE27_DOWNLOAD_ALLOWED_CYCLE_HOURS_UTC`、
-`NODE27_DOWNLOAD_CYCLE_DELAY_HOURS` 与 `NODE27_DOWNLOAD_CYCLE_DELAY_HOURS_<SRC>`。其余各行不进入
-进程环境、状态文件和输出。
+`NODE27_DOWNLOAD_CYCLE_DELAY_HOURS` 与 `NODE27_DOWNLOAD_CYCLE_DELAY_HOURS_<SRC>`、
+`NODE27_DOWNLOAD_CONTINUITY_START_TIME`、`NODE27_DOWNLOAD_CONTINUITY_LOOKBACK_DAYS`（后两个可缺省，
+取值规则与 runner 相同）。其余各行不进入进程环境、状态文件和输出。
 
 ### 14.5 安装（部署步骤，#3534 的 PR 不做）
 

@@ -602,8 +602,9 @@ Node-27 download health alert (#3534):
 - The probe's unit does NOT load `infra/env/node27-download.env` (that file
   holds the download role's database URL). The script reads that file as text
   and keeps only `OBJECT_STORE_ROOT`, `OBJECT_STORE_PREFIX`,
-  `NHMS_NODE27_DOWNLOAD_ALLOWED_CYCLE_HOURS_UTC` and the
-  `NODE27_DOWNLOAD_CYCLE_DELAY_HOURS[_<SRC>]` keys; each must be a plain
+  `NHMS_NODE27_DOWNLOAD_ALLOWED_CYCLE_HOURS_UTC`, the
+  `NODE27_DOWNLOAD_CYCLE_DELAY_HOURS[_<SRC>]` keys and the two
+  `NODE27_DOWNLOAD_CONTINUITY_{START_TIME,LOOKBACK_DAYS}` keys; each must be a plain
   `KEY=value` line starting in column one. Runbook:
   `docs/runbooks/production-ops/download-health-alert.md`.
 
