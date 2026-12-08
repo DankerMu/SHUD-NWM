@@ -1081,17 +1081,17 @@ def _wedge_with_progressing_other_source(
     return scheduler, orchestrator
 
 
-def test_b1_blocked_guard_with_progress_elsewhere_opens_the_circuit_but_the_mail_names_no_subject(
+def test_b1_blocked_guard_with_progress_elsewhere_opens_the_circuit_and_the_mail_names_the_cycle(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """B1: verdict ``no_progress_circuit_open``, exit 1 -- and the mail does NOT name the cycle.
+    """B1: verdict ``no_progress_circuit_open``, exit 1 -- and the mail names the cycle.
 
     The unit (``nhms-node22-scheduler-stall-health.service``) runs the probe with no
     ``--json`` and no ``EnvironmentFile``; the failure mail carries the unit's last
-    30 journal lines, i.e. the probe's stderr.  That is one ``verdict=`` line with
-    the runbook anchor.  The subject id and ``blocked:permanent_failure_guard``
-    live only in the receipt (``latest.json`` under the receipt root).  The brief
-    expected them in the mail.
+    30 journal lines, i.e. the probe's stderr.  That is one ``stuck`` line naming
+    the cycle, ``blocked:permanent_failure_guard`` and the model, then the
+    ``verdict=`` line with the runbook anchor.  The full subject id lives only in
+    the receipt (``latest.json`` under the receipt root).
     """
 
     scheduler, _orchestrator = _wedge_with_progressing_other_source(tmp_path, monkeypatch)
@@ -1109,13 +1109,13 @@ def test_b1_blocked_guard_with_progress_elsewhere_opens_the_circuit_but_the_mail
         (candidate_id, TRACKER_REASON, CIRCUIT_PASSES)
     ]
     assert stderr.splitlines() == [
+        "node22-scheduler-stall-health: stuck cycle=gfs_2026052106 reason=blocked:permanent_failure_guard "
+        "subjects=1 passes=3..3 e.g. model_a",
         "node22-scheduler-stall-health: verdict=no_progress_circuit_open exit_code=1 "
         f"timer={probe.DEFAULT_TIMER_UNIT} service={probe.DEFAULT_SERVICE_UNIT} "
-        "runbook=docs/runbooks/production-ops/stuck-detection.md#stall-no-progress-circuit-open"
+        "runbook=docs/runbooks/production-ops/stuck-detection.md#stall-no-progress-circuit-open",
     ]
     assert candidate_id not in stderr
-    assert GUARD not in stderr
-    assert "2026052106" not in stderr
 
 
 def test_b1_blocked_guard_with_nothing_else_submitting_is_submission_stalled(
@@ -1149,7 +1149,13 @@ def test_b1_blocked_guard_with_nothing_else_submitting_is_submission_stalled(
     assert receipt["verdict"] == "submission_stalled"
     assert [row["reason"] for row in receipt["open"]] == [TRACKER_REASON]
     assert "verdict=submission_stalled" in stderr
-    assert GUARD not in stderr
+    assert stderr.splitlines() == [
+        "node22-scheduler-stall-health: stuck cycle=gfs_2026052106 reason=blocked:permanent_failure_guard "
+        "subjects=1 passes=3..3 e.g. model_a",
+        "node22-scheduler-stall-health: verdict=submission_stalled exit_code=1 "
+        f"timer={probe.DEFAULT_TIMER_UNIT} service={probe.DEFAULT_SERVICE_UNIT} "
+        "runbook=docs/runbooks/production-ops/stuck-detection.md#stall-submission-stalled",
+    ]
     assert probe.DEFAULT_NO_SUBMISSION_PASSES == probe.DEFAULT_CIRCUIT_PASSES == 20
 
 
@@ -1277,7 +1283,7 @@ def _assert_members_reach_the_probe(
     verdict: str,
     exit_status: int,
 ) -> None:
-    """Every blocked member is a tracker subject; the real probe gives ``verdict``; the mail names no subject."""
+    """Every blocked member is a tracker subject; the probe gives ``verdict``; its mail names the cycle, no full id."""
 
     member_ids = sorted(str(row["candidate_id"]) for row in results[-1].evidence["blocked_candidates"])
     assert len(member_ids) == 3
@@ -1294,9 +1300,15 @@ def _assert_members_reach_the_probe(
             (subject_id, TRACKER_REASON) for subject_id in member_ids
         ]
         assert f"verdict={verdict}" in stderr
-        # Unchanged by #3574 step 1: the verdict line names no subject.
+        # The stuck line names the cycle and the models, never a full subject id.
         assert not any(subject_id in stderr for subject_id in member_ids)
-        assert GUARD not in stderr
+        assert stderr.splitlines() == [
+            f"node22-scheduler-stall-health: stuck cycle={CHAIN_FAILED_CYCLE_ID} reason={TRACKER_REASON} "
+            f"subjects=3 passes={blocked_passes}..{blocked_passes} e.g. model_0, model_1, model_2",
+            f"node22-scheduler-stall-health: verdict={verdict} exit_code=1 "
+            f"timer={probe.DEFAULT_TIMER_UNIT} service={probe.DEFAULT_SERVICE_UNIT} "
+            f"runbook=docs/runbooks/production-ops/stuck-detection.md#stall-{verdict.replace('_', '-')}",
+        ]
     else:
         assert receipt["open"] == []
 

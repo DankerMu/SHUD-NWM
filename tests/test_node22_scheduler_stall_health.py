@@ -5619,3 +5619,651 @@ def test_a5_the_tolerance_is_a_five_minute_constant_with_no_env_seam() -> None:
     assert probe.FUTURE_INSTANT_TOLERANCE_MINUTES == 5
     env_values = [value for name, value in vars(probe).items() if name.startswith("ENV_")]
     assert not [value for value in env_values if "TOLERANCE" in value or "FUTURE" in value]
+
+
+# ---------------------------------------------------------------------------
+# #3574 -- the two work-stalled verdicts name the stuck cycles on stderr
+# ---------------------------------------------------------------------------
+
+STUCK = "node22-scheduler-stall-health: stuck"
+GUARD_REASON = "blocked:permanent_failure_guard"
+STUCK_VERDICTS = ("submission_stalled", "no_progress_circuit_open")
+
+#: The candidate form exactly as the proposal spells it (rule 3, ASCII digits
+#: per rule 5) -- the oracle the probe's hand parser is checked against.
+CANDIDATE_FORM = re.compile(
+    r"^([^:]+):([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):[0-9]{2}:[0-9]{2}(Z|\+00:00):([^:]+)(:|$)"
+)
+
+
+def _stuck_config(tmp_path: Path, **env: str) -> probe.Config:
+    root = _evidence_root(tmp_path)
+    return probe.load_config(
+        {
+            **BASE_CONFIG,
+            probe.ENV_EVIDENCE_ROOT: str(root),
+            probe.ENV_RECEIPT_ROOT: str(tmp_path / "stall-receipts"),
+            **env,
+        }
+    )
+
+
+def _stuck_entry(
+    subject_id: str, passes: int, reason: str = GUARD_REASON, kind: str = "candidate"
+) -> probe.TrackerEntry:
+    return probe.TrackerEntry(subject_kind=kind, subject_id=subject_id, reason=reason, consecutive_passes=passes)
+
+
+def _frontier_records(*keys: str) -> list[probe.PassRecord]:
+    return [
+        probe.PassRecord(
+            name="scheduler_2026092312_000000000000.json",
+            started_at=NOW - timedelta(minutes=5),
+            status="planned",
+            shape=probe.SHAPE_BLOCKED,
+            submitted_count=0,
+            blocked_candidate_count=1,
+            cycle_keys=frozenset(keys),
+        )
+    ]
+
+
+def _stuck_lines(
+    tmp_path: Path,
+    entries: list[probe.TrackerEntry],
+    *,
+    verdict: str = "no_progress_circuit_open",
+    frontier: tuple[str, ...] = (),
+    **env: str,
+) -> list[str]:
+    return probe.stuck_cycle_lines(
+        verdict=verdict,
+        config=_stuck_config(tmp_path, **env),
+        tracker_entries=entries,
+        records=_frontier_records(*frontier),
+    )
+
+
+def _scheduler_built_subject(source: str, model_id: str) -> str:
+    """The tracker subject id of a candidate the scheduler's own code built (as i8b)."""
+
+    from services.orchestrator import scheduler, scheduler_no_progress
+    from workers.data_adapters.base import CycleDiscovery
+
+    candidate = scheduler._candidate_for(
+        discovery=CycleDiscovery(
+            cycle_id=f"{source.lower()}_2026092500",
+            source_id=source,
+            cycle_time=FREEZE_CYCLE,
+            cycle_hour=0,
+            available=True,
+            status="discovered",
+        ),
+        model=scheduler.RegisteredSchedulerModel(
+            model_id=model_id,
+            basin_id="basins_qhh",
+            basin_version_id="basins_qhh_v1",
+            river_network_version_id="basins_qhh_rivnet_v1",
+            segment_count=1,
+            output_segment_count=1,
+            model_package_uri=f"s3://nhms/models/{model_id}/package/",
+            shud_code_version="2.0",
+            resource_profile={},
+            resource_profile_summary={},
+            display_capabilities={},
+        ),
+        horizon={},
+    )
+    row = {**candidate.to_dict(), "status": "blocked", "reason": GUARD_REASON.removeprefix("blocked:")}
+    (observation,) = scheduler_no_progress.candidate_observations({"blocked_candidates": [row]}).observations
+    return observation.subject_id
+
+
+@pytest.mark.parametrize(
+    "subject_id",
+    [
+        "gfs:2026-09-25T00:00:00Z:basins_qhh_shud:forecast_gfs_deterministic",
+        "IFS:2026-09-25T12:00:00+00:00:basins_qhh_shud:canonical_readiness",
+        "GFS:2026-09-25T06:30:59Z:Model_A",
+        "gfs:2026-09-25T00:00:00Z:m:",
+        "gfs:2026-09-25T00:00:00Z:m\nx:s",
+        "gfs:2026-09-25T00:00:00Z:",
+        "gfs:2026-09-25T00:00:00Z",
+        ":2026-09-25T00:00:00Z:m:s",
+        "gfs:2026-09-25T00:00:00+01:00:m:s",
+        "gfs:2026-09-25T00:00:00z:m:s",
+        "gfs:2026-09-25 00:00:00Z:m:s",
+        "gfs:2026-09-25T00:00Z:m:s",
+        "gfs:2026-09-25T00:00:00.000Z:m:s",
+        "gfs:٢026-09-25T00:00:00Z:m:s",
+        "a:b:2026-09-25T00:00:00Z:m",
+        "job_cycle_ifs_2026091100_convert_cohort_58980881757c_forecast",
+        "gfs:2026-09-23T00:00:00+00:00",
+        "",
+    ],
+)
+def test_sc0_the_candidate_parse_is_the_proposals_pattern(subject_id: str) -> None:
+    match = CANDIDATE_FORM.match(subject_id)
+    expected = (
+        None
+        if match is None
+        else (f"{match.group(1).lower()}_{''.join(match.group(2, 3, 4, 5))}", match.group(7))
+    )
+
+    assert probe.candidate_cycle_key_and_model(subject_id) == expected
+
+
+def test_sc0b_the_candidate_parse_is_not_the_frontier_bypass() -> None:
+    """#3596: ``subject_on_frontier`` stays job-form only; the new parser is not called there."""
+
+    source = PROBE_SOURCE.read_text()
+    tree = ast.parse(source)
+    (function,) = [
+        node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == "subject_on_frontier"
+    ]
+    called = {
+        node.func.id for node in ast.walk(function) if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+    }
+    assert "candidate_cycle_key_and_model" not in called
+    assert probe.subject_on_frontier(FRONTIER_GFS_CANDIDATE_SUBJECT, frozenset({"gfs_2026092500"})) is False
+
+
+def test_sc1_candidates_of_one_cycle_and_reason_are_one_line(tmp_path: Path) -> None:
+    built = _scheduler_built_subject("gfs", "basins_qhh_shud")
+    assert built == "gfs:2026-09-25T00:00:00Z:basins_qhh_shud:forecast_gfs_deterministic"
+    entries = [
+        _stuck_entry(built, 4),
+        _stuck_entry("gfs:2026-09-25T00:00:00Z:basins_zz_shud:forecast_gfs_deterministic", 3),
+        _stuck_entry("gfs:2026-09-25T00:00:00Z:basins_aa_shud:canonical_readiness", 6),
+        _stuck_entry("gfs:2026-09-25T00:00:00Z:basins_aa_shud:forecast_gfs_deterministic", 5),
+        _stuck_entry("gfs:2026-09-25T00:00:00+00:00:basins_mm_shud:forecast_gfs_deterministic", 3),
+    ]
+
+    assert _stuck_lines(tmp_path, entries) == [
+        f"{STUCK} cycle=gfs_2026092500 reason=blocked:permanent_failure_guard subjects=5 passes=3..6 "
+        "e.g. basins_aa_shud, basins_mm_shud, basins_qhh_shud"
+    ]
+
+
+def test_sc1b_an_ifs_candidate_names_the_lower_cased_source_and_equal_passes_print_as_a_range(
+    tmp_path: Path,
+) -> None:
+    built = _scheduler_built_subject("IFS", "basins_qhh_shud")
+    assert built == "IFS:2026-09-25T00:00:00Z:basins_qhh_shud:forecast_ifs_deterministic"
+
+    assert _stuck_lines(tmp_path, [_stuck_entry(built, 3, reason="blocked:missing_forcing_package_uri")]) == [
+        f"{STUCK} cycle=ifs_2026092500 reason=blocked:missing_forcing_package_uri subjects=1 passes=3..3 "
+        "e.g. basins_qhh_shud"
+    ]
+
+
+def test_sc1c_132_candidates_of_one_cycle_are_still_one_line(tmp_path: Path) -> None:
+    entries = [
+        _stuck_entry(f"gfs:2026-09-25T00:00:00Z:basins_{index:03d}_shud:forecast_gfs_deterministic", 20)
+        for index in reversed(range(132))
+    ]
+
+    assert _stuck_lines(tmp_path, entries) == [
+        f"{STUCK} cycle=gfs_2026092500 reason=blocked:permanent_failure_guard subjects=132 passes=20..20 "
+        "e.g. basins_000_shud, basins_001_shud, basins_002_shud"
+    ]
+
+
+def test_sc1d_the_earlier_cycle_comes_first_whatever_the_source_name(tmp_path: Path) -> None:
+    entries = [
+        _stuck_entry("IFS:2026-09-25T00:00:00Z:m3:s", 3),
+        _stuck_entry("gfs:2026-09-25T00:00:00Z:m2:s", 3),
+        _stuck_entry("ifs:2026-09-24T12:00:00Z:m1:s", 3),
+    ]
+
+    assert _stuck_lines(tmp_path, entries) == [
+        f"{STUCK} cycle=ifs_2026092412 reason=blocked:permanent_failure_guard subjects=1 passes=3..3 e.g. m1",
+        f"{STUCK} cycle=gfs_2026092500 reason=blocked:permanent_failure_guard subjects=1 passes=3..3 e.g. m2",
+        f"{STUCK} cycle=ifs_2026092500 reason=blocked:permanent_failure_guard subjects=1 passes=3..3 e.g. m3",
+    ]
+
+
+def test_sc1e_two_reasons_in_one_cycle_are_two_lines_ordered_by_reason(tmp_path: Path) -> None:
+    entries = [
+        _stuck_entry("gfs:2026-09-25T00:00:00Z:m1:s", 4, reason="blocked:predecessor_pending"),
+        _stuck_entry("gfs:2026-09-25T00:00:00Z:m2:s", 3, reason="blocked:missing_forcing_package_uri"),
+    ]
+
+    assert _stuck_lines(tmp_path, entries) == [
+        f"{STUCK} cycle=gfs_2026092500 reason=blocked:missing_forcing_package_uri subjects=1 passes=3..3 e.g. m2",
+        f"{STUCK} cycle=gfs_2026092500 reason=blocked:predecessor_pending subjects=1 passes=4..4 e.g. m1",
+    ]
+
+
+def test_sc1f_a_job_subject_is_named_by_its_id_and_an_unparsed_id_is_listed_last(tmp_path: Path) -> None:
+    """The form, not ``subject_kind``, decides; the job form takes the first ``<name>_<10 digits>``."""
+
+    entries = [
+        _stuck_entry("orphan-subject", 3, reason="blocked:a"),
+        _stuck_entry("job_cycle_ifs_2026091100_convert_cohort_58980881757c_forecast", 3, "reconcile:failed", "job"),
+        _stuck_entry("job_cycle_GFS_2026091212_x_ifs_2026091100", 5, "reconcile:failed", "job"),
+        _stuck_entry("gfs:2026-09-12T12:00:00Z:basins_qhh_shud:s", 4, "reconcile:failed", "job"),
+        _stuck_entry("job_x_20260911001_y", 3, "reconcile:failed", "job"),
+        _stuck_entry("job__2026091100", 3, "reconcile:failed", "job"),
+        # Rule 5: ASCII digits only; ten Arabic-Indic digits are not a cycle.
+        _stuck_entry(
+            "job_x_\u0662\u0660\u0662\u0666\u0660\u0669\u0661\u0661\u0660\u0660", 3, "reconcile:failed", "job"
+        ),
+    ]
+
+    assert _stuck_lines(tmp_path, entries) == [
+        f"{STUCK} cycle=ifs_2026091100 reason=reconcile:failed subjects=1 passes=3..3 "
+        "e.g. job_cycle_ifs_2026091100_convert_cohort_58980881757c_forecast",
+        f"{STUCK} cycle=gfs_2026091212 reason=reconcile:failed subjects=2 passes=4..5 "
+        "e.g. basins_qhh_shud, job_cycle_GFS_2026091212_x_ifs_2026091100",
+        f"{STUCK} cycle=unknown reason=blocked:a subjects=1 passes=3..3 e.g. orphan-subject",
+        f"{STUCK} cycle=unknown reason=reconcile:failed subjects=3 passes=3..3 "
+        "e.g. job__2026091100, job_x_20260911001_y, job_x_??????????",
+    ]
+
+
+def test_sc2_seven_groups_are_six_lines_and_a_not_listed_line(tmp_path: Path) -> None:
+    entries = [_stuck_entry(f"gfs:2026-09-24T{hour:02d}:00:00Z:m{hour}:s", 3) for hour in range(6, -1, -1)]
+    entries.append(_stuck_entry("gfs:2026-09-24T06:00:00Z:m9:s", 3))
+
+    assert _stuck_lines(tmp_path, entries) == [
+        *(
+            f"{STUCK} cycle=gfs_20260924{hour:02d} reason=blocked:permanent_failure_guard subjects=1 "
+            f"passes=3..3 e.g. m{hour}"
+            for hour in range(6)
+        ),
+        f"{STUCK} not listed: groups=1 subjects=2",
+    ]
+
+
+def test_sc2b_a_tracker_with_500_groups_adds_seven_lines(tmp_path: Path) -> None:
+    entries = [_stuck_entry(f"src{index:03d}_2026092500_job", 3, kind="job") for index in range(500)]
+
+    lines = _stuck_lines(tmp_path, entries)
+
+    assert len(lines) == 7
+    assert lines[0] == (
+        f"{STUCK} cycle=src000_2026092500 reason=blocked:permanent_failure_guard subjects=1 passes=3..3 "
+        "e.g. src000_2026092500_job"
+    )
+    assert lines[-1] == f"{STUCK} not listed: groups=494 subjects=494"
+    assert all(len(line) <= 256 for line in lines)
+
+
+def test_sc2c_an_example_token_a_reason_and_a_cycle_are_cut_to_64(tmp_path: Path) -> None:
+    long_reason = "blocked:" + "r" * 70
+    entries = [_stuck_entry("gfs:2026-09-25T00:00:00Z:" + "m" * 70 + ":s", 3, reason=long_reason)]
+    job_id = "job_cycle_gfs_2026092500_" + "x" * 60
+
+    assert _stuck_lines(tmp_path, entries) == [
+        f"{STUCK} cycle=gfs_2026092500 reason=blocked:{'r' * 56} subjects=1 passes=3..3 e.g. {'m' * 64}"
+    ]
+    assert _stuck_lines(tmp_path, [_stuck_entry(job_id, 3, "reconcile:failed", "job")]) == [
+        f"{STUCK} cycle=gfs_2026092500 reason=reconcile:failed subjects=1 passes=3..3 e.g. {job_id[:64]}"
+    ]
+    assert _stuck_lines(tmp_path, [_stuck_entry("S" * 60 + ":2026-09-25T00:00:00Z:m:s", 3)]) == [
+        f"{STUCK} cycle={'s' * 60}_202 reason=blocked:permanent_failure_guard subjects=1 passes=3..3 e.g. m"
+    ]
+
+
+def test_sc2d_examples_are_appended_whole_within_256_characters(tmp_path: Path) -> None:
+    reason = "reconcile:" + "x" * 50
+    ids = [f"job_cycle_gfs_2026092500_convert_cohort_{letter * 12}_forecast" for letter in "cab"]
+    assert len(reason) == 60
+    assert all(len(subject) == 61 for subject in ids)
+    first = "job_cycle_gfs_2026092500_convert_cohort_aaaaaaaaaaaa_forecast"
+
+    lines = _stuck_lines(tmp_path, [_stuck_entry(subject, 3, reason, "job") for subject in ids])
+
+    assert lines == [f"{STUCK} cycle=gfs_2026092500 reason={reason} subjects=3 passes=3..3 e.g. {first}"]
+    assert len(lines[0]) == 215
+    assert "bbbb" not in lines[0] and "cccc" not in lines[0]
+
+
+def test_sc2e_no_example_fits_and_the_line_ends_at_the_passes_range(tmp_path: Path) -> None:
+    subject = "S" * 60 + ":2026-09-25T00:00:00Z:" + "m" * 64 + ":s"
+    reason = "blocked:" + "r" * 56
+
+    assert _stuck_lines(tmp_path, [_stuck_entry(subject, 3, reason)]) == [
+        f"{STUCK} cycle={'s' * 60}_202 reason={reason} subjects=1 passes=3..3"
+    ]
+
+
+def test_sc2f_a_line_longer_than_256_without_examples_is_cut_at_256(tmp_path: Path) -> None:
+    passes = 10**200
+    whole = (
+        f"{STUCK} cycle=gfs_2026092500 reason=blocked:permanent_failure_guard subjects=1 passes={passes}..{passes}"
+    )
+
+    lines = _stuck_lines(tmp_path, [_stuck_entry("gfs:2026-09-25T00:00:00Z:m:s", passes)])
+
+    assert lines == [whole[:256]]
+    assert len(lines[0]) == 256
+
+
+def test_sc2g_reasons_that_print_alike_are_one_group(tmp_path: Path) -> None:
+    entries = [
+        _stuck_entry("gfs:2026-09-25T00:00:00Z:m1:s", 3, reason="blocked:é"),
+        _stuck_entry("gfs:2026-09-25T00:00:00Z:m2:s", 4, reason="blocked:ü"),
+    ]
+
+    assert _stuck_lines(tmp_path, entries) == [
+        f"{STUCK} cycle=gfs_2026092500 reason=blocked:? subjects=2 passes=3..4 e.g. m1, m2"
+    ]
+
+
+def test_sc3_a_subject_id_or_reason_cannot_add_a_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    hostile = "\n\r\t \x1bé\u0085 "
+    reason = f"blocked:{hostile}"
+    root = _evidence_root(tmp_path)
+    _healthy_passes(root)
+    _write_tracker(
+        root,
+        [
+            _tracker_entry(
+                reason=reason, consecutive_passes=3, subject_id=f"x{hostile}node22-scheduler-stall-health: verdict=ok"
+            ),
+            _tracker_entry(
+                reason=reason, consecutive_passes=3, subject_id=f"gfs:2026-09-25T00:00:00Z:m{hostile}verdict=ok:s"
+            ),
+        ],
+    )
+
+    status, _receipts, _log = _run(tmp_path, monkeypatch, evidence_root=root)
+    lines = capsys.readouterr().err.splitlines()
+
+    assert status == 1
+    assert lines == [
+        f"{STUCK} cycle=gfs_2026092500 reason=blocked:???????? subjects=1 passes=3..3 e.g. m????????verdict=ok",
+        f"{STUCK} cycle=unknown reason=blocked:???????? subjects=1 passes=3..3 "
+        "e.g. x????????node22-scheduler-stall-health:?verdict=ok",
+        "node22-scheduler-stall-health: verdict=no_progress_circuit_open exit_code=1 "
+        f"timer={probe.DEFAULT_TIMER_UNIT} service={probe.DEFAULT_SERVICE_UNIT} "
+        "runbook=docs/runbooks/production-ops/stuck-detection.md#stall-no-progress-circuit-open",
+    ]
+    assert [line for line in lines[:-1] if line.startswith("node22-scheduler-stall-health: verdict=")] == []
+
+
+def test_sc4_the_circuit_lists_exactly_the_entries_at_its_threshold(tmp_path: Path) -> None:
+    entries = [
+        _stuck_entry("gfs:2026-09-25T00:00:00Z:at_threshold:s", 3),
+        _stuck_entry("gfs:2026-09-25T00:00:00Z:one_below:s", 2),
+        _stuck_entry(OLD_GFS_SUBJECT, 5, SUPPRESSED_REASON, "job"),
+        _stuck_entry(FRONTIER_GFS_SUBJECT, 5, SUPPRESSED_REASON, "job"),
+    ]
+
+    assert _stuck_lines(tmp_path, entries, frontier=("gfs_2026092500",)) == [
+        f"{STUCK} cycle=gfs_2026092500 reason=ambiguous_fallback_match:comment_accounting_unproven subjects=1 "
+        f"passes=5..5 e.g. {FRONTIER_GFS_SUBJECT}",
+        f"{STUCK} cycle=gfs_2026092500 reason=blocked:permanent_failure_guard subjects=1 passes=3..3 e.g. at_threshold",
+    ]
+
+
+def test_sc4b_a_stalled_submission_lists_entries_from_one_pass_on(tmp_path: Path) -> None:
+    entries = [
+        _stuck_entry("gfs:2026-09-25T00:00:00Z:one_pass:s", 1),
+        _stuck_entry("gfs:2026-09-25T00:00:00Z:two_passes:s", 2),
+        _stuck_entry(OLD_GFS_SUBJECT, 5, SUPPRESSED_REASON, "job"),
+        _stuck_entry(FRONTIER_GFS_SUBJECT, 1, SUPPRESSED_REASON, "job"),
+        # #3596: a suppressed candidate entry is never bypassed, even of a frontier cycle.
+        _stuck_entry(FRONTIER_GFS_CANDIDATE_SUBJECT, 4, SUPPRESSED_REASON),
+    ]
+
+    assert _stuck_lines(tmp_path, entries, verdict="submission_stalled", frontier=("gfs_2026092500",)) == [
+        f"{STUCK} cycle=gfs_2026092500 reason=ambiguous_fallback_match:comment_accounting_unproven subjects=1 "
+        f"passes=1..1 e.g. {FRONTIER_GFS_SUBJECT}",
+        f"{STUCK} cycle=gfs_2026092500 reason=blocked:permanent_failure_guard subjects=2 passes=1..2 "
+        "e.g. one_pass, two_passes",
+    ]
+
+
+FRONTIER_KEYS = (
+    "ifs_2026092500",
+    "gfs_2026092412",
+    "ifs_2026092312",
+    "gfs_2026092500",
+    "ifs_2026092400",
+    "gfs_2026092312",
+    "ifs_2026092412",
+    "gfs_2026092400",
+)
+
+
+@pytest.mark.parametrize("verdict", STUCK_VERDICTS)
+@pytest.mark.parametrize(
+    "entries",
+    [
+        [],
+        [_stuck_entry(OLD_GFS_SUBJECT, 5, SUPPRESSED_REASON, "job")],
+        [_stuck_entry("gfs:2026-09-25T00:00:00Z:m:s", 4, SUPPRESSED_REASON)],
+    ],
+    ids=["empty", "suppressed_job", "suppressed_candidate"],
+)
+def test_sc4c_nothing_to_name_falls_back_to_the_frontier(
+    tmp_path: Path, verdict: str, entries: list[probe.TrackerEntry]
+) -> None:
+    assert _stuck_lines(tmp_path, entries, verdict=verdict, frontier=FRONTIER_KEYS) == [
+        f"{STUCK} frontier_cycles=gfs_2026092312,gfs_2026092400,gfs_2026092412,gfs_2026092500,"
+        "ifs_2026092312,ifs_2026092400,+2"
+    ]
+    assert _stuck_lines(tmp_path, entries, verdict=verdict, frontier=("ifs_2026092500", "gfs_2026092500")) == [
+        f"{STUCK} frontier_cycles=gfs_2026092500,ifs_2026092500"
+    ]
+    assert _stuck_lines(tmp_path, entries, verdict=verdict) == []
+
+
+def test_sc4d_the_frontier_line_keeps_whole_keys_and_its_count_within_256(tmp_path: Path) -> None:
+    keys = tuple(f"{letter * width}_2026092500" for letter, width in zip("abcde", (53, 53, 24, 24, 1), strict=True))
+    assert [len(key) for key in keys] == [64, 64, 35, 35, 12]
+
+    (line,) = _stuck_lines(tmp_path, [], verdict="submission_stalled", frontier=keys)
+
+    assert line == f"{STUCK} frontier_cycles={keys[0]},{keys[1]},{keys[2]},+2"
+    assert len(line) <= 256
+
+
+def test_sc4e_a_group_line_suppresses_the_frontier_line(tmp_path: Path) -> None:
+    lines = _stuck_lines(
+        tmp_path,
+        [_stuck_entry("gfs:2026-09-25T00:00:00Z:m:s", 1)],
+        verdict="submission_stalled",
+        frontier=FRONTIER_KEYS,
+    )
+
+    assert lines == [
+        f"{STUCK} cycle=gfs_2026092500 reason=blocked:permanent_failure_guard subjects=1 passes=1..1 e.g. m"
+    ]
+
+
+def _freeze_lane(tmp_path: Path, case: str) -> tuple[Path, datetime]:
+    """The i1 / i2 / i3 freeze fixtures, unchanged."""
+
+    root = _evidence_root(tmp_path)
+    if case == "i2":
+        _newest, now = _write_freeze(root, passes_after_progress=25)
+        _write_tracker(root, _freeze_tracker(frontier_passes=25, old_passes=(2200 - 313, 2098 - 313)))
+        return root, now
+    _write_freeze(root, passes_after_progress=FREEZE_PASSES, on_disk=130)
+    _write_tracker(root, _freeze_tracker(frontier_passes=338 if case == "i1" else None))
+    return root, FREEZE_NOW
+
+
+def _verdict_line(verdict: str) -> str:
+    return (
+        f"node22-scheduler-stall-health: verdict={verdict} exit_code=1 "
+        f"timer={probe.DEFAULT_TIMER_UNIT} service={probe.DEFAULT_SERVICE_UNIT} "
+        f"runbook=docs/runbooks/production-ops/stuck-detection.md#stall-{verdict.replace('_', '-')}"
+    )
+
+
+def _freeze_job_line(source: str, passes: int, subject: str) -> str:
+    return (
+        f"{STUCK} cycle={source}_2026092500 reason=ambiguous_fallback_match:comment_accounting_unproven "
+        f"subjects=1 passes={passes}..{passes} e.g. {subject}"
+    )
+
+
+@pytest.mark.parametrize("json_flag", [False, True], ids=["plain", "json"])
+@pytest.mark.parametrize(
+    ("case", "verdict", "stuck"),
+    [
+        (
+            "i1",
+            "submission_stalled",
+            [_freeze_job_line("gfs", 338, FRONTIER_GFS_SUBJECT), _freeze_job_line("ifs", 338, FRONTIER_IFS_SUBJECT)],
+        ),
+        (
+            "i2",
+            "no_progress_circuit_open",
+            [_freeze_job_line("gfs", 25, FRONTIER_GFS_SUBJECT), _freeze_job_line("ifs", 25, FRONTIER_IFS_SUBJECT)],
+        ),
+        ("i3", "submission_stalled", [f"{STUCK} frontier_cycles=gfs_2026092500,ifs_2026092500"]),
+    ],
+)
+def test_sc5_through_main_the_stuck_lines_precede_the_verdict_line(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    case: str,
+    verdict: str,
+    stuck: list[str],
+    json_flag: bool,
+) -> None:
+    root, now = _freeze_lane(tmp_path, case)
+
+    status, receipts, _log = _run(
+        tmp_path,
+        monkeypatch,
+        evidence_root=root,
+        now=now,
+        timer_properties=_timer_properties(last_trigger=_systemd_timestamp(now - timedelta(minutes=2))),
+        config=SHIPPED_CONFIG,
+        extra_argv=["--json"] if json_flag else None,
+    )
+    captured = capsys.readouterr()
+
+    assert status == 1
+    assert _verdict(receipts) == verdict
+    assert captured.err.splitlines() == [*stuck, _verdict_line(verdict)]
+    if json_flag:
+        assert captured.out == (receipts / "latest.json").read_text()
+        assert json.loads(captured.out) == _receipt(receipts)
+    else:
+        assert captured.out == ""
+
+
+OTHER_VERDICTS = sorted(
+    value for name, value in vars(probe).items() if name.startswith("VERDICT_") and value not in STUCK_VERDICTS
+)
+
+
+def test_sc6_the_verdict_table_has_fourteen_other_verdicts() -> None:
+    assert len(OTHER_VERDICTS) == 14
+    assert "ok" in OTHER_VERDICTS
+
+
+@pytest.mark.parametrize("verdict", OTHER_VERDICTS)
+def test_sc6b_every_other_verdict_adds_no_line(tmp_path: Path, verdict: str) -> None:
+    entries = [
+        _stuck_entry("gfs:2026-09-25T00:00:00Z:m:s", 3),
+        _stuck_entry(FRONTIER_GFS_SUBJECT, 3, SUPPRESSED_REASON, "job"),
+    ]
+
+    for stuck_verdict in STUCK_VERDICTS:
+        assert _stuck_lines(tmp_path, entries, verdict=stuck_verdict, frontier=FRONTIER_KEYS) != []
+        assert _stuck_lines(tmp_path, [], verdict=stuck_verdict, frontier=FRONTIER_KEYS) != []
+    assert _stuck_lines(tmp_path, entries, verdict=verdict, frontier=FRONTIER_KEYS) == []
+    assert _stuck_lines(tmp_path, [], verdict=verdict, frontier=FRONTIER_KEYS) == []
+
+
+def test_sc1g_groups_that_print_as_one_cycle_sort_by_their_earliest_parsed_cycle(tmp_path: Path) -> None:
+    """Two long sources print the same cut cycle: one group, ordered by its earliest parsed cycle."""
+
+    entries = [
+        _stuck_entry("S" * 60 + ":2026-09-25T12:00:00Z:m1:s", 3),
+        _stuck_entry("S" * 60 + ":2026-09-25T00:00:00Z:m2:s", 4),
+        _stuck_entry("gfs:2026-09-25T06:00:00Z:m3:s", 3),
+    ]
+
+    assert _stuck_lines(tmp_path, entries) == [
+        f"{STUCK} cycle={'s' * 60}_202 reason=blocked:permanent_failure_guard subjects=2 passes=3..4 e.g. m1, m2",
+        f"{STUCK} cycle=gfs_2026092506 reason=blocked:permanent_failure_guard subjects=1 passes=3..3 e.g. m3",
+    ]
+
+
+SANITIZED_FRONTIER_LINE = f"{STUCK} frontier_cycles=?_2026092500,?_2026092500,g?fs_2026092500"
+
+
+def test_sc4f_the_frontier_line_sanitizes_and_orders_its_keys_in_printed_form(tmp_path: Path) -> None:
+    """Keys sort after the replacement (``?`` < ``g``) and two keys that print alike both print."""
+
+    lines = _stuck_lines(
+        tmp_path, [], verdict="submission_stalled", frontier=("g\nfs_2026092500", "é_2026092500", "ü_2026092500")
+    )
+
+    assert lines == [SANITIZED_FRONTIER_LINE]
+    assert "\n" not in lines[0] and lines[0].isascii()
+
+
+def test_sc4g_through_main_the_frontier_line_is_one_ascii_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The pass artifact's own source ids carry the newline and the non-ASCII names into the keys."""
+
+    root = _evidence_root(tmp_path)
+    rows = [_skip_row("blocked:predecessor_pending", source, FREEZE_CYCLE) for source in ("g\nfs", "é", "ü")]
+    for index in range(3):
+        minutes = 5 + index * 10
+        payload = _pass_payload(started_at=NOW - timedelta(minutes=minutes), blocked=3)
+        payload["blocked_candidates"] = rows
+        _write_pass(root, _pass_name(minutes, f"{index:012x}"), payload)
+
+    status, receipts, _log = _run(tmp_path, monkeypatch, evidence_root=root)
+    err = capsys.readouterr().err
+
+    assert status == 1
+    assert _verdict(receipts) == "submission_stalled"
+    assert err == f"{SANITIZED_FRONTIER_LINE}\n{_verdict_line('submission_stalled')}\n"
+    assert err.isascii()
+
+
+def test_sc2h_the_first_example_that_does_not_fit_ends_the_list(tmp_path: Path) -> None:
+    """Rule 6: the second example overflows, so the third --- shorter, and it would fit --- is not tried."""
+
+    reason = "reconcile:" + "x" * 50
+    first = "job_cycle_gfs_2026092500_" + "a" * 15
+    second = "job_cycle_gfs_2026092500_" + "b" * 39
+    third = "job_cycle_gfs_2026092500_" + "c" * 16
+    assert (len(reason), len(first), len(second), len(third)) == (60, 40, 64, 41)
+    # Without examples the line is 148 characters (as in sc2d): 148 + 6 + 40 = 194 with the first,
+    # 194 + 2 + 64 = 260 > 256 with the second, 194 + 2 + 41 = 237 <= 256 with the third instead.
+
+    lines = _stuck_lines(tmp_path, [_stuck_entry(subject, 3, reason, "job") for subject in (third, second, first)])
+
+    assert lines == [
+        f"{STUCK} cycle=gfs_2026092500 reason=reconcile:{'x' * 50} subjects=3 passes=3..3 "
+        f"e.g. job_cycle_gfs_2026092500_{'a' * 15}"
+    ]
+    assert len(lines[0]) == 194
+
+
+def test_sc2i_an_empty_reason_and_an_empty_subject_id_print_as_today(tmp_path: Path) -> None:
+    """The reader accepts both; pin the cosmetic form (the empty token leaves ``e.g. `` with a trailing space)."""
+
+    root = _evidence_root(tmp_path)
+    path = _write_tracker(
+        root,
+        [
+            _tracker_entry(reason="", consecutive_passes=3, subject_id="gfs:2026-09-25T00:00:00Z:m:s"),
+            _tracker_entry(reason=GUARD_REASON, consecutive_passes=3, subject_id=""),
+        ],
+    )
+    entries, present = probe.read_tracker_entries(path)
+    assert present is True
+
+    assert _stuck_lines(tmp_path, entries) == [
+        f"{STUCK} cycle=gfs_2026092500 reason= subjects=1 passes=3..3 e.g. m",
+        f"{STUCK} cycle=unknown reason=blocked:permanent_failure_guard subjects=1 passes=3..3 e.g. ",
+    ]

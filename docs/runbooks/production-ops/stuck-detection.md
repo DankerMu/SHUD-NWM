@@ -609,6 +609,8 @@ streak 与时间闸门 run 的遍历范围都是**排序余量担保的前缀** 
 里面只要有一趟中性（实测约 1/16 趟），streak 上限就是 19、这档永远不报。
 receipt 的 `evidence.streak_window` 记这个前缀长度，
 `signals.no_submission_neutral_skipped` 记本次遍历跳过的中性趟数。
+失败信里 verdict 行之前的 `stuck` 行已经点出卡住的 cycle 与 reason（格式与边界见 6.2.6；本档从
+`consecutive_passes >= 1` 起列，比 receipt 的 `open[]` 宽）。
 处置（计算控制主机）：读 receipt 的 `passes` 计数与最新几趟产物的 `blocked_candidates`，转
 [`../scheduler-dbfree-typed-reasons.md`](../scheduler-dbfree-typed-reasons.md)。
 时间闸门报的（`in_flight_run_span_minutes >= in_flight_minutes` 而计数 streak 不够）
@@ -627,6 +629,7 @@ forcing / forecast reservation 走
 豁免，见 6.2.4）：`open[]` 里
 `suppression_bypassed_frontier: true` 的行，其 reason 在白名单内，但它的 cycle 正是
 调度器当前在做的那个。
+失败信里 verdict 行之前的 `stuck` 行列的正是触发本档的那些条目，按 cycle 与 reason 归组（6.2.6）。
 处置：按 §6.1 的 reason 三类表定位下游 runbook。
 
 ##### stall-ok
@@ -829,3 +832,43 @@ systemctl --user list-timers nhms-node22-scheduler-stall-health.timer --all &&
 receipt 里每个信号的**观测值与其阈值并列**（`last_trigger_age_minutes` 对
 `max_trigger_age_minutes`，`no_submission_streak` 对 `no_submission_passes`，
 依此类推），所以判级可以只凭 receipt 独立重推，不需要回到证据根。
+
+#### 6.2.6 失败信里的 `stuck` 行：卡住的是哪个 cycle（#3574）
+
+第 11、12 档（`submission_stalled` / `no_progress_circuit_open`）报出时，探针在 verdict 行**之前**
+往 stderr 多打几行，随失败信的 30 行 journal 一起寄出，不用登计算控制主机就能看到卡住的 cycle：
+
+```text
+node22-scheduler-stall-health: stuck cycle=gfs_2026052106 reason=blocked:permanent_failure_guard subjects=132 passes=20..24 e.g. <model>, <model>, <model>
+node22-scheduler-stall-health: verdict=no_progress_circuit_open exit_code=1 …
+```
+
+- **一行一组**，组 = （cycle，reason）。`subjects` 是组内 tracker 条目数，`passes` 是它们
+  `consecutive_passes` 的最小..最大（相等也写成 `20..20`），`e.g.` 后面是组内最小的至多三个不同样例。
+- **cycle 从 subject id 的形状读**，不看 `subject_kind`：
+  - 候选形（`<source>:<UTC 时刻，Z 或 +00:00 结尾>:<model>:…`）→ `<source 小写>_<YYYYMMDDHH>`，样例是 model；
+  - 作业形（id 里第一处「一段不含下划线的名字 + `_` + 恰好十位数字」，如
+    `job_cycle_ifs_2026091100_convert_…`）→ `<名字小写>_<十位数字>`，样例是整个 id。source 名带下划线时
+    只取最后一段（`…_ecmwf_aifs_2026092412_…` 标成 `aifs_2026092412`；生产的 `gfs` / `ifs` 没有这个问题）；
+  - 都不是 → `cycle=unknown`，样例是整个 id。
+- **列哪些条目**：与判级同一套划分（同一份抑制白名单、同一条 frontier 豁免，6.2.4）。
+  - 第 12 档：`consecutive_passes` 达到 circuit 阈值的未抑制条目，即触发本档的那些；
+  - 第 11 档：阈值取 1，即**所有**未抑制条目 —— 这一档靠趟数或时间闸门报，报的时候可能还没有条目
+    攒到 circuit 阈值。刚在最新一趟第一次被阻塞的条目也会列出，靠 `passes=` 区分；restart reconcile
+    没做完期间被冻结的作业类条目也可能在列。
+  - 所以第 11 档下 `stuck` 行与 receipt 的 `open[]` **不是同一个集合**：`open[]` 用 circuit 阈值，
+    且截到 20 行（`open_truncated`）。
+  - 被抑制的候选类条目不列（frontier 豁免只认作业类，6.2.4）。
+- **顺序与上限**：按 cycle 的十位数字升序（最早的 cycle 正是 backfill 在等的那个），再按名字、reason；
+  `unknown` 排最后。至多六行组；多出来的合成一行
+  `stuck not listed: groups=<n> subjects=<m>`。
+- **tracker 里没有可列的条目**（没有 tracker、空、或全被抑制）而 frontier 有 cycle 时，只打一行
+  `stuck frontier_cycles=<key>,<key>,…`（至多六个，余下记 `,+<n>`）。候选每趟都被重新派发、从未
+  blocked 的停摆（#3574 归因修复之前的形状）只会得到这一行。两者都没有就什么都不加。
+- **文本安全**：id 与 reason 来自文件。可打印 ASCII（`0x21`–`0x7E`）之外的每个字符换成 `?`
+  （空格也换，所以带空格的 reason 里会出现 `?`）；cycle、reason、每个样例截到 64 字符；整行不超过
+  256 字符，放不下的样例整个省略、不截半个。subject id 伪造不出一行 verdict。
+- 别的档（含 `ok`）stderr 不变；receipt、`--json` 的 stdout、退出码在所有档都不变。verdict 行仍是
+  探针的最后一行（receipt 写失败时其后还有原有的那一行）。
+- 信里没有 `cohort_run_id`：要放行的 run 仍从 `blocked_candidates[].state_evidence.cohort_run_id` 读
+  （[`../failed-basin-retry.md`](../failed-basin-retry.md) 的 #3574 条目）。

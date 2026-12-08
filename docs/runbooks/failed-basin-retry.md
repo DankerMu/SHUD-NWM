@@ -159,8 +159,13 @@ exact commands, the evidence-root source and the execution discipline of the com
       submitted (the usual case with backfill on) the probe fails with `submission_stalled`
       after 20 blocked passes or 360 minutes without a progress pass, whichever comes first;
       when another source still submits, with `no_progress_circuit_open` after 20 passes
-      (shipped defaults). Its mail names neither the cycle nor the candidate: read them from
-      the probe's receipt or from `blocked_candidates`.
+      (shipped defaults). Its mail names the cycle: before the verdict line the probe prints
+      one line per stuck cycle and reason, here
+      `… stuck cycle=<source>_<YYYYMMDDHH> reason=blocked:permanent_failure_guard subjects=<n> passes=<min>..<max> e.g. <model>, <model>, <model>`
+      (format and bounds:
+      [`production-ops/stuck-detection.md`](production-ops/stuck-detection.md) §6.2.6). The
+      mail does not carry the run id to mark: read `cohort_run_id` from `blocked_candidates`
+      as above.
     - A failed convert row holds its cohort's candidates even when the cycle's canonical
       product exists (for example because another cohort's convert job succeeded): no new
       convert is submitted for it. The release is the manual retry above, which then runs
@@ -179,6 +184,16 @@ exact commands, the evidence-root source and the execution discipline of the com
     - The failed job's `slurm_job_id` and `log_uri` are on its
       `pipeline-jobs/<job_id>.json` record under the journal root; the conversion's own error
       is in that log.
+    - **The GFS interval-bucket gap** is the known deterministic case. Recognise it by the
+      last error in the convert job's log:
+      `Cannot convert GFS APCP cumulative record after an interval-bucket gap at f<NNN>; exact interval de-accumulation would be ambiguous.`
+      (`workers/canonical_converter/converter.py`). The cycle's raw manifest has an hour
+      whose APCP record is an interval bucket, followed by an hour with a cumulative
+      record; the converter refuses to guess the interval. Converting the same raw manifest
+      again gives the same error, so a manual retry changes nothing. Disposition (owner
+      decision on #3574): the cycle is abandoned for that source — it gets no forecast, the
+      converter's guard is not relaxed, and the cycle stays blocked until it leaves the
+      window as described above.
 - `cancelled_manual_retry_required` — a cancelled run is not retried automatically. Confirm
   the cancellation was not intentional, then use the same manual-retry script.
 - `blocked_journal_predecessor_identity_quarantine` — the §8.7 breaker. The journal row is
