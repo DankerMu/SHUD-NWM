@@ -16,6 +16,12 @@ Python snippet/script/module through the detached root's exact `.venv/bin/python
 keeps its `uv run nhms-*` / dynamic forcing CLIs reachable only after the detached + exact-interpreter
 guard.
 
+The object-store root of the diagnostic chain is its run root or a directory below it: the cycle and
+backend-smoke shells refuse an `OBJECT_STORE_ROOT` that resolves (through symbolic links and `..`)
+anywhere else, or that cannot be verified, before they write anything, so it must never point at the
+production raw store. An `OBJECT_STORE_ROOT` that is unset, empty or the run root's own string is the run
+root and is not resolved.
+
 Copy-paste recipe (must not use bare `uv run`):
 
 ```bash

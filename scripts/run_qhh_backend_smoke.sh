@@ -37,8 +37,65 @@ if [[ ! -x "$PYTHON" ]]; then
   exit 2
 fi
 
+# >>> qhh object-root guard
+# Kept byte-identical in scripts/run_qhh_cycle.sh and scripts/run_qhh_backend_smoke.sh;
+# tests/test_qhh_object_root_guard.py compares the two copies.
+qhh_physical_path() {
+  # Print the physical form of $1: its nearest existing ancestor directory, taken
+  # with `cd -P` + `pwd -P`, followed by the components that do not exist yet. A
+  # relative path is taken from the working directory. Return 1 when the path
+  # cannot be verified: a component exists but is not a directory (a regular
+  # file, a dangling link, a link to a file), or the not-yet-existing part
+  # contains `.` or `..`.
+  local path="$1" head rest="" base phys
+  [[ -n "$path" ]] || return 1
+  [[ "$path" == /* ]] || path="$PWD/$path"
+  head="$path"
+  while [[ "$head" != "/" && "$head" == */ ]]; do head="${head%/}"; done
+  while [[ ! -d "$head" ]]; do
+    if [[ -e "$head" || -L "$head" ]]; then
+      return 1
+    fi
+    base="${head##*/}"
+    case "$base" in
+      . | ..) return 1 ;;
+    esac
+    rest="/$base$rest"
+    head="${head%/*}"
+    [[ -n "$head" ]] || head="/"
+    while [[ "$head" != "/" && "$head" == */ ]]; do head="${head%/}"; done
+  done
+  phys="$(cd -P -- "$head" 2>/dev/null && pwd -P)" || return 1
+  if [[ "$phys" == "/" && -n "$rest" ]]; then
+    phys=""
+  fi
+  printf '%s\n' "$phys$rest"
+}
+
+qhh_require_object_root_below_run_root() {
+  # $1 log tag, $2 run root, $3 object-store root (both as the script uses them).
+  # Exit 2 unless the object-store root resolves to the run root or below it.
+  # The very string of the run root is the run root itself: nothing to verify, and a
+  # run root this function cannot resolve behaves as it did before the guard existed.
+  [[ "$3" == "$2" ]] && return 0
+  local tag="$1" run_shown="$2" object_shown="$3" run_phys="" object_phys="" verified=yes
+  if run_phys="$(qhh_physical_path "$2")"; then run_shown="$run_phys"; else verified=no; fi
+  if object_phys="$(qhh_physical_path "$3")"; then object_shown="$object_phys"; else verified=no; fi
+  if [[ "$verified" == no ]]; then
+    printf '%s BLOCKED: cannot verify that the object-store root %s lies at or below the run root %s (a path component exists but is not a directory, or a part that does not exist yet contains . or ..); the object-store root of the QHH diagnostic chain must be its run root or a directory below it.\n' "$tag" "$object_shown" "$run_shown" >&2
+    exit 2
+  fi
+  if [[ "$object_phys" == "$run_phys" || "$run_phys" == "/" || "$object_phys" == "$run_phys"/* ]]; then
+    return 0
+  fi
+  printf '%s BLOCKED: object-store root %s is outside the run root %s; the object-store root of the QHH diagnostic chain must be its run root or a directory below it.\n' "$tag" "$object_shown" "$run_shown" >&2
+  exit 2
+}
+# <<< qhh object-root guard
+
 RUN_ROOT="${QHH_RUN_ROOT:-$ROOT_DIR/.nhms-runs/qhh-smoke}"
 OBJECT_ROOT="${OBJECT_STORE_ROOT:-$RUN_ROOT}"
+qhh_require_object_root_below_run_root '[qhh-smoke]' "$RUN_ROOT" "$OBJECT_ROOT"
 OBJECT_PREFIX="${OBJECT_STORE_PREFIX:-s3://nhms}"
 BASINS_ROOT="${NHMS_BASINS_ROOT:-data/Basins}"
 MODEL_ID="${QHH_MODEL_ID:-basins_qhh_shud}"
