@@ -38,7 +38,11 @@ Design pins (``openspec/changes/node27-frontier-stall-alert/design.md``):
 - **D4 systemd/env** — ``nhms-node27-frontier-alert.{service,timer}`` with
   ``OnCalendar=*:00/30``; single-instance mutex is *in this process*
   (``fcntl.flock`` on a lockfile beside the state file) so the wrapper stays a
-  thin shell and the mutex is unit-testable.
+  thin shell and the mutex is unit-testable. The holder stamps the lock file's
+  mtime with its ``now`` (a ``--dry-run`` pass too); a contended tick is a
+  structured no-op while that stamp is at most ``LOCK_HELD_MAX_SECONDS`` old and
+  beyond it mails a ``monitoring-degraded`` / ``lock-held`` notice on every tick
+  and exits 1, touching neither state, receipt nor events (#3576).
 
 Injection seams (unit tests need neither a database nor a real sendmail):
 ``run_tick(config, now=..., observe=..., sendmail_runner=...)`` and
@@ -831,8 +835,36 @@ def append_events(path: Path, events: list[Mapping[str, Any]]) -> None:
 # ---------------------------------------------------------------------------
 
 
-def acquire_lock(path: Path) -> int | None:
-    """Non-blocking ``fcntl.flock``. ``None`` means another instance holds it.
+#: #3576: a pass that finds the lock held by a pass whose stamp is older than
+#: this mails a lock-held notice. A oneshot that reaches the unit's
+#: TimeoutStartSec=900 gets SIGTERM, SIGKILL after the default 90 s stop
+#: timeout, and is failed after another 90 s: 900 + 180 = 1080 s is the longest
+#: a pass started by the unit can hold the lock; the bound is that with margin,
+#: and below the 30-min tick, so the first tick blocked by a stuck pass that the
+#: unit started reports (a manual run that stamped less than the bound before a
+#: tick is reported one tick later).
+LOCK_HELD_MAX_SECONDS = 1500
+DEGRADED_LOCK_HELD = "lock-held"
+CODE_LOCK_HELD = "FRONTIER_ALERT_LOCK_HELD"
+
+
+class FrontierAlertLockHeldError(Exception):
+    """Another pass has held the lock for longer than ``LOCK_HELD_MAX_SECONDS``."""
+
+    def __init__(self, held_minutes: int) -> None:
+        super().__init__(f"held_minutes={held_minutes}")
+        self.held_minutes = held_minutes
+
+
+def acquire_lock(path: Path, now: datetime) -> int | None:
+    """Non-blocking ``fcntl.flock``. ``None`` means another instance holds it, for at most the bound.
+
+    The pass that takes the lock stamps the lock file's mtime with its ``now``.
+    A pass that finds the lock held reads that stamp: held for more than
+    ``LOCK_HELD_MAX_SECONDS`` raises ``FrontierAlertLockHeldError`` (#3576),
+    because a holder stuck for good would otherwise silence every later tick.
+    A stamp ahead of ``now`` (negative age) is within the bound. A stamp that
+    cannot be written releases the lock and is a ``FrontierAlertConfigError``.
 
     Directory creation and ``os.open`` are INSIDE the mapped try (review
     round-1 B-C4): a read-only or non-directory lock parent (EACCES / EROFS /
@@ -860,9 +892,18 @@ def acquire_lock(path: Path) -> int | None:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
+            # Epoch seconds on both sides; the mtime is never turned into a datetime.
+            held_seconds = now.timestamp() - os.fstat(fd).st_mtime
             os.close(fd)
-            return None
-        return fd
+            fd = None
+        else:
+            try:
+                os.utime(fd, (now.timestamp(), now.timestamp()))
+            except Exception:
+                locked, fd = fd, None
+                release_lock(locked)  # the next pass can take it
+                raise
+            return fd
     except FrontierAlertConfigError:
         if fd is not None:
             os.close(fd)
@@ -877,6 +918,9 @@ def acquire_lock(path: Path) -> int | None:
         raise FrontierAlertConfigError(
             f"cannot acquire lock file: {type(error).__name__}: {error}"
         ) from error
+    if held_seconds > LOCK_HELD_MAX_SECONDS:
+        raise FrontierAlertLockHeldError(int(held_seconds // 60))
+    return None
 
 
 def release_lock(fd: int | None) -> None:
@@ -1515,7 +1559,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="evaluate the full criterion and print the actions that would happen; zero side effects",
+        help="evaluate the full criterion and print the actions that would happen; zero side effects "
+        "except the lock file's mtime stamp",
     )
     return parser
 
@@ -1564,7 +1609,7 @@ def main(
     stamp = (now or datetime.now(UTC)).astimezone(UTC)
 
     try:
-        lock_fd = acquire_lock(config.lock_path)
+        lock_fd = acquire_lock(config.lock_path, stamp)
     except FrontierAlertConfigError as error:
         print(
             json.dumps(
@@ -1578,6 +1623,51 @@ def main(
             file=sys.stderr,
         )
         return 2
+    except FrontierAlertLockHeldError as held:
+        # #3576: held beyond the bound. The unit has no OnFailure=, so the pass
+        # mails a notice itself, on every tick (the dedup clock lives in the state
+        # the lock protects); no observation, no state / receipt / events access.
+        outbox = _Outbox(
+            config=config,
+            now=stamp,
+            dry_run=args.dry_run,
+            runner=default_sendmail_runner if sendmail_runner is None else sendmail_runner,
+            records=[],
+        )
+        outbox.send(
+            event=EVENT_DEGRADED,
+            subject=_degraded_subject(DEGRADED_LOCK_HELD, 0),
+            body_lines=[
+                f"The frontier alerter's lock {config.lock_path} has been held by another pass"
+                f" for {held.held_minutes} minutes (bound {LOCK_HELD_MAX_SECONDS} s).",
+                "No frontier stall observation is being made while the lock is held.",
+                "Find the process holding the lock; a manual run left open is the usual cause.",
+                "",
+                f"Now: {_iso_or_none(stamp)}",
+                f"Runbook: {RUNBOOK_REFERENCE}",
+            ],
+            detail=DEGRADED_LOCK_HELD,
+        )
+        _emit_log(
+            {
+                "status": "degraded",
+                "code": CODE_LOCK_HELD,
+                "generated_at": _iso_or_none(stamp),
+                "lock_path": str(config.lock_path),
+                "held_minutes": held.held_minutes,
+                "bound_seconds": LOCK_HELD_MAX_SECONDS,
+                # stdout goes to frontier-alert.log (created under the umask); the full record with the
+                # recipient is written only to the 0600 receipt, on normal ticks.
+                "emails": [
+                    {
+                        key: record[key]
+                        for key in ("event", "detail", "subject", "sent", "dry_run", "returncode", "error", "evidence")
+                    }
+                    for record in outbox.records
+                ],
+            }
+        )
+        return 1
     if lock_fd is None:
         # D4 / B13: another tick is still running. Structured no-op, exit 0,
         # zero observation, zero email.

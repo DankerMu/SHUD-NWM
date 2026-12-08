@@ -33,8 +33,11 @@ statement timeout），**全程无人知道**：autopipe unit 没挂 `OnFailure=
 - **驻留**：`now - first_observed_failing_at >= 阈值`（默认 2 h）。
 - **退出码**：存在「从未告警过」或「上次告警已 ≥ 重告间隔（默认 24 h）」的驻留 run → **退 1**
   （这些 run 的 `last_alerted_at` 先写进状态再退出）；否则退 0（报告里照样列出已告警过的驻留 run）；
-  配置 / 数据库 / 状态文件错误 → **退 2**（一行带类型码的说明，无 traceback）。另一个实例持锁 →
-  退 0，打一行 `tick skipped`（跳过一个 tick 不是告警）。
+  配置 / 数据库 / 状态文件错误 → **退 2**（一行带类型码的说明，无 traceback）。另一个实例持锁不超过
+  15 分钟 → 退 0，打一行 `tick skipped`（跳过一个 tick 不是告警）；超过 15 分钟 → **退 2**
+  （`PARSE_FAILURE_RESIDENCY_LOCK_HELD`，#3576）。持锁的一趟拿到锁后把锁文件的 mtime 写成自己的当前
+  时刻，占用时长按它计；15 分钟（900 s）高于 unit 能让一趟存活的最长时间
+  （`TimeoutStartSec=300` + 停止阶段 180 s）。这一趟不观察、不读也不写状态文件。
 - **不按码过滤、也不拆码**：解析器除了 `OUTPUT_PARSE_*`，还经 `mark_run_failed` 写**裸**
   `OutputParsingError` 码（`RIVQDOWN_NOT_FOUND`、`RIVQDOWN_EMPTY`、`MODEL_RIVER_FILE_MALFORMED` 等，
   见 `workers/output_parser/`）——这些确定性失败恰恰是 #1781 那种永不自愈的形状，按
@@ -81,7 +84,7 @@ resident run_id=<run> first_error_code=<第一次失败的码> source=<failed|pu
 `alert=due` 是本次触发告警的 run，`alert=within-realert` 是已在重告间隔内告过警、仍在驻留的 run。
 `first_error_code` 是该 run **第一次**失败时写下的码（`mark_run_failed` 不改写已 `failed` 的行），
 不一定是当前的错误——当前错误看 `autopipe.log`（§13.3 第 1 步）。
-退 2 时正文是一行 `PARSE_FAILURE_RESIDENCY_{CONFIG_INVALID|STATE_CORRUPT|OBSERVATION_FAILED} reason=…`。
+退 2 时正文是一行 `PARSE_FAILURE_RESIDENCY_{CONFIG_INVALID|STATE_CORRUPT|OBSERVATION_FAILED|LOCK_HELD} reason=…`。
 **退 2 每个 tick 都会发信、不去重**——坏掉的观察者本身就是要人处理的事（与 §11 同一口径）。
 
 ### 13.3 处置
@@ -154,6 +157,9 @@ ORDER BY d.declined_at DESC;
 `OBSERVATION_FAILED` → 只读 DSN / 库本身；`STATE_CORRUPT` → 状态文件**不会自动重建**（重建会把所有
 驻留计时清零、把一个永久失败再藏一个阈值），先看内容，确认后删掉
 `/home/nwm/node27-parse-failure-residency-alert/state.json`，下一 tick 从空状态开始。
+`LOCK_HELD` → 有一趟拿着 `<state>.lock` 超过 15 分钟没放（正文里有锁路径和已占用的分钟数），这期间
+本车道没有在观察。找出持锁进程：`pgrep -af node27_parse_failure_residency_alert`，多半是一次没结束的
+手工运行（被挂起的 shell、没退出的终端）；结束它，下一 tick 自动恢复，不用动状态文件。
 
 **被放弃的历史失败**（不在存活界内，因此**不告警**）：2026-09-23 实测有 2 行
 `OUTPUT_PARSE_COMPRESSED_CHUNK_BLOCKED`（也是全库仅有的 2 行 `failed`，任何码），最后触碰于
@@ -218,3 +224,7 @@ cd /home/nwm/NWM
 set -a; . infra/env/node27-frontier-alert.env; set +a
 PYTHONPATH=/home/nwm/NWM .venv/bin/python scripts/node27_parse_failure_residency_alert.py; echo "rc=$?"
 ```
+
+这条命令用生产 env，也就用生产的状态文件和同一把锁：它在跑的时候 timer 的那一趟会被跳过，
+**挂着不结束超过 15 分钟，之后每个 tick 都以 `LOCK_HELD` 退 2 并发信**，直到它退出。不要把它留在
+挂起的 shell 里；只想试跑时用 `--state-path` 指到临时目录下的一个文件（绝对路径）。

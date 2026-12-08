@@ -57,7 +57,10 @@ Criterion — RESIDENCY, not a tick's rc:
   every tick while the observer is broken — undeduped on purpose, a broken
   observer is operator-actionable (same posture as the coverage-freshness lane).
 - A second instance holding the lock exits 0 with one line (a skipped tick is
-  not an alert).
+  not an alert) while the holder's stamp on the lock file (its own ``now``) is
+  at most ``LOCK_HELD_MAX_SECONDS`` old; held longer, it is exit 2
+  ``PARSE_FAILURE_RESIDENCY_LOCK_HELD`` naming the lock and the minutes held, on
+  every tick, the state neither read nor written (#3576).
 
 One more source joins the set (#2590):
 
@@ -458,8 +461,33 @@ def write_state(path: Path, state: Mapping[str, RunState]) -> None:
     os.replace(temporary, path)
 
 
-def acquire_lock(path: Path) -> int | None:
-    """Non-blocking ``fcntl.flock``; ``None`` means another instance holds it."""
+# #3576: a pass that finds the lock held by a pass whose stamp is older than
+# this is an error. A oneshot that reaches the unit's TimeoutStartSec=300 gets
+# SIGTERM, SIGKILL after the default 90 s stop timeout, and is failed after
+# another 90 s: 300 + 180 = 480 s is the longest a pass started by the unit can
+# hold the lock; the bound is that with margin.
+LOCK_HELD_MAX_SECONDS = 900
+CODE_LOCK_HELD = "PARSE_FAILURE_RESIDENCY_LOCK_HELD"
+
+
+class ResidencyLockHeldError(Exception):
+    """Another pass has held the lock for longer than ``LOCK_HELD_MAX_SECONDS`` (exit 2)."""
+
+    def __init__(self, held_minutes: int) -> None:
+        super().__init__(f"held_minutes={held_minutes}")
+        self.held_minutes = held_minutes
+
+
+def acquire_lock(path: Path, now: datetime) -> int | None:
+    """Non-blocking ``fcntl.flock``; ``None`` means another instance holds it, for at most the bound.
+
+    The pass that takes the lock stamps the lock file's mtime with its ``now``.
+    A pass that finds the lock held reads that stamp: held for more than
+    ``LOCK_HELD_MAX_SECONDS`` raises ``ResidencyLockHeldError``, because a holder
+    stuck for good would otherwise silence every later tick. A stamp ahead of
+    ``now`` (negative age) is within the bound. A stamp that cannot be written
+    releases the lock and is a ``ResidencyConfigError``.
+    """
 
     fd: int | None = None
     try:
@@ -470,9 +498,18 @@ def acquire_lock(path: Path) -> int | None:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
+            # Epoch seconds on both sides; the mtime is never turned into a datetime.
+            held_seconds = now.timestamp() - os.fstat(fd).st_mtime
             os.close(fd)
-            return None
-        return fd
+            fd = None
+        else:
+            try:
+                os.utime(fd, (now.timestamp(), now.timestamp()))
+            except Exception:
+                locked, fd = fd, None
+                release_lock(locked)  # the next pass can take it
+                raise
+            return fd
     except ResidencyConfigError:
         if fd is not None:
             os.close(fd)
@@ -481,6 +518,9 @@ def acquire_lock(path: Path) -> int | None:
         if fd is not None:
             os.close(fd)
         raise ResidencyConfigError(f"cannot acquire lock file {path}: {type(error).__name__}: {error}") from error
+    if held_seconds > LOCK_HELD_MAX_SECONDS:
+        raise ResidencyLockHeldError(int(held_seconds // 60))
+    return None
 
 
 def release_lock(fd: int | None) -> None:
@@ -606,9 +646,15 @@ def main(
 
     stamp = _utc(now or datetime.now(UTC))
     try:
-        fd = acquire_lock(config.lock_path)
+        fd = acquire_lock(config.lock_path, stamp)
     except ResidencyConfigError as error:
         return _fail(CODE_CONFIG_INVALID, _redact(error, dsn))
+    except ResidencyLockHeldError as held:
+        return _fail(
+            CODE_LOCK_HELD,
+            f"another pass holds the lock {config.lock_path} held_minutes={held.held_minutes} "
+            f"bound_seconds={LOCK_HELD_MAX_SECONDS} (find the process holding it)",
+        )
     if fd is None:
         _emit(["parse-failure-residency: another instance holds the lock; tick skipped"])
         return EXIT_OK

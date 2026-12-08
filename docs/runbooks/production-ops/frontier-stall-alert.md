@@ -44,14 +44,16 @@ node-27 这一侧的两种"恒 `activating`"另有更早的探测器：下载 un
 |---|---|---|
 | `frontier-stalled` | 连续 ≥ `NHMS_FRONTIER_STALL_HOURS`（默认 4h）无进度。首触发一封，持续未恢复每 `NHMS_FRONTIER_RESEND_HOURS`（默认 6h）重发一封 | 按 §6"如何判断是否卡住"走：先在计算控制主机（见 [`w2-w3-compute-topology.md`](../w2-w3-compute-topology.md#1-主机与角色) §1）上看 `squeue` + scheduler unit 是否恒 `activating`（本次事故几何），再看 node-27 autopipe 日志。邮件正文自带 per-source 快照与 `last_change_at`，可直接判断是"全线停"还是"某 source 早就没数据" |
 | `frontier-recovered` | 告警期内出现方向性进度，闭环一封 | 只是闭环通知，不需要处置。正文列出触发恢复的 marker 变化，可用于确认真的是新产出而不是人为改库 |
-| `monitoring-degraded` | 告警器**自身**降级，两个细类：`state-corrupt`（状态文件损坏/schema 不符/非 UTF-8 字节/深嵌套 JSON，已按当前观测重建基线）、`observability-unavailable`（观测查询连续失败 ≥ `NHMS_FRONTIER_QUERY_FAIL_TICKS`，默认 2 tick = 1h） | 这类邮件说明"你现在看不见前沿了"，与业务是否正常无关。`observability-unavailable` 先查 DB 可达性与只读角色口令；`state-corrupt` 检查 `NHMS_FRONTIER_STATE_PATH` 所在目录是否被别的东西写坏/磁盘满 |
+| `monitoring-degraded` | 告警器**自身**降级，三个细类：`state-corrupt`（状态文件损坏/schema 不符/非 UTF-8 字节/深嵌套 JSON，已按当前观测重建基线）、`observability-unavailable`（观测查询连续失败 ≥ `NHMS_FRONTIER_QUERY_FAIL_TICKS`，默认 2 tick = 1h）、`lock-held`（另一趟拿着 `<state>.lock` 超过 25 分钟没放，#3576；见 §10.5） | 这类邮件说明"你现在看不见前沿了"，与业务是否正常无关。`observability-unavailable` 先查 DB 可达性与只读角色口令；`state-corrupt` 检查 `NHMS_FRONTIER_STATE_PATH` 所在目录是否被别的东西写坏/磁盘满；`lock-held` 找出持锁进程（`pgrep -af node27_frontier_stall_alert`，多半是一次没结束的手工 `--dry-run`），结束它，下一 tick 自动恢复 |
 
 degraded 邮件正文若以 `(retry: ...)` 开头，说明**上一 tick 就已经降级、只是邮件没发出去**
 （sendmail 非零退出）：告警被落盘进 state 的 `degraded_pending`，本封是补发。
-判读时间线**必须查 `frontier-alert-events.jsonl`**（追加式，每封告警一行）——
+判读时间线**必须查 `frontier-alert-events.jsonl`**（追加式，每封告警一行；`lock-held` 例外，
+它只在 `frontier-alert.log` 里，见 §10.5）——
 receipt 是 latest-only、每 tick 被原子覆写，出事那一 tick 的 receipt 早就没了。
 以 JSONL 里的事件序列 + 邮件正文的 `Reason` 为准，别把补发当成新故障。
-补发同样受 6h 去重钟约束；只要没发成功就一直挂在 `degraded_pending` 里，不会被丢。
+补发同样受 6h 去重钟约束；只要没发成功就一直挂在 `degraded_pending` 里，不会被丢
+（`lock-held` 除外：它不落盘，下一 tick 只要锁仍超时就再发一封）。
 
 fail-safe 方向是**宁可多报不可漏报**：告警器的任何内部故障只会**提高**告警倾向。
 具体地——查询失败**不重置** stall 计时（瞎着也照样按点发 stalled）；状态损坏立即
@@ -66,7 +68,7 @@ fail-safe 方向是**宁可多报不可漏报**：告警器的任何内部故障
 | 现场 | 表现 | 怎么发现 |
 |---|---|---|
 | `NHMS_FRONTIER_STATE_PATH` 指到一个目录（锁能开、state 写不下去） | 去重钟随状态一起丢 → **每 tick 一封** `state-corrupt`（上限 48 封/日），同时每 tick exit 1、unit failed | 邮箱被刷屏；这是刻意选的过报方向，不是 bug |
-| **锁文件本身打不开**（卷只读、root 用 sudo 跑过一次留下 root 属主的 `<state>.lock`） | 结构化 config error、**rc=2、零邮件** —— 告警器根本没跑到观测那步 | **只有 `systemctl --user status nhms-node27-frontier-alert.service` 的 failed 状态和 `frontier-alert.log` 能看见**，邮箱一片安静。定期看治理 receipt 里的 unit 状态就是为了这个 |
+| **锁文件本身打不开或打不上时间戳**（卷只读、root 用 sudo 跑过一次留下 root 属主的 `<state>.lock`） | 结构化 config error、**rc=2、零邮件** —— 告警器根本没跑到观测那步 | **只有 `systemctl --user status nhms-node27-frontier-alert.service` 的 failed 状态和 `frontier-alert.log` 能看见**，邮箱一片安静。定期看治理 receipt 里的 unit 状态就是为了这个 |
 
 两种都先修路径/属主本身，别去调告警器参数。第二种只是"故障但零邮件"这一**族**的
 **一个**成员：同族还有 wrapper 期的 env 文件是符号链接 / 权限宽于 0600 / 源失败，
@@ -105,8 +107,10 @@ fail-safe 方向是**宁可多报不可漏报**：告警器的任何内部故障
    nhms-node27-frontier-alert.timer`，恢复后再 start；别改阈值。
 2. 上游断供导致某个 source 长期不来：判据是**观测级**的（任一 source 推进=业务
    活着），单 source 断供不会触发本告警；若全部 source 同时断供，那不是误报。
-3. 怀疑判据本身出问题：`--dry-run` 完整跑一遍判定并打印本应发生的动作，**零副作用**
-   （不发邮件、不写 state/receipt/JSONL）：
+3. 怀疑判据本身出问题：`--dry-run` 完整跑一遍判定并打印本应发生的动作，**不发邮件、不写
+   state/receipt/JSONL**。唯一的副作用是锁：它用生产 env，拿的就是生产的 `<state>.lock`，并在锁文件上
+   打上自己的时间戳。它在跑的时候 timer 的那一趟被跳过；**挂着不结束超过 25 分钟，之后每个 tick 都发
+   一封 `lock-held`**，直到它退出——不要把它留在挂起的 shell 里：
 
 ```bash
 ssh -p 32099 nwm@210.77.77.27
@@ -117,7 +121,8 @@ set -a; . infra/env/node27-frontier-alert.env; set +a
 
 4. 确认业务其实活着而告警仍在：读**当前** receipt 的 `baseline` 与 `observation`
    两块，对比哪个 marker 应该增而没增；要看**历史**（哪一 tick 开始不动、发过几封）
-   一律读 `frontier-alert-events.jsonl`——receipt 只有最新一 tick，每 tick 覆写。
+   一律读 `frontier-alert-events.jsonl`——receipt 只有最新一 tick，每 tick 覆写
+   （`lock-held` 邮件不进 JSONL，只在 `frontier-alert.log`，见 §10.5）。
    `hydro.hydro_run` 侧用 §9 的值守 SQL 交叉验证。
 
 ### 10.5 状态、产物与恢复闭环语义
@@ -129,6 +134,14 @@ set -a; . infra/env/node27-frontier-alert.env; set +a
   （锁文件 `<state>.lock`），第二实例结构化 no-op 退出 0，不会重复观测或重复发信。
   锁目录不可建/不可写（EACCES/EROFS/ENOTDIR）走结构化 config error 退出 2，不是
   裸 traceback。
+- **持锁超时（#3576）**：拿到锁的一趟把锁文件的 mtime 写成自己的当前时刻，拿不到锁的一趟按它算占用
+  时长。不超过 25 分钟（1500 s：高于 unit 能让一趟存活的最长时间 `TimeoutStartSec=900` + 停止阶段
+  180 s，低于 30 分钟的 tick 间隔）仍是上面的 no-op。超过 → 这一趟**自己经 sendmail 发一封**
+  `monitoring-degraded` / `lock-held`（正文有锁路径和已占用的分钟数），stdout 打一行
+  `status=degraded code=FRONTIER_ALERT_LOCK_HELD` 的 JSON，退 1；不观测，不读也不写 state、receipt、
+  JSONL。**没有去重钟**（去重钟在被锁保护的 state 里）：锁不放就每 tick 一封，上限 48 封/日；这封信
+  发失败也不留补发记录，下一 tick 只要锁还超时就再发。因此 `lock-held` 的发信历史**只在
+  `frontier-alert.log` 里**，`frontier-alert-events.jsonl` 和 receipt 里没有。
 - **`baseline_pending`（基线待建）**：基线只能由**真实观测**建立。若 bootstrap 或
   损坏重建那一 tick 观测同时失败，脚本**不落空基线、不记** `baseline_established_at`
   / `baseline_reset_at`，只置 `baseline_pending=true`。下一次成功观测会**静默**填充
@@ -148,10 +161,10 @@ set -a; . infra/env/node27-frontier-alert.env; set +a
 - **发送失败的重试语义**：stalled 邮件发失败 → 不记 `last_alert_at`，下 tick 必重试，
   且补发那封**仍标 `initial`**（它才是本轮真正投出去的第一封，operator 的时间线
   按投递事实重建）。degraded 邮件发失败 → 进 `degraded_pending`，下 tick 在 6h
-  去重钟允许时补发，成功即清；补发正文带 `(retry: ...)` 前缀。recovered 邮件发失败
-  是唯一不重试的一类（见上）。
+  去重钟允许时补发，成功即清；补发正文带 `(retry: ...)` 前缀。不重试的只有两类：
+  recovered 邮件（见上）与 `lock-held`（不落盘，下一 tick 只要锁仍超时就再发）。
 - **degraded 去重钟是 per-kind 的**（`last_degraded_alert_by_kind`）：`state-corrupt`
-  与 `observability-unavailable` 各有自己的 6h 窗。一封 `state-corrupt` **不会**
+  与 `observability-unavailable` 各有自己的 6h 窗（`lock-held` 没有钟，见上）。一封 `state-corrupt` **不会**
   压掉紧随其后的首封 `observability-unavailable`——那等于整类事件从未被告知
   （漏报方向）。同类 6h 内的重复仍然去重。
 
