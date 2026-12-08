@@ -579,7 +579,10 @@ Node-27 download role:
 - The download env is not display runtime config. It must use
   `NHMS_NODE27_DOWNLOAD_ROLE=node27_data_plane_download`, local node-27
   PostgreSQL `:55432`, `OBJECT_STORE_ROOT=/home/ghdc/nwm/object-store`, and a
-  node-27 local `WORKSPACE_ROOT`.
+  node-27 local `WORKSPACE_ROOT`. The runner gives every download command
+  `TMPDIR=<WORKSPACE_ROOT>/tmp/<source>` (#3548), so this root also holds, while a
+  command runs, an uncropped global GRIB and the cdo output: keep it off the root
+  volume, on a volume with a few GB to spare.
 
 Node-27 parse-failure residency alert (#2529):
 

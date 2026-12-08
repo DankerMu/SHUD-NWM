@@ -2002,3 +2002,483 @@ def test_pass_with_two_not_ready_cycles_skips_by_the_returned_cycle(
     assert calls == expected_calls
     assert _skipped_ready_entry(skipped, _iso(selected)) in summary["downloads"]["details"]
     assert (summary["downloads"]["skipped_ready"], summary["downloads"]["processed"]) == (1, 1)
+
+
+# ---------------------------------------------------------------------------
+# #3548: each download command runs with a temporary directory of its own,
+# ``<resolved WORKSPACE_ROOT>/tmp/<source>``, emptied before and after the
+# command; a directory that cannot be prepared safely fails that source closed.
+# ---------------------------------------------------------------------------
+
+TMPDIR_CYCLE_TIME = "2026-07-02T12:00:00Z"
+_SKIP_FOR_ROOT = pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory write permission")
+
+
+def _set_ambient_tmpdir(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """The ambient TMPDIR points under ``tmp_path``, so even the unmodified runner writes nowhere else."""
+    ambient = tmp_path / "ambient-tmp"
+    ambient.mkdir()
+    monkeypatch.setenv("TMPDIR", str(ambient))
+    return ambient
+
+
+def _tmpdir_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[Path, Path]:
+    """``_prepare_env`` plus the ambient TMPDIR; returns the workspace root and the ambient directory."""
+    _object_store_root, workspace_root, _log_root, _fake_bin = _prepare_env(monkeypatch, tmp_path)
+    return workspace_root, _set_ambient_tmpdir(monkeypatch, tmp_path)
+
+
+def _source_tmp(workspace_root: Path, directory: str) -> Path:
+    return workspace_root.resolve() / "tmp" / directory
+
+
+class _ReadOnlyDirs:
+    """Directories a test made read-only; the fixture gives write permission back at teardown."""
+
+    def __init__(self) -> None:
+        self.paths: list[Path] = []
+
+    def make(self, path: Path) -> None:
+        self.paths.append(path)
+        path.chmod(0o555)
+
+    def restore(self) -> None:
+        for path in reversed(self.paths):
+            if path.is_dir() and not path.is_symlink():
+                path.chmod(0o755)
+
+
+@pytest.fixture
+def read_only_dirs() -> Iterator[_ReadOnlyDirs]:
+    dirs = _ReadOnlyDirs()
+    yield dirs
+    dirs.restore()
+
+
+class _TmpdirDownload:
+    """Fake ``run_source_download`` that records, at call time, what each command was given."""
+
+    def __init__(
+        self,
+        *,
+        status: str = "downloaded",
+        write_file: bool = False,
+        raise_error: bool = False,
+        plant: tuple[str, Path] | None = None,
+        read_only: _ReadOnlyDirs | None = None,
+    ) -> None:
+        self.status = status
+        self.write_file = write_file
+        self.raise_error = raise_error
+        self.plant = plant
+        self.read_only = read_only
+        self.calls: list[str] = []
+        self.received: list[dict[str, str]] = []
+        self.env_copies: list[dict[str, str]] = []
+        self.tmpdirs: list[str | None] = []
+        self.dir_states: list[dict[str, object]] = []
+
+    def __call__(self, source: str, cycle_time: str, env: dict[str, str]) -> downloader.SourceDownloadResult:
+        self.calls.append(source)
+        self.received.append(env)
+        self.env_copies.append(dict(env))
+        raw_tmpdir = env.get("TMPDIR")
+        self.tmpdirs.append(raw_tmpdir)
+        tmpdir = Path(raw_tmpdir) if raw_tmpdir else None
+        if tmpdir is not None and tmpdir.is_dir():
+            self.dir_states.append(
+                {"is_dir": True, "is_symlink": tmpdir.is_symlink(), "entries": sorted(os.listdir(tmpdir))}
+            )
+        else:
+            self.dir_states.append({"is_dir": False, "is_symlink": False, "entries": None})
+        if tmpdir is not None and self.write_file:
+            (tmpdir / f"tmp-{source.lower()}.grib2").write_bytes(b"global-grib")
+        if tmpdir is not None and self.read_only is not None:
+            held = tmpdir / "held-by-cdo"
+            held.mkdir()
+            (held / "clipped.grib2").write_bytes(b"clipped")
+            self.read_only.make(held)
+        if self.plant is not None and self.plant[0] == source:
+            self.plant[1].parent.mkdir(parents=True, exist_ok=True)
+            self.plant[1].write_bytes(b"planted")
+        if self.raise_error:
+            raise RuntimeError("adapter crashed")
+        failed = self.status == "failed"
+        return downloader.SourceDownloadResult(
+            source=source,
+            cycle_time=cycle_time,
+            status=self.status,
+            return_code=1 if failed else 0,
+            command=[f"nhms-{source.lower()}", "download"],
+            result={"error_code": "HTTP_503"} if failed else {"status": "raw_complete"},
+            stdout_tail="",
+            stderr_tail="",
+        )
+
+
+EMPTY_REAL_DIRECTORY = {"is_dir": True, "is_symlink": False, "entries": []}
+
+
+def _tmpdir_unavailable_detail(source: str, reason: str) -> dict[str, object]:
+    return {
+        "source": source,
+        "cycle_time": TMPDIR_CYCLE_TIME,
+        "status": "failed",
+        "return_code": 126,
+        "command": [],
+        "result": {"error_code": "DOWNLOAD_TMPDIR_UNAVAILABLE", "reason": reason},
+        "stdout_tail": "",
+        "stderr_tail": "",
+    }
+
+
+def _assert_pass_failed(rc: int, summary: dict[str, object]) -> None:
+    assert (rc, summary["status"], summary["return_code"]) == (1, "completed_with_failures", 1)
+
+
+def _seed_tmp_residue(workspace_root: Path, *directories: str) -> dict[str, Path]:
+    residue: dict[str, Path] = {}
+    for directory in directories:
+        path = workspace_root / "tmp" / directory / "tmpkilled.grib2"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"residue")
+        residue[directory] = path
+    return residue
+
+
+def test_command_tmpdir_is_emptied_before_the_command_and_handed_over(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    workspace_root, _ambient = _tmpdir_env(monkeypatch, tmp_path)
+    ifs_tmp = workspace_root / "tmp" / "ifs"
+    (ifs_tmp / "nested").mkdir(parents=True)
+    (ifs_tmp / "tmpkilled.grib2").write_bytes(b"global-grib")
+    (ifs_tmp / "nested" / "cdo-out.grib2").write_bytes(b"clipped")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    link_target = outside / "keep.txt"
+    link_target.write_text("keep", encoding="utf-8")
+    (ifs_tmp / "link-out").symlink_to(link_target)
+    fake = _TmpdirDownload()
+    monkeypatch.setattr(downloader, "run_source_download", fake)
+
+    rc, summary, _rendered = _run_main(capsys, _lock_main_args(tmp_path, "IFS"))
+
+    assert fake.calls == ["IFS"]
+    assert fake.tmpdirs == [str(_source_tmp(workspace_root, "ifs"))]
+    assert fake.dir_states == [EMPTY_REAL_DIRECTORY]
+    assert link_target.read_text(encoding="utf-8") == "keep"
+    assert (rc, summary["status"]) == (0, "completed")
+
+
+def test_command_env_is_the_pass_env_plus_its_own_tmpdir(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    workspace_root, ambient = _tmpdir_env(monkeypatch, tmp_path)
+    real_toolchain_env = downloader._env_with_grib_toolchain
+    returned: list[dict[str, str]] = []
+    snapshots: list[dict[str, str]] = []
+
+    def wrapped_toolchain_env(env: dict[str, str]) -> dict[str, str]:
+        prepared = real_toolchain_env(env)
+        returned.append(prepared)
+        snapshots.append(dict(prepared))
+        return prepared
+
+    monkeypatch.setattr(downloader, "_env_with_grib_toolchain", wrapped_toolchain_env)
+    fake = _TmpdirDownload()
+    monkeypatch.setattr(downloader, "run_source_download", fake)
+
+    rc, _summary, _rendered = _run_main(capsys, _lock_main_args(tmp_path, "GFS", "IFS"))
+
+    assert rc == 0
+    assert fake.calls == ["GFS", "IFS"]
+    (pass_env,) = returned
+    (snapshot,) = snapshots
+    assert snapshot["TMPDIR"] == str(ambient)
+    for received in fake.received:
+        assert received is not pass_env
+    snapshot_without_tmpdir = {key: value for key, value in snapshot.items() if key != "TMPDIR"}
+    for seen in fake.env_copies:
+        assert {key: value for key, value in seen.items() if key != "TMPDIR"} == snapshot_without_tmpdir
+    assert pass_env == snapshot
+    assert os.environ["TMPDIR"] == str(ambient)
+    assert fake.tmpdirs == [str(_source_tmp(workspace_root, "gfs")), str(_source_tmp(workspace_root, "ifs"))]
+
+
+@pytest.mark.parametrize("outcome", ["failed", "raised", "downloaded"])
+def test_command_tmpdir_is_empty_after_the_command(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str], outcome: str
+) -> None:
+    workspace_root, _ambient = _tmpdir_env(monkeypatch, tmp_path)
+    fake = _TmpdirDownload(
+        status="failed" if outcome == "failed" else "downloaded",
+        write_file=True,
+        raise_error=outcome == "raised",
+    )
+    monkeypatch.setattr(downloader, "run_source_download", fake)
+    args = _lock_main_args(tmp_path, "IFS")
+
+    if outcome == "raised":
+        with pytest.raises(RuntimeError, match="adapter crashed"):
+            downloader.main(args)
+        capsys.readouterr()
+    else:
+        rc, summary, _rendered = _run_main(capsys, args)
+        assert (rc, summary["downloads"]["details"][0]["status"]) == (1 if outcome == "failed" else 0, outcome)
+
+    ifs_tmp = _source_tmp(workspace_root, "ifs")
+    assert fake.tmpdirs == [str(ifs_tmp)]
+    assert ifs_tmp.is_dir() and not ifs_tmp.is_symlink()
+    assert os.listdir(ifs_tmp) == []
+
+
+def test_timed_out_command_leaves_an_empty_tmpdir(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    workspace_root, _ambient = _tmpdir_env(monkeypatch, tmp_path)
+    monkeypatch.setenv("NODE27_DOWNLOAD_COMMAND_TIMEOUT_SECONDS", "5")
+    seen_tmpdirs: list[str] = []
+    real_run = subprocess.run
+
+    def time_out(command, **kwargs):
+        argv = [str(part) for part in command]
+        if len(argv) >= 2 and Path(argv[0]).name == "nhms-ifs" and argv[1] == "download":
+            tmpdir = Path(kwargs["env"]["TMPDIR"])
+            seen_tmpdirs.append(str(tmpdir))
+            (tmpdir / "tmpstalled.grib2").write_bytes(b"global-grib")
+            raise subprocess.TimeoutExpired(command, kwargs["timeout"], output=None, stderr=None)
+        return real_run(command, **kwargs)
+
+    monkeypatch.setattr(downloader.subprocess, "run", time_out)
+
+    rc, summary, _rendered = _run_main(capsys, _lock_main_args(tmp_path, "IFS"))
+
+    (detail,) = summary["downloads"]["details"]
+    assert (detail["status"], detail["return_code"], detail["result"]) == (
+        "failed",
+        124,
+        {"error_code": "DOWNLOAD_TIMEOUT"},
+    )
+    _assert_pass_failed(rc, summary)
+    ifs_tmp = _source_tmp(workspace_root, "ifs")
+    assert seen_tmpdirs == [str(ifs_tmp)]
+    assert ifs_tmp.is_dir() and os.listdir(ifs_tmp) == []
+
+
+def test_each_source_has_its_own_tmpdir(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    workspace_root, _ambient = _tmpdir_env(monkeypatch, tmp_path)
+    planted = workspace_root / "tmp" / "gfs" / "planted-by-ifs.grib2"
+    fake = _TmpdirDownload(plant=("IFS", planted))
+    monkeypatch.setattr(downloader, "run_source_download", fake)
+
+    rc, _summary, _rendered = _run_main(capsys, _lock_main_args(tmp_path, "GFS", "IFS"))
+
+    assert rc == 0
+    assert fake.calls == ["GFS", "IFS"]
+    assert fake.tmpdirs == [str(_source_tmp(workspace_root, "gfs")), str(_source_tmp(workspace_root, "ifs"))]
+    assert planted.read_bytes() == b"planted"
+
+
+@pytest.mark.parametrize("shape", ["symlink", "regular-file"])
+def test_unusable_shared_tmp_starts_no_command_and_fails_every_source(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str], shape: str
+) -> None:
+    workspace_root, _ambient = _tmpdir_env(monkeypatch, tmp_path)
+    shared_tmp = workspace_root / "tmp"
+    outside = tmp_path / "outside-tmp"
+    witnesses: list[Path] = []
+    if shape == "symlink":
+        for directory in ("ifs", "gfs"):
+            witness = outside / directory / "witness"
+            witness.parent.mkdir(parents=True)
+            witness.write_text(directory, encoding="utf-8")
+            witnesses.append(witness)
+        shared_tmp.symlink_to(outside, target_is_directory=True)
+    else:
+        shared_tmp.write_text("not a directory", encoding="utf-8")
+    fake = _TmpdirDownload()
+    monkeypatch.setattr(downloader, "run_source_download", fake)
+
+    rc, summary, _rendered = _run_main(capsys, _lock_main_args(tmp_path, "GFS", "IFS"))
+
+    for witness in witnesses:
+        assert witness.read_text(encoding="utf-8") == witness.parent.name
+    if shape == "symlink":
+        assert shared_tmp.is_symlink() and os.readlink(shared_tmp) == str(outside)
+    else:
+        assert not shared_tmp.is_symlink() and shared_tmp.read_text(encoding="utf-8") == "not a directory"
+    assert fake.calls == []
+    assert summary["downloads"]["details"] == [
+        _tmpdir_unavailable_detail("GFS", "unsafe"),
+        _tmpdir_unavailable_detail("IFS", "unsafe"),
+    ]
+    assert (summary["downloads"]["failed"], summary["downloads"]["processed"]) == (2, 2)
+    _assert_pass_failed(rc, summary)
+
+
+@pytest.mark.parametrize("sources", [("IFS", "GFS"), ("IFS",)], ids=["failing-source-first", "single-source"])
+def test_symlinked_source_tmpdir_fails_that_source_and_the_pass_goes_on(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str], sources: tuple[str, ...]
+) -> None:
+    workspace_root, _ambient = _tmpdir_env(monkeypatch, tmp_path)
+    (workspace_root / "tmp").mkdir()
+    outside = tmp_path / "outside-ifs"
+    outside.mkdir()
+    witness = outside / "witness"
+    witness.write_text("witness", encoding="utf-8")
+    link = workspace_root / "tmp" / "ifs"
+    link.symlink_to(outside, target_is_directory=True)
+    fake = _TmpdirDownload()
+    monkeypatch.setattr(downloader, "run_source_download", fake)
+
+    rc, summary, _rendered = _run_main(capsys, _lock_main_args(tmp_path, *sources))
+
+    assert witness.read_text(encoding="utf-8") == "witness"
+    assert link.is_symlink() and os.readlink(link) == str(outside)
+    assert fake.calls == list(sources[1:])
+    details = summary["downloads"]["details"]
+    assert len(details) == len(sources)
+    assert details[0] == _tmpdir_unavailable_detail("IFS", "unsafe")
+    if len(sources) == 2:
+        assert (details[1]["source"], details[1]["status"]) == ("GFS", "downloaded")
+        assert fake.tmpdirs == [str(_source_tmp(workspace_root, "gfs"))]
+    _assert_pass_failed(rc, summary)
+
+
+@_SKIP_FOR_ROOT
+def test_unremovable_entry_in_source_tmpdir_fails_that_source_with_io(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    read_only_dirs: _ReadOnlyDirs,
+) -> None:
+    workspace_root, _ambient = _tmpdir_env(monkeypatch, tmp_path)
+    foreign = workspace_root / "tmp" / "ifs" / "foreign"
+    foreign.mkdir(parents=True)
+    (foreign / "held.grib2").write_bytes(b"held")
+    read_only_dirs.make(foreign)
+    fake = _TmpdirDownload()
+    monkeypatch.setattr(downloader, "run_source_download", fake)
+
+    rc, summary, _rendered = _run_main(capsys, _lock_main_args(tmp_path, "IFS", "GFS"))
+
+    assert fake.calls == ["GFS"]
+    details = summary["downloads"]["details"]
+    assert details[0] == _tmpdir_unavailable_detail("IFS", "io")
+    assert (details[1]["source"], details[1]["status"]) == ("GFS", "downloaded")
+    _assert_pass_failed(rc, summary)
+
+
+@pytest.mark.parametrize("seeded", [True, False], ids=["residue", "no-tmp"])
+@pytest.mark.parametrize("case", ["lock_blocked", "preflight_blocked", "preflight_only"])
+def test_control_pass_that_starts_no_command_leaves_tmp_alone(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    case: str,
+    seeded: bool,
+) -> None:
+    workspace_root, _ambient = _tmpdir_env(monkeypatch, tmp_path)
+    residue = _seed_tmp_residue(workspace_root, "gfs", "ifs") if seeded else {}
+    fake = _TmpdirDownload()
+    monkeypatch.setattr(downloader, "run_source_download", fake)
+    args = _lock_main_args(tmp_path, "GFS", "IFS")
+
+    if case == "lock_blocked":
+        with _held_lock(_source_lock_file(tmp_path, "ifs")):
+            rc, summary, _rendered = _run_main(capsys, args)
+        expected = (downloader.LOCK_BLOCKED_RC, "lock_blocked")
+    elif case == "preflight_blocked":
+        args[args.index("--database-url") + 1] = "postgresql://node27_download_rw:writer-secret@10.0.0.9:5432/nhms"
+        rc, summary, _rendered = _run_main(capsys, args)
+        expected = (downloader.PREFLIGHT_BLOCKED_RC, "preflight_blocked")
+    else:
+        rc, summary, _rendered = _run_main(capsys, [*args, "--preflight-only"])
+        expected = (0, "preflight_ready")
+
+    assert (rc, summary["status"]) == expected
+    assert fake.calls == []
+    if seeded:
+        assert {directory: path.read_bytes() for directory, path in residue.items()} == {
+            "gfs": b"residue",
+            "ifs": b"residue",
+        }
+    else:
+        assert not os.path.lexists(workspace_root / "tmp")
+
+
+@pytest.mark.parametrize("seeded", [True, False], ids=["residue", "no-tmp"])
+def test_skipped_ready_source_tmpdir_is_left_alone_while_the_other_source_runs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str], seeded: bool
+) -> None:
+    object_store_root = _prepare_selection_env(monkeypatch, tmp_path)
+    _set_ambient_tmpdir(monkeypatch, tmp_path)
+    _write_older_cycle_not_ready_for_ifs_only(object_store_root)
+    _pin_latest_allowed_cycle(monkeypatch)
+    workspace_root = tmp_path / "workspace"
+    residue = _seed_tmp_residue(workspace_root, "gfs", "ifs") if seeded else {}
+    fake = _TmpdirDownload()
+    monkeypatch.setattr(downloader, "run_source_download", fake)
+
+    rc, summary, _rendered = _run_main(capsys, _automatic_main_args(tmp_path, object_store_root))
+
+    assert (rc, summary["status"]) == (0, "completed")
+    assert fake.calls == ["IFS"]
+    assert _skipped_ready_entry("GFS", _iso(LATEST_MINUS_1)) in summary["downloads"]["details"]
+    if seeded:
+        assert residue["gfs"].read_bytes() == b"residue"
+    else:
+        assert not os.path.lexists(workspace_root / "tmp" / "gfs")
+    assert fake.tmpdirs == [str(_source_tmp(workspace_root, "ifs"))]
+    assert fake.dir_states == [EMPTY_REAL_DIRECTORY]
+
+
+def test_symlinked_workspace_root_gets_its_tmpdir_below_the_resolved_root(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    configured_workspace, _ambient = _tmpdir_env(monkeypatch, tmp_path)
+    real_workspace = tmp_path / "real-workspace"
+    real_workspace.mkdir()
+    workspace_link = tmp_path / "workspace-link"
+    workspace_link.symlink_to(real_workspace, target_is_directory=True)
+    args = _lock_main_args(tmp_path, "IFS")
+    args[args.index("--workspace-root") + 1] = str(workspace_link)
+    fake = _TmpdirDownload()
+    monkeypatch.setattr(downloader, "run_source_download", fake)
+
+    rc, summary, _rendered = _run_main(capsys, args)
+
+    expected = real_workspace.resolve() / "tmp" / "ifs"
+    assert fake.tmpdirs == [str(expected)]
+    assert fake.dir_states == [EMPTY_REAL_DIRECTORY]
+    assert expected.is_dir() and not expected.is_symlink() and os.listdir(expected) == []
+    assert workspace_link.is_symlink()
+    assert not os.path.lexists(configured_workspace / "tmp")
+    assert (rc, summary["status"]) == (0, "completed")
+
+
+@_SKIP_FOR_ROOT
+def test_failed_emptying_after_the_command_keeps_the_result_and_the_next_pass_fails_closed(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    read_only_dirs: _ReadOnlyDirs,
+) -> None:
+    workspace_root, _ambient = _tmpdir_env(monkeypatch, tmp_path)
+    fake = _TmpdirDownload(read_only=read_only_dirs)
+    monkeypatch.setattr(downloader, "run_source_download", fake)
+
+    rc, summary, _rendered = _run_main(capsys, _lock_main_args(tmp_path, "IFS"))
+
+    assert fake.tmpdirs == [str(_source_tmp(workspace_root, "ifs"))]
+    assert (rc, summary["status"]) == (0, "completed")
+    assert [detail["status"] for detail in summary["downloads"]["details"]] == ["downloaded"]
+
+    rc, summary, _rendered = _run_main(capsys, _lock_main_args(tmp_path, "IFS"))
+
+    assert fake.calls == ["IFS"]
+    assert summary["downloads"]["details"] == [_tmpdir_unavailable_detail("IFS", "io")]
+    _assert_pass_failed(rc, summary)

@@ -202,6 +202,9 @@ tail -n 60 /home/nwm/node27-download-logs/download-<gfs|ifs>.log
 - manifest 在、文件缺（`raw_files_missing` 一类）：下载中断或还在补。#3533 之后未完成的一趟保留
   已落盘文件，下一趟只下剩余的；连续几趟都卡在同一个文件上时看日志里的错误码
   （`HTTP_404` = 上游还没发布，`RATE_LIMITED`，`NETWORK_ERROR`）。
+- 上面两种情况都可能是命令根本没启动：下载日志里每趟的明细都是 `DOWNLOAD_TMPDIR_UNAVAILABLE`
+  （`return_code: 126`）时，runner 准备不出该 source 的临时目录——新 cycle 从一开始就这样时连 manifest
+  都不会写出。处置见 `service-bringup.md` §3.1。
 - object-store 根不存在 / 不可读：两个源会同时 breach，先查 NFS 挂载（`findmnt -T /home/ghdc/nwm/object-store`）。
 - **runner 本来就不会去下到期 cycle 的三种情况**，(B) 会照样发信，属预期：
   1. 用 `NODE27_DOWNLOAD_CYCLE_TIME` 显式回补某个 cycle 期间；
