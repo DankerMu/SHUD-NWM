@@ -16,6 +16,7 @@ is the fake ``systemctl`` shell shim under ``tmp_path``; nothing mails.
 
 from __future__ import annotations
 
+import ast
 import fcntl
 import hashlib
 import json
@@ -50,6 +51,7 @@ MONO_US = 100_000_000_000  # the monotonic clock, in microseconds
 SECRET = "FAKEPASS0000"
 DSN_LINE = f"DATABASE_URL=postgresql://user:{SECRET}@host/db"
 UNIT = {"GFS": "nhms-node27-download@GFS.service", "IFS": "nhms-node27-download@IFS.service"}
+UNIT["autopipe"] = "nhms-node27-autopipe.service"  # #3557: FakeSystemctl(autopipe=...)
 PROPERTIES = "LoadState,ActiveState,SubState,InactiveExitTimestampMonotonic"
 MUTATION_VERBS = re.compile(r"\b(start|stop|enable|disable|restart|reload|daemon-reload)\b", re.IGNORECASE)
 
@@ -200,6 +202,7 @@ def test_the_2026_12_06_geometry_names_ifs_its_run_time_and_the_maximum(
         "download-health: source=IFS check=cycle cycle=2026120600 deadline_hours=12 readiness=ready result=ok",
         "download-health: source=GFS check=run state=inactive result=ok",
         "download-health: source=GFS check=cycle cycle=2026120600 deadline_hours=10 readiness=ready result=ok",
+        "download-health: unit=autopipe check=run state=inactive result=ok",
         "VERDICT: FAIL breaching=run_too_long:IFS due=run_too_long:IFS",
         "VERDICT: runbook=docs/runbooks/production-ops/download-health-alert.md",
     ]
@@ -793,7 +796,7 @@ def test_a_breach_beside_a_cannot_see_is_still_exit_2_and_reported(
 def _write_shim(tmp_path: Path, *, body: str, payloads: Mapping[str, Mapping[str, str]] | None = None) -> Path:
     """A fake systemctl: logs its argument list (one `|`-joined line per call), then runs ``body``."""
     log = tmp_path / "systemctl.log"
-    for source, answer in (payloads or {}).items():
+    for source, answer in {"autopipe": _idle(), **(payloads or {})}.items():
         (tmp_path / f"show-{source}.txt").write_text("".join(f"{k}={v}\n" for k, v in answer.items()))
     script = tmp_path / "fake-systemctl"
     script.write_text(
@@ -803,6 +806,7 @@ def _write_shim(tmp_path: Path, *, body: str, payloads: Mapping[str, Mapping[str
         'case "$3" in\n'
         f"  *@GFS.service) [ -f '{tmp_path}/show-GFS.txt' ] && cat '{tmp_path}/show-GFS.txt' ;;\n"
         f"  *@IFS.service) [ -f '{tmp_path}/show-IFS.txt' ] && cat '{tmp_path}/show-IFS.txt' ;;\n"
+        f"  nhms-node27-autopipe.service) cat '{tmp_path}/show-autopipe.txt' ;;\n"
         "esac\n"
         f"{body}\n"
     )
@@ -1460,6 +1464,7 @@ def test_the_only_systemctl_invocations_are_user_show_of_the_download_units(
     assert logged == [
         ["--user", "show", UNIT["GFS"], "-p", PROPERTIES],
         ["--user", "show", UNIT["IFS"], "-p", PROPERTIES],
+        ["--user", "show", UNIT["autopipe"], "-p", PROPERTIES],
     ]
 
 
@@ -1529,6 +1534,7 @@ def test_the_env_example_documents_every_knob_commented() -> None:
         "NHMS_DOWNLOAD_HEALTH_RUN_MAX_MINUTES",
         "NHMS_DOWNLOAD_HEALTH_RUN_MAX_MINUTES_GFS",
         "NHMS_DOWNLOAD_HEALTH_RUN_MAX_MINUTES_IFS",
+        "NHMS_DOWNLOAD_HEALTH_AUTOPIPE_RUN_MAX_MINUTES",
         "NHMS_DOWNLOAD_HEALTH_CYCLE_DEADLINE_HOURS_GFS",
         "NHMS_DOWNLOAD_HEALTH_CYCLE_DEADLINE_HOURS_IFS",
         "NHMS_DOWNLOAD_HEALTH_REALERT_HOURS",
@@ -1689,7 +1695,7 @@ def test_the_pass_holding_the_lock_stamps_its_mtime_and_a_stale_unheld_stamp_is_
     assert (rc_first, rc_second) == (0, 0)
     assert _verdict(lines_first)[0] == "VERDICT: OK"
     assert _verdict(lines_second)[0] == "VERDICT: OK"
-    assert len(lines_second) == 6
+    assert len(lines_second) == 7
     assert _state(tmp_path) == {"schema_version": 1, "breaches": {}}
     assert int(first_mtime) == int(T0.timestamp())
     assert int(second_mtime) == int(later.timestamp())
@@ -1798,6 +1804,7 @@ def test_undecodable_systemctl_output_is_exit_2_systemctl(tmp_path: Path, capsys
     assert _verdict(lines) == [
         f"VERDICT: ERROR code=SYSTEMCTL unit={UNIT['GFS']} reason=undecodable_output",
         f"VERDICT: ERROR code=SYSTEMCTL unit={UNIT['IFS']} reason=undecodable_output",
+        f"VERDICT: ERROR code=SYSTEMCTL unit={UNIT['autopipe']} reason=undecodable_output",
         "VERDICT: runbook=docs/runbooks/production-ops/download-health-alert.md",
     ]
     assert _state_path(tmp_path).read_bytes() == before
@@ -1957,6 +1964,7 @@ def test_an_older_cycle_still_incomplete_after_it_stopped_being_due_is_a_breach(
         "oldest=2026120512 newest=2026120512 result=BREACH",
         "download-health: source=IFS check=run state=inactive result=ok",
         "download-health: source=IFS check=cycle cycle=2026120600 deadline_hours=12 readiness=ready result=ok",
+        "download-health: unit=autopipe check=run state=inactive result=ok",
         "VERDICT: FAIL breaching=cycle_incomplete:GFS:2026120512 due=cycle_incomplete:GFS:2026120512",
         RUNBOOK_LINE,
     ]
@@ -2093,7 +2101,7 @@ def test_the_window_begin_and_the_cycles_checked_match_the_runner(
         ]
     else:
         assert backlog == []
-        assert len(lines) == 4
+        assert len(lines) == 5
     assert _probe_window_begin(tmp_path, source, now, **knobs) == runner_begin
 
 
@@ -2210,7 +2218,7 @@ def test_a_window_of_28_not_ready_cycles_per_source_stays_within_the_report_boun
 
     assert rc == 1
     _assert_verdict_last(lines)
-    assert len(lines) == 8
+    assert len(lines) == 9
     named = ",".join(keys[:8])
     assert lines[-2:] == [f"VERDICT: FAIL breaching={named},+48 due={named},+48", RUNBOOK_LINE]
     for source in ("GFS", "IFS"):
@@ -2405,6 +2413,7 @@ def test_readiness_raising_on_an_older_cycle_is_exit_2_and_stops_that_sources_ba
         "download-health: source=IFS check=run state=inactive result=ok",
         "download-health: source=IFS check=cycle cycle=2026120600 deadline_hours=12 readiness=ready result=ok",
         f"download-health: source=IFS check=backlog from={begin} cycles={len(older)} not_ready=0 result=ok",
+        "download-health: unit=autopipe check=run state=inactive result=ok",
         f"VERDICT: ERROR code=READINESS source=GFS cycle={failing} reason=RuntimeError",
         f"VERDICT: breaching={named}",
         RUNBOOK_LINE,
@@ -2535,6 +2544,7 @@ def test_a_source_whose_only_trouble_is_its_backlog_is_reported_first(
         "oldest=2026120512 newest=2026120512 result=BREACH",
         "download-health: source=GFS check=run state=inactive result=ok",
         "download-health: source=GFS check=cycle cycle=2026120600 deadline_hours=10 readiness=ready result=ok",
+        "download-health: unit=autopipe check=run state=inactive result=ok",
         "VERDICT: FAIL breaching=cycle_incomplete:IFS:2026120512 due=cycle_incomplete:IFS:2026120512",
         RUNBOOK_LINE,
     ]
@@ -2587,6 +2597,7 @@ def test_the_due_cycle_raising_while_the_window_is_open_is_exit_2_and_the_backlo
         "download-health: source=GFS check=backlog from=2026120500 cycle=2026120512 reason=ValueError result=ERROR",
         "download-health: source=IFS check=run state=inactive result=ok",
         "download-health: source=IFS check=cycle cycle=2026120600 deadline_hours=12 readiness=ready result=ok",
+        "download-health: unit=autopipe check=run state=inactive result=ok",
         "VERDICT: ERROR code=READINESS source=GFS cycle=2026120600 reason=RuntimeError",
         "VERDICT: ERROR code=READINESS source=GFS cycle=2026120512 reason=ValueError",
         "VERDICT: breaching=cycle_incomplete:GFS:2026120500",
@@ -2594,3 +2605,460 @@ def test_the_due_cycle_raising_while_the_window_is_open_is_exit_2_and_the_backlo
     ]
     one_pass = ["GFS:2026120600", "GFS:2026120500", "GFS:2026120512", "IFS:2026120600"]
     assert readiness.called() == one_pass * 2
+
+
+# ---------------------------------------------------------------------------
+# #3557: the autopipe unit, watched by the run rule of check (A).
+# Expected values come from openspec/changes/archive/2026-12-07-download-health-probe-watches-autopipe/
+# (design.md rules 1-7, tasks.md 2.1-2.8); reasons are taken from the GFS path
+# fed the same answer or value, not from the implementation.
+# ---------------------------------------------------------------------------
+
+AUTOPIPE_KEY = "run_too_long:autopipe"
+AUTOPIPE_KNOB = "NHMS_DOWNLOAD_HEALTH_AUTOPIPE_RUN_MAX_MINUTES"
+GFS_OK = [
+    "download-health: source=GFS check=run state=inactive result=ok",
+    "download-health: source=GFS check=cycle cycle=2026120600 deadline_hours=10 readiness=ready result=ok",
+]
+IFS_OK = [
+    "download-health: source=IFS check=run state=inactive result=ok",
+    "download-health: source=IFS check=cycle cycle=2026120600 deadline_hours=12 readiness=ready result=ok",
+]
+IFS_STUCK = "download-health: source=IFS check=run state=activating run_minutes=345 max_minutes=90 result=BREACH"
+
+
+def _autopipe_line(detail: str, result: str) -> str:
+    return f"download-health: unit=autopipe check=run {detail} result={result}"
+
+
+def _autopipe_run_line(minutes: str, maximum: str, result: str, state: str = "activating") -> str:
+    return _autopipe_line(f"state={state} run_minutes={minutes} max_minutes={maximum}", result)
+
+
+@pytest.mark.parametrize("state", ["activating", "active", "deactivating", "reloading"])
+def test_a_stuck_autopipe_tick_is_a_breach_reported_first(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], state: str
+) -> None:
+    """2.1: autopipe running 200 min, default maximum 180, both download units idle, every cycle ready."""
+    assert {"activating", "active", "deactivating", "reloading"} == alert.RUNNING_STATES
+    systemctl = FakeSystemctl(GFS=_idle(), IFS=_idle(), autopipe=_running(200, active_state=state))
+
+    rc, lines = _run(tmp_path, capsys, systemctl=systemctl, readiness=CycleReadiness())
+
+    assert rc == 1, lines
+    assert lines == [
+        _autopipe_run_line("200", "180", "BREACH", state),
+        *GFS_OK,
+        *IFS_OK,
+        f"VERDICT: FAIL breaching={AUTOPIPE_KEY} due={AUTOPIPE_KEY}",
+        RUNBOOK_LINE,
+    ]
+    assert _state(tmp_path) == {
+        "schema_version": 1,
+        "breaches": {
+            AUTOPIPE_KEY: {"first_observed_at": "2026-12-06T14:10:00Z", "last_alerted_at": "2026-12-06T14:10:00Z"}
+        },
+    }
+
+
+@pytest.mark.parametrize(("minutes", "text", "result"), [(179.9, "179.9", "ok"), (180.0, "180", "BREACH")])
+def test_the_autopipe_maximum_is_inclusive(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], minutes: float, text: str, result: str
+) -> None:
+    """2.2: 179.9 min passes, exactly 180 is a breach (``>=``)."""
+    rc, lines = _run(tmp_path, capsys, systemctl=FakeSystemctl(autopipe=_running(minutes)))
+
+    line = _autopipe_run_line(text, "180", result)
+    if result == "ok":
+        assert rc == 0, lines
+        assert lines == [*GFS_OK, *IFS_OK, line, "VERDICT: OK", RUNBOOK_LINE]
+    else:
+        assert rc == 1, lines
+        verdict = f"VERDICT: FAIL breaching={AUTOPIPE_KEY} due={AUTOPIPE_KEY}"
+        assert lines == [line, *GFS_OK, *IFS_OK, verdict, RUNBOOK_LINE]
+
+
+@pytest.mark.parametrize("state", ["inactive", "failed"])
+def test_an_autopipe_unit_that_is_not_running_passes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], state: str
+) -> None:
+    """2.2 control: a failed tick is not this lane's business; the line is the last check line."""
+    rc, lines = _run(tmp_path, capsys, systemctl=FakeSystemctl(autopipe=_idle(state)))
+
+    assert rc == 0, lines
+    assert lines == [*GFS_OK, *IFS_OK, _autopipe_line(f"state={state}", "ok"), "VERDICT: OK", RUNBOOK_LINE]
+    assert _state(tmp_path) == {"schema_version": 1, "breaches": {}}
+
+
+@pytest.mark.parametrize(
+    ("maximum", "minutes", "text", "result"),
+    [("30", 45, "45", "BREACH"), ("300", 200, "200", "ok"), ("0", 0.01, "0", "BREACH"), ("4320", 200, "200", "ok")],
+)
+def test_the_autopipe_maximum_knob_sets_the_maximum(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], maximum: str, minutes: float, text: str, result: str
+) -> None:
+    """2.3: the knob, ``0`` and ``4320`` accepted."""
+    rc, lines = _run(tmp_path, capsys, systemctl=FakeSystemctl(autopipe=_running(minutes)), **{AUTOPIPE_KNOB: maximum})
+
+    assert rc == (1 if result == "BREACH" else 0), lines
+    assert _autopipe_run_line(text, maximum, result) in lines
+
+
+@pytest.mark.parametrize("raw", ["abc", "nan", "inf", "-1", "4320.5", ""])
+def test_a_bad_autopipe_maximum_is_exit_2_config_with_the_download_maximums_reason(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], raw: str
+) -> None:
+    """2.3: the reason is the one the same value gives for NHMS_DOWNLOAD_HEALTH_RUN_MAX_MINUTES."""
+    oracle = tmp_path / "oracle"
+    oracle.mkdir()
+    oracle_rc, oracle_lines = _run(oracle, capsys, NHMS_DOWNLOAD_HEALTH_RUN_MAX_MINUTES=raw)
+    head = "VERDICT: ERROR code=CONFIG key=NHMS_DOWNLOAD_HEALTH_RUN_MAX_MINUTES reason="
+    assert oracle_rc == 2
+    assert oracle_lines[0].startswith(head)
+    reason = oracle_lines[0][len(head) :]
+    systemctl, readiness = FakeSystemctl(autopipe=_running(200)), CycleReadiness()
+
+    rc, lines = _run(tmp_path, capsys, systemctl=systemctl, readiness=readiness, **{AUTOPIPE_KNOB: raw})
+
+    assert rc == 2
+    _assert_config_error(lines, AUTOPIPE_KNOB, reason, raw)
+    assert systemctl.calls == []
+    assert readiness.calls == []
+    assert not _state_path(tmp_path).exists()
+
+
+def test_the_download_maximum_does_not_apply_to_autopipe(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """2.3: download maximum 30, autopipe default, a 100-minute tick -> no autopipe breach."""
+    rc, lines = _run(
+        tmp_path, capsys, systemctl=FakeSystemctl(autopipe=_running(100)), NHMS_DOWNLOAD_HEALTH_RUN_MAX_MINUTES="30"
+    )
+
+    assert rc == 0, lines
+    assert lines[-3] == _autopipe_run_line("100", "180", "ok")
+
+
+def test_the_autopipe_maximum_does_not_apply_to_a_download_unit(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """2.3: autopipe maximum 30, a 60-minute GFS run -> no download breach."""
+    rc, lines = _run(tmp_path, capsys, systemctl=FakeSystemctl(GFS=_running(60)), **{AUTOPIPE_KNOB: "30"})
+
+    assert rc == 0, lines
+    assert lines == [
+        "download-health: source=GFS check=run state=activating run_minutes=60 max_minutes=90 result=ok",
+        GFS_OK[1],
+        *IFS_OK,
+        _autopipe_line("state=inactive", "ok"),
+        "VERDICT: OK",
+        RUNBOOK_LINE,
+    ]
+
+
+def test_the_autopipe_unit_is_checked_whatever_sources_are_configured(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """2.4: SOURCES=GFS -> the autopipe unit is still queried, and a stuck one is a breach there too."""
+    systemctl = FakeSystemctl()
+
+    rc, lines = _run(tmp_path, capsys, systemctl=systemctl, NHMS_DOWNLOAD_HEALTH_SOURCES="GFS")
+
+    assert rc == 0, lines
+    assert [unit for unit, _ in systemctl.calls] == [UNIT["GFS"], UNIT["autopipe"]]
+    assert lines == [*GFS_OK, _autopipe_line("state=inactive", "ok"), "VERDICT: OK", RUNBOOK_LINE]
+
+    stuck = tmp_path / "stuck"
+    stuck.mkdir()
+    rc, lines = _run(
+        stuck, capsys, systemctl=FakeSystemctl(autopipe=_running(200)), NHMS_DOWNLOAD_HEALTH_SOURCES="IFS"
+    )
+
+    assert rc == 1, lines
+    assert lines == [
+        _autopipe_run_line("200", "180", "BREACH"),
+        *IFS_OK,
+        f"VERDICT: FAIL breaching={AUTOPIPE_KEY} due={AUTOPIPE_KEY}",
+        RUNBOOK_LINE,
+    ]
+
+
+_RUNNING_WITHOUT_BEGIN = {key: value for key, value in _running(10).items() if key != "InactiveExitTimestampMonotonic"}
+
+
+@pytest.mark.parametrize(
+    ("answer", "reason"),
+    [
+        ({**_idle(), "LoadState": "not-found"}, "load_state:not-found"),
+        (alert.SystemctlUnavailable("exit_1"), "exit_1"),
+        (alert.SystemctlUnavailable("timeout"), "timeout"),
+        ({**_idle(), "ActiveState": "maintenance"}, "unknown_active_state"),
+        (_RUNNING_WITHOUT_BEGIN, "property_missing:InactiveExitTimestampMonotonic"),
+        ({**_running(10), "InactiveExitTimestampMonotonic": ""}, "run_begin_unknown"),
+        ({**_running(10), "InactiveExitTimestampMonotonic": "0"}, "run_begin_unknown"),
+        ({**_running(10), "InactiveExitTimestampMonotonic": "12x"}, "run_begin_unknown"),
+    ],
+    ids=[
+        "not-found",
+        "show-fails",
+        "show-times-out",
+        "unknown-state",
+        "began-absent",
+        "began-empty",
+        "began-0",
+        "began-12x",
+    ],
+)
+def test_an_autopipe_unit_the_probe_cannot_see_is_exit_2_with_the_sources_listed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], answer: Any, reason: str
+) -> None:
+    """2.5: the reason and the line's detail are what (A) gives a download unit for the same answer."""
+    oracle = tmp_path / "oracle"
+    oracle.mkdir()
+    _, oracle_lines = _run(oracle, capsys, systemctl=FakeSystemctl(GFS=answer))
+    oracle_line = next(line for line in oracle_lines if line.startswith("download-health: source=GFS check=run "))
+    detail = oracle_line.removeprefix("download-health: source=GFS check=run ").removesuffix(" result=ERROR")
+    assert _verdict(oracle_lines)[0] == f"VERDICT: ERROR code=SYSTEMCTL unit={UNIT['GFS']} reason={reason}"
+
+    absent, present = _cannot_see_twice(tmp_path, capsys, systemctl=FakeSystemctl(autopipe=answer))
+
+    expected = [
+        _autopipe_line(detail, "ERROR"),
+        *GFS_OK,
+        *IFS_OK,
+        f"VERDICT: ERROR code=SYSTEMCTL unit=nhms-node27-autopipe.service reason={reason}",
+        RUNBOOK_LINE,
+    ]
+    assert absent == expected
+    assert present == expected
+
+
+def test_an_autopipe_error_beside_a_source_error_and_a_source_breach(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """2.5 / rule 6: every check listed, the autopipe error line last of the error lines, the IFS breach named."""
+    systemctl = FakeSystemctl(
+        GFS={**_idle(), "LoadState": "not-found"}, IFS=_running(345), autopipe=alert.SystemctlUnavailable("timeout")
+    )
+
+    lines, _ = _cannot_see_twice(tmp_path, capsys, systemctl=systemctl)
+
+    assert lines == [
+        "download-health: source=GFS check=run reason=load_state:not-found result=ERROR",
+        GFS_OK[1],
+        IFS_STUCK,
+        IFS_OK[1],
+        _autopipe_line("reason=timeout", "ERROR"),
+        f"VERDICT: ERROR code=SYSTEMCTL unit={UNIT['GFS']} reason=load_state:not-found",
+        "VERDICT: ERROR code=SYSTEMCTL unit=nhms-node27-autopipe.service reason=timeout",
+        "VERDICT: breaching=run_too_long:IFS",
+        RUNBOOK_LINE,
+    ]
+    assert [unit for unit, _ in systemctl.calls] == [UNIT["GFS"], UNIT["IFS"], UNIT["autopipe"]] * 2
+
+
+def test_a_troubled_source_comes_before_autopipe_and_the_autopipe_key_leads_due_and_suppressed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """2.6 / rule 4 and rule 5 (b), (c): IFS stuck and autopipe stuck."""
+    systemctl = FakeSystemctl(IFS=_running(345), autopipe=_running(200))
+    keys = f"{AUTOPIPE_KEY},run_too_long:IFS"
+
+    rc, lines = _run(tmp_path, capsys, systemctl=systemctl)
+
+    assert rc == 1, lines
+    assert lines == [
+        IFS_STUCK,
+        IFS_OK[1],
+        _autopipe_run_line("200", "180", "BREACH"),
+        *GFS_OK,
+        f"VERDICT: FAIL breaching={keys} due={keys}",
+        RUNBOOK_LINE,
+    ]
+
+    rc, lines = _run(tmp_path, capsys, now=T0 + timedelta(minutes=30), systemctl=systemctl)
+
+    assert rc == 0, lines
+    assert _verdict(lines) == [f"VERDICT: OK suppressed={keys} realert_hours=6", RUNBOOK_LINE]
+
+
+def test_the_autopipe_key_is_named_first_and_never_hidden_by_the_cap(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """2.6: nine GFS cycle breaches plus autopipe -> 8 named, autopipe first, ``+2``; the state holds all ten."""
+    begin = "2026120112"
+    _window_env(tmp_path, **{KEY_BEGIN: begin})
+    cycle_keys = [f"cycle_incomplete:GFS:{cycle}" for cycle in _half_days(begin, 9)]
+    readiness = CycleReadiness({("GFS", "2026120600"): READY}, default=MISSING)
+
+    rc, lines = _run(
+        tmp_path,
+        capsys,
+        systemctl=FakeSystemctl(autopipe=_running(200)),
+        readiness=readiness,
+        NHMS_DOWNLOAD_HEALTH_SOURCES="GFS",
+    )
+
+    assert rc == 1, lines
+    named = ",".join([AUTOPIPE_KEY, *cycle_keys[:7]])
+    assert lines == [
+        *GFS_OK,
+        "download-health: source=GFS check=backlog from=2026120112 cycles=9 not_ready=9 "
+        "oldest=2026120112 newest=2026120512 result=BREACH",
+        _autopipe_run_line("200", "180", "BREACH"),
+        f"VERDICT: FAIL breaching={named},+2 due={named},+2",
+        RUNBOOK_LINE,
+    ]
+    assert sorted(_state(tmp_path)["breaches"]) == sorted([AUTOPIPE_KEY, *cycle_keys])
+
+
+def test_the_error_paths_breaching_list_names_the_autopipe_key_first(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """2.6 (a): autopipe stuck, GFS 2026120400 not ready and 2026120412 raising."""
+    _window_env(tmp_path, **{KEY_BEGIN: "2026120400"})
+    readiness = CycleReadiness({("GFS", "2026120400"): MISSING, ("GFS", "2026120412"): RuntimeError("boom")})
+
+    lines, _ = _cannot_see_twice(
+        tmp_path, capsys, systemctl=FakeSystemctl(autopipe=_running(200)), readiness=readiness
+    )
+
+    assert _verdict(lines) == [
+        "VERDICT: ERROR code=READINESS source=GFS cycle=2026120412 reason=RuntimeError",
+        f"VERDICT: breaching={AUTOPIPE_KEY},cycle_incomplete:GFS:2026120400",
+        RUNBOOK_LINE,
+    ]
+    assert _autopipe_run_line("200", "180", "BREACH") in lines
+
+
+def test_the_worst_case_report_is_sixteen_lines_and_nothing_is_cut(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """2.6 / rule 7: 7 check lines, 7 error lines, breaching, runbook -- an exact count, the first a check line."""
+    _window_env(tmp_path, **{KEY_BEGIN: "2026120400"})
+    answers: dict[tuple[str, str], Any] = {}
+    for source in ("GFS", "IFS"):
+        answers[(source, "2026120600")] = RuntimeError("due")
+        answers[(source, "2026120400")] = MISSING
+        answers[(source, "2026120412")] = ValueError("older")
+    unavailable = alert.SystemctlUnavailable("exit_1")
+    systemctl = FakeSystemctl(GFS=unavailable, IFS=unavailable, autopipe=unavailable)
+
+    rc, lines = _run(tmp_path, capsys, systemctl=systemctl, readiness=CycleReadiness(answers))
+
+    assert rc == 2
+    assert len(lines) == 16
+    assert lines[0].startswith("download-health: source=GFS check=run ")
+    expected = []
+    for source, deadline in (("GFS", 10), ("IFS", 12)):
+        expected += [
+            f"download-health: source={source} check=run reason=exit_1 result=ERROR",
+            f"download-health: source={source} check=cycle cycle=2026120600 deadline_hours={deadline} "
+            "reason=RuntimeError result=ERROR",
+            f"download-health: source={source} check=backlog from=2026120400 cycle=2026120412 "
+            "reason=ValueError result=ERROR",
+        ]
+    expected.append(_autopipe_line("reason=exit_1", "ERROR"))
+    for source in ("GFS", "IFS"):
+        expected += [
+            f"VERDICT: ERROR code=SYSTEMCTL unit={UNIT[source]} reason=exit_1",
+            f"VERDICT: ERROR code=READINESS source={source} cycle=2026120600 reason=RuntimeError",
+            f"VERDICT: ERROR code=READINESS source={source} cycle=2026120412 reason=ValueError",
+        ]
+    expected += [
+        "VERDICT: ERROR code=SYSTEMCTL unit=nhms-node27-autopipe.service reason=exit_1",
+        "VERDICT: breaching=cycle_incomplete:GFS:2026120400,cycle_incomplete:IFS:2026120400",
+        RUNBOOK_LINE,
+    ]
+    assert lines == expected
+
+
+def test_a_stuck_autopipe_tick_mails_once_per_realert_interval_and_clears(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """2.7: the existing dedup rule, the new key."""
+    stuck = FakeSystemctl(autopipe=_running(200))
+    first = {"first_observed_at": "2026-12-06T14:10:00Z", "last_alerted_at": "2026-12-06T14:10:00Z"}
+
+    rc, _ = _run(tmp_path, capsys, now=T0, systemctl=stuck)
+    assert rc == 1
+    assert _state(tmp_path)["breaches"] == {AUTOPIPE_KEY: first}
+
+    rc, lines = _run(tmp_path, capsys, now=T0 + timedelta(minutes=30), systemctl=stuck)
+    assert rc == 0
+    assert _verdict(lines) == [f"VERDICT: OK suppressed={AUTOPIPE_KEY} realert_hours=6", RUNBOOK_LINE]
+    assert _state(tmp_path)["breaches"] == {AUTOPIPE_KEY: first}
+
+    rc, lines = _run(tmp_path, capsys, now=T0 + timedelta(hours=6), systemctl=stuck)
+    assert rc == 1
+    assert _verdict(lines)[0] == f"VERDICT: FAIL breaching={AUTOPIPE_KEY} due={AUTOPIPE_KEY}"
+    assert _state(tmp_path)["breaches"] == {
+        AUTOPIPE_KEY: {"first_observed_at": "2026-12-06T14:10:00Z", "last_alerted_at": "2026-12-06T20:10:00Z"}
+    }
+
+    rc, lines = _run(tmp_path, capsys, now=T0 + timedelta(hours=6, minutes=30), systemctl=FakeSystemctl())
+    assert rc == 0
+    assert _verdict(lines) == ["VERDICT: OK", RUNBOOK_LINE]
+    assert _state(tmp_path)["breaches"] == {}
+
+    rc, _ = _run(tmp_path, capsys, now=T0 + timedelta(hours=7), systemctl=stuck)
+    assert rc == 1
+    assert _state(tmp_path)["breaches"] == {
+        AUTOPIPE_KEY: {"first_observed_at": "2026-12-06T21:10:00Z", "last_alerted_at": "2026-12-06T21:10:00Z"}
+    }
+
+
+def test_the_autopipe_key_and_a_download_key_keep_their_own_clocks(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """2.7: IFS alerted at T, autopipe first seen at T+3 h; at T+6 h only IFS is due."""
+    ifs_only = FakeSystemctl(IFS=_running(345))
+    both = FakeSystemctl(IFS=_running(345), autopipe=_running(200))
+    keys = f"{AUTOPIPE_KEY},run_too_long:IFS"
+
+    rc, _ = _run(tmp_path, capsys, now=T0, systemctl=ifs_only)
+    assert rc == 1
+
+    rc, lines = _run(tmp_path, capsys, now=T0 + timedelta(hours=3), systemctl=both)
+    assert rc == 1
+    assert _verdict(lines)[0] == f"VERDICT: FAIL breaching={keys} due={AUTOPIPE_KEY}"
+
+    rc, lines = _run(tmp_path, capsys, now=T0 + timedelta(hours=6), systemctl=both)
+    assert rc == 1
+    assert _verdict(lines)[0] == f"VERDICT: FAIL breaching={keys} due=run_too_long:IFS"
+    assert _state(tmp_path)["breaches"] == {
+        AUTOPIPE_KEY: {"first_observed_at": "2026-12-06T17:10:00Z", "last_alerted_at": "2026-12-06T17:10:00Z"},
+        "run_too_long:IFS": {"first_observed_at": "2026-12-06T14:10:00Z", "last_alerted_at": "2026-12-06T20:10:00Z"},
+    }
+
+
+def _docstring_constants(tree: ast.Module) -> set[int]:
+    found: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and node.body:
+            head = node.body[0]
+            value = head.value if isinstance(head, ast.Expr) else None
+            if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                found.add(id(value))
+    return found
+
+
+def test_the_autopipe_unit_name_is_spelled_once_outside_comments_and_docstrings() -> None:
+    """2.8: one constant holds the unit's name; no second spelling in code."""
+    tree = ast.parse(_SCRIPT_PATH.read_text(encoding="utf-8"))
+    docstrings = _docstring_constants(tree)
+    texts = [
+        node.value
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docstrings
+    ]
+
+    assert sum(text.count("nhms-node27-autopipe.service") for text in texts) == 1
+    assert sum(text.count("autopipe.service") for text in texts) == 1
+
+
+def test_the_probe_units_time_budget_holds_three_show_calls_control() -> None:
+    """2.8 control: TimeoutStartSec (read from the unit) >= 3 x the show bound + 20 s for the readiness reads."""
+    directives = [line for lines in _sections(_SERVICE_PATH).values() for line in lines]
+    values = [line.split("=", 1)[1] for line in directives if line.startswith("TimeoutStartSec=")]
+
+    assert len(values) == 1
+    assert int(values[0]) >= 3 * alert.SYSTEMCTL_TIMEOUT_SECONDS + 20

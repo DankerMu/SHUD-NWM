@@ -12,6 +12,13 @@
 停摆照样无声。`nhms-node27-download-health-alert.timer`（每 30 分钟，`:10` / `:40`，
 `scripts/node27_download_health_alert.py`）补的就是这个探测器。
 
+autopipe 是同一种几何（#3557）：`nhms-node27-autopipe.service` 也是不带启动超时的 oneshot，并且
+有意不挂 `OnFailure=`（#2529：瞬时 rc=1 的 tick 不值得每次发信）。一个 tick 卡住就一直是
+`activating`，timer 之后的触发都不起作用，publish / coverage / MVT 一起静默停住；§10 前沿车道要到
+停摆阈值（生产 48 h）才响，§13 解析车道的被观察集靠 autopipe 的 tick 续期、约 6 h 后反而变空。
+所以本探针每趟也查 autopipe unit。脚本、unit、状态路径和 capability 的名字仍叫 download-health，
+那是历史名，范围已包含 autopipe。
+
 探针只读：只执行 `systemctl --user show`，不改任何 unit 的状态；不在 object-store 根下写任何东西；
 不连数据库；自己没有发信代码。它唯一写的是自己的状态文件（连同旁边的锁文件 `<path>.lock` 和原子替换
 用的临时文件）。
@@ -37,7 +44,13 @@
   `NODE27_DOWNLOAD_CONTINUITY_START_TIME` 就用它；否则是 runner 的最新允许 cycle 往前
   `NODE27_DOWNLOAD_CONTINUITY_LOOKBACK_DAYS`（默认 14 天）之内、该源**已有 manifest 文件**的最老
   cycle；两者都没有时只查到期 cycle。到期 cycle 无论窗口起点在哪都查。
-- **看不见 ≠ 正常**：`systemctl` 失败 / 超时 / 返回不可用的结果、下载 unit 未加载
+- **autopipe 运行过久 `run_too_long:autopipe`**（#3557）：规则与 (A) 相同，对象是
+  `nhms-node27-autopipe.service`，上限是单独的旋钮（默认 180 分钟）。每趟都查，与
+  `NHMS_DOWNLOAD_HEALTH_SOURCES` 配了哪些源无关。unit 为 `inactive` 或 `failed` 时通过——失败的
+  tick 归 §13。上限量的是**一个 tick**：2026-11-13 … 12-07（日志轮转所及的 25 天）共 2789 个
+  tick，全部 rc=0，最长 5394 秒（89.9 分钟），p99 2986 秒，没有一个达到 90 分钟；180 分钟是最长
+  健康 tick 的两倍，owner 2026-12-07 定。
+- **看不见 ≠ 正常**：`systemctl` 失败 / 超时 / 返回不可用的结果、下载 unit 或 autopipe unit 未加载
   （`LoadState` 不是 `loaded`）、配置或下载 env 文件读不成、就绪判定抛异常、状态文件损坏或写不了
   ——一律**退 2**，不报 OK，状态文件不动。
 
@@ -73,12 +86,20 @@ download-health: source=IFS check=run state=activating run_minutes=345 max_minut
 download-health: source=IFS check=cycle cycle=2026120600 deadline_hours=12 readiness=missing reason=manifest_not_found result=BREACH
 download-health: source=GFS check=run state=inactive result=ok
 download-health: source=GFS check=cycle cycle=2026120612 deadline_hours=10 readiness=ready result=ok
+download-health: unit=autopipe check=run state=inactive result=ok
 VERDICT: FAIL breaching=run_too_long:IFS,cycle_incomplete:IFS:2026120600 due=run_too_long:IFS,cycle_incomplete:IFS:2026120600
 VERDICT: runbook=docs/runbooks/production-ops/download-health-alert.md
 ```
 
 - `breaching=` 是当前全部 breach，`due=` 是本次触发发信的那些（其余在重告间隔内）。每个列表
-  最多列 8 个 key，多出的写成末尾一项 `+<n>`；全部 key 在状态文件里。
+  最多列 8 个 key，多出的写成末尾一项 `+<n>`；全部 key 在状态文件里。`run_too_long:autopipe`
+  在每个列表里都排第一个，不会被挤进 `+<n>`。
+- 每份报告有一行 autopipe（#3557）。没问题时它排在各源之后、`VERDICT` 块之前；breach 或出错时
+  与其它出问题的检查一起排在前面：
+
+  ```text
+  download-health: unit=autopipe check=run state=activating run_minutes=200 max_minutes=180 result=BREACH
+  ```
 - 某个源查了更老的 cycle 时，它的 cycle 行后面多一行汇总（没有更老的 cycle 可查时没有这一行）：
 
   ```text
@@ -100,6 +121,7 @@ VERDICT: runbook=docs/runbooks/production-ops/download-health-alert.md
   download-health: source=GFS check=cycle cycle=2026120612 deadline_hours=10 readiness=ready result=ok
   download-health: source=IFS check=run state=activating run_minutes=345 max_minutes=90 result=BREACH
   download-health: source=IFS check=cycle cycle=2026120612 deadline_hours=12 readiness=ready result=ok
+  download-health: unit=autopipe check=run state=inactive result=ok
   VERDICT: ERROR code=SYSTEMCTL unit=nhms-node27-download@GFS.service reason=load_state:not-found
   VERDICT: breaching=run_too_long:IFS
   VERDICT: runbook=docs/runbooks/production-ops/download-health-alert.md
@@ -139,6 +161,32 @@ raw 目录用的是存储名：GFS 是小写 `raw/gfs/`，IFS 是大写 `raw/IFS
 - 日志长时间没有新行、raw 目录没有新文件 → 卡死。**重启下载 unit 是生产动作，先得到 owner 的
   放行**；本探针不做任何自愈。记下 `InactiveExitTimestamp` 与日志最后几行
   再处理。
+
+**`run_too_long:autopipe`**——一个 autopipe tick 已经跑了至少上限那么久。先分清"卡死"还是
+"长 tick 在走"：
+
+```bash
+systemctl --user show nhms-node27-autopipe.service -p ActiveState,SubState,InactiveExitTimestamp --no-pager
+tail -n 5 /home/nwm/autopipe-logs/autopipe.log
+pgrep -af 'node27_autopipe_cron|node27_autopipeline|node27_refresh_coverage|node27_mvt_prewarm'
+ps -o pid,etime,time,stat,args -p <上一条给出的 python 进程号>
+```
+
+- **日志不动不等于卡死**：wrapper 在 tick 开始写 `autopipe: start`；ingest 阶段中途不打进度，
+  只在结束时写 `phase=ingest elapsed_sec=…`；coverage 和 MVT 两个阶段开始、结束各写一行
+  （`coverage backstop (…)` / `national MVT prewarm (…)` 是**开始**，`phase=<name> elapsed_sec=…`
+  是结束）；最后是 `done rc=…`。所以最后一行说的是"正在哪个阶段"，一个健康的长 tick 也可以几十
+  分钟没有新行。看进程：隔一分钟再跑一次 `ps`，`TIME`（累计 CPU）在涨，或 §9.2 的 `pg_stat_activity`
+  里 ingest 角色的语句在换 → 长 tick 在走（停机后的追赶、首次 seed）。不用动，结束后 key 自动
+  清除。事先知道要做大追赶时，可以把 §14.4 的 autopipe 上限临时调高，做完调回。
+- 进程在，但 CPU 时间不涨、状态长期是 `D`（不可中断睡眠，多半卡在 NFS 上），或数据库里同一条
+  语句一直在等锁 → 卡死。这期间 timer 的后续触发都不起作用，publish / coverage / MVT 不再更新。
+  **杀进程、重启 autopipe unit 都是生产动作，先得到 owner 的放行**；本探针不做任何自愈。先记下
+  `InactiveExitTimestamp`、日志最后几行和进程树再处理。
+- 进程已经不在而 unit 仍是运行态：记下 `systemctl --user status nhms-node27-autopipe.service`
+  的输出，同样先放行再动。
+- 这封信每个重告间隔（默认 6 h）至多一封，tick 结束即清除。§10 前沿车道和 §13 解析车道对卡死的
+  tick 要么晚得多、要么看不到（见本页开头），不必等它们。
 
 **`cycle_incomplete:<SRC>:<cycle>`**——这个 cycle（到期 cycle，或窗口里更老的 cycle）的原始数据没齐：
 
@@ -185,7 +233,7 @@ tail -n 60 /home/nwm/node27-download-logs/download-<gfs|ifs>.log
 
 | code | 含义 | 先看 |
 |---|---|---|
-| `SYSTEMCTL` | `systemctl --user show` 失败 / 超时 / unit 未加载 / 返回的状态或时间戳不可用 / 输出不是 UTF-8（`reason=undecodable_output`） | `systemctl --user status nhms-node27-download@<SRC>.service`；user manager 是否在（`loginctl show-user nwm -p Linger`） |
+| `SYSTEMCTL` | `systemctl --user show` 失败 / 超时 / unit 未加载 / 返回的状态或时间戳不可用 / 输出不是 UTF-8（`reason=undecodable_output`）。`unit=` 点名是哪个 unit：下载 unit 或 `nhms-node27-autopipe.service` | `systemctl --user status <报告里的 unit>`；user manager 是否在（`loginctl show-user nwm -p Linger`）。autopipe unit 未加载（`reason=load_state:not-found`）时每个 tick 一封信：autopipe 没装等于展示面不再更新，本身就要处理 |
 | `DOWNLOAD_ENV` | 下载 env 文件不存在，或需要的 key 缺失 / 重复 / 形状不规范（`reason=missing_or_empty` / `assigned_twice` / `not_a_plain_assignment` / `value_shape`，带 `line=<行号>`） | 报告里点名的 key。探针只认从行首开始的 `KEY=value`，值只能由字母、数字和 `_ . / : , @ % + -` 组成；带引号、`export`、行首空白、`$` 的写法一律拒绝（shell 与探针可能读出不同的值） |
 | `CONFIG` | 报告里点名的 key 取值非法：探针自己的旋钮（§14.4）；下载 env 文件里的 `NHMS_NODE27_DOWNLOAD_ALLOWED_CYCLE_HOURS_UTC`（`reason=not_utc_hours`）或 `NODE27_DOWNLOAD_CYCLE_DELAY_HOURS[_<SRC>]`（`reason=not_hours_in_0_72`）、`NODE27_DOWNLOAD_CONTINUITY_LOOKBACK_DAYS`（`reason=not_days_in_0_90`，只在没设起点时读）或 `NODE27_DOWNLOAD_CONTINUITY_START_TIME`（`reason=not_a_cycle_time`；`reason=parser:<异常类名>` 是解析模块导入失败，按 `READINESS` 行查部署 checkout）；或某个源的期限不晚于 runner 的启动延迟（`reason=deadline_not_after_delay`，那样 (B) 每个 cycle 都会响） | 看 `key=` 属于哪个文件再改：探针旋钮见 §14.4，后两类改的是下载 env 文件或期限 |
 | `STATE` | 状态文件损坏、锁文件打不开或打不上时间戳（`reason=lock:<异常类名>`）、状态写失败 | 状态文件不会被自动重建：看过内容后手工移走，下一趟从空状态开始（当前 breach 会重发一次） |
@@ -200,6 +248,7 @@ tail -n 60 /home/nwm/node27-download-logs/download-<gfs|ifs>.log
 | env | 默认 | 约束 |
 |---|---|---|
 | `NHMS_DOWNLOAD_HEALTH_RUN_MAX_MINUTES`、`…_GFS` / `…_IFS` | 90 | 有限数，≥ 0，≤ 4320（72 h；超出 → `CONFIG reason=out_of_range`）；按源的 key 优先。0 = 任何运行中的 unit 都 breach（仅手跑 receipt 用） |
+| `NHMS_DOWNLOAD_HEALTH_AUTOPIPE_RUN_MAX_MINUTES` | 180 | 有限数，≥ 0，≤ 4320；只管 autopipe unit，下载的上限不影响它，反之亦然。没有关掉这项检查的开关，也没有改 unit 名的旋钮 |
 | `NHMS_DOWNLOAD_HEALTH_CYCLE_DEADLINE_HOURS_GFS` / `_IFS` | 10 / 12 | 有限数，> 0，≤ 72；必须晚于 runner 对该源的启动延迟 |
 | `NHMS_DOWNLOAD_HEALTH_REALERT_HOURS` | 6 | 有限数，> 0 |
 | `NHMS_DOWNLOAD_HEALTH_SOURCES` | `GFS,IFS` | 只能是 `GFS`、`IFS`，至少一个 |
@@ -231,6 +280,8 @@ NHMS_DOWNLOAD_HEALTH_STATE_PATH=/home/nwm/tmp/dlh-receipt/state.json \
 ```
 
 预期 `VERDICT: OK`、`rc=0`（有下载正在进行且已超过上限、或到期 cycle 确实未齐时，按 §14.3 读）。
+报告里有一行 `unit=autopipe check=run`：两个 tick 之间是 `state=inactive`，正赶上 tick 在跑时是
+`state=activating run_minutes=<n> max_minutes=180 result=ok`。
 手跑不经过 unit，不触发 handler，不发信。确认无误后安装并启用：
 
 ```bash

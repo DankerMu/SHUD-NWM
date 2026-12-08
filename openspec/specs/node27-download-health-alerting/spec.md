@@ -2,10 +2,11 @@
 
 ## Purpose
 Define the node-27 download health alert: a read-only, timer-driven probe that reports, per download source, a
-raw download unit that has been running past a configured maximum and a raw cycle that is past its deadline and
-not ready by the scheduler's raw-manifest readiness rule. It signals through a non-zero exit that the existing
-unit-failure handler mails, never reports OK for what it could not see, deduplicates per breach, and takes only
-the non-secret keys it needs from the download role's environment file.
+raw download unit that has been running past a configured maximum and a raw cycle of the download runner's
+continuity window that is past its deadline and not ready by the scheduler's raw-manifest readiness rule, and,
+on every pass, an autopipe unit that has been running past its own maximum. It signals through a non-zero exit
+that the existing unit-failure handler mails, never reports OK for what it could not see, deduplicates per
+breach, and takes only the non-secret keys it needs from the download role's environment file.
 
 ## Requirements
 
@@ -14,6 +15,8 @@ the non-secret keys it needs from the download role's environment file.
 A read-only probe on node-27 SHALL check, for each configured download source (GFS, IFS), (A) whether the source's download unit has been in a running state for at least a configured maximum (default 90 minutes), whatever the reason for the long run, and (B) whether the newest raw cycle whose deadline has passed — cycle time plus a per-source number of hours, default 10 for GFS and 12 for IFS — and every older allowed cycle of the download runner's continuity window for that source are ready by the same raw-manifest readiness rule the scheduler and the download runner use. Either condition is a breach, and each cycle that is not ready is a breach of its own. A unit that is inactive or failed is not a breach of (A). The probe SHALL signal a breach by a non-zero exit so that the existing unit-failure handler mails its report, and the report SHALL end with a verdict block that names the breaches.
 
 The window SHALL begin where the runner's begins for a pass over that one source: at the configured continuity start time when one is set, otherwise at the oldest allowed cycle that has a raw manifest file for the source within the runner's continuity lookback before the runner's latest allowed cycle; when neither exists, only the newest cycle whose deadline has passed SHALL be checked. That newest cycle SHALL be checked whatever the window's begin. The report SHALL stay within its line bound however many cycles are not ready: one line per source SHALL summarise the older cycles (how many were checked, how many are not ready, the oldest and the newest of those), and the verdict block SHALL name a bounded number of breaches and count the rest.
+
+The probe SHALL also check, on every pass and whatever sources are configured, whether the autopipe unit (`nhms-node27-autopipe.service`) has been in a running state for at least its own configured maximum (default 180 minutes), by the same rule as (A): whatever the reason for the long run, and an inactive or failed unit is not a breach. That breach SHALL have a key of its own, SHALL be deduplicated like the others, SHALL be named first in the verdict block so that the bound on named breaches never hides it, and its line of the report SHALL name the unit, the run time and the maximum. An autopipe unit whose state cannot be determined is a case of the next requirement, not OK.
 
 The probe SHALL NOT change the state of any unit, SHALL NOT write under the object-store root, and SHALL NOT open a database connection.
 
@@ -57,7 +60,7 @@ The probe SHALL NOT change the state of any unit, SHALL NOT write under the obje
 
 - **GIVEN** the probe's source and a recording stand-in for `systemctl`
 - **WHEN** the probe runs
-- **THEN** the only `systemctl` invocations are `--user show` of the download units, and the source contains no unit-changing verb
+- **THEN** the only `systemctl` invocations are `--user show` of the download units and of the autopipe unit, and the source contains no unit-changing verb
 
 #### Scenario: Older cycle in the runner's window still incomplete
 
@@ -82,6 +85,24 @@ The probe SHALL NOT change the state of any unit, SHALL NOT write under the obje
 - **GIVEN** a window in which every older cycle of both sources is not ready
 - **WHEN** the probe runs
 - **THEN** the report stays within its line bound and ends with the verdict block, the verdict names a bounded number of breaches and counts the rest, and the state file holds one entry per cycle
+
+#### Scenario: Autopipe unit stuck in a running state
+
+- **GIVEN** the autopipe unit has been `activating` for 200 minutes, its maximum is 180, both download units are inactive and every checked raw cycle is ready
+- **WHEN** the probe runs
+- **THEN** it exits non-zero within that one pass, the report names the autopipe unit, the run time and the maximum, marks both sources as ok, and the verdict names the autopipe breach
+
+#### Scenario: Autopipe tick within the maximum
+
+- **GIVEN** the autopipe unit is inactive, failed, or has been running for less than its maximum
+- **WHEN** the probe runs
+- **THEN** that check passes and the report has one line for the autopipe unit
+
+#### Scenario: Autopipe unit cannot be seen
+
+- **GIVEN** `systemctl show` for the autopipe unit fails, times out, or answers `LoadState=not-found`
+- **WHEN** the probe runs
+- **THEN** it exits with the error code, the verdict names the autopipe unit, the checks of the sources are still listed, and the state file is unchanged
 
 ### Requirement: The download health probe SHALL never report OK for what it could not see
 

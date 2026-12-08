@@ -11,7 +11,9 @@ statement timeout），**全程无人知道**：autopipe unit 没挂 `OnFailure=
 §11 覆盖车道阈值以天计，都构造性够不着小时级的解析失败；重试无上限、无计数。那一次三趟 tick
 内自愈；真正要抓的是**不自愈**的那一次（#1781：永久 rc=1，靠人工 grep 才发现）。
 `nhms-node27-parse-failure-residency-alert.timer`（每 30 分钟，`:15`/`:45`，
-`scripts/node27_parse_failure_residency_alert.py`）补的就是这个探测器。根因判别 receipt 见
+`scripts/node27_parse_failure_residency_alert.py`）补的就是这个探测器。本车道看的是 tick 结束后留下的
+失败行；一个**卡住不结束**的 tick 不续期 `updated_at`，被观察集约一个存活界后变空，本车道不会
+因为卡死而响——那种情况由 §14（[`download-health-alert.md`](download-health-alert.md)，#3557）报。根因判别 receipt 见
 [`../receipts/2026-09-23-issue-2529-parse-timeout-root-cause/README.md`](../receipts/2026-09-23-issue-2529-parse-timeout-root-cause/README.md)。
 
 ### 13.1 判据（驻留型，不看单 tick 的 rc）
