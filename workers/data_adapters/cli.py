@@ -1,13 +1,15 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
+import logging
 import sys
-from collections.abc import Mapping, Sequence
-from typing import Any
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from typing import Any, TextIO
 
 from packages.common.contracts.time_normalization import parse_cycle_time
-from packages.common.redaction import redact_payload
+from packages.common.redaction import redact_payload, redact_text
 
 from .era5_adapter import ERA5Adapter, parse_area
 from .gfs_adapter import GFSAdapter
@@ -31,7 +33,7 @@ def _download(source_id: str, cycle_time: str) -> dict[str, object]:
         detail = ""
         if failure is not None:
             detail = f": {failure.error_code or 'UNKNOWN'} {failure.error_message or ''}".rstrip()
-        print(f"Download failed for {source_id} {cycle_time}{detail}", file=sys.stderr)
+        print(redact_text(f"Download failed for {source_id} {cycle_time}{detail}"), file=sys.stderr)
         raise SystemExit(1)
     # #3561: files fetched in this pass per delivering backend; results repeat per manifest entry, so count keys.
     delivered_keys: dict[str, set[str]] = {}
@@ -56,7 +58,7 @@ def _download_era5(cycle_date: str, area: str | None = None) -> dict[str, object
         detail = ""
         if failure is not None:
             detail = f": {failure.error_code or 'UNKNOWN'} {failure.error_message or ''}".rstrip()
-        print(f"Download failed for ERA5 {cycle_date}{detail}", file=sys.stderr)
+        print(redact_text(f"Download failed for ERA5 {cycle_date}{detail}"), file=sys.stderr)
         raise SystemExit(1)
     return {
         "status": result.status,
@@ -97,9 +99,9 @@ def _download_ifs(cycle_time: str) -> dict[str, object]:
             }
         )
         if status == "probe_failed":
-            print(f"IFS availability probe failed for {cycle_time}", file=sys.stderr)
+            print(redact_text(f"IFS availability probe failed for {cycle_time}"), file=sys.stderr)
         else:
-            print(f"IFS data not yet available for {cycle_time}", file=sys.stderr)
+            print(redact_text(f"IFS data not yet available for {cycle_time}"), file=sys.stderr)
         print(json.dumps(result, sort_keys=True))
         raise SystemExit(1)
     manifest = adapter.build_manifest(parsed_cycle_time)
@@ -113,7 +115,7 @@ def _download_ifs(cycle_time: str) -> dict[str, object]:
         elif verification is not None and verification.failures:
             first_failure = verification.failures[0]
             detail = f": {first_failure.error_code} {first_failure.error_message}".rstrip()
-        print(f"Download failed for IFS {cycle_time}{detail}", file=sys.stderr)
+        print(redact_text(f"Download failed for IFS {cycle_time}{detail}"), file=sys.stderr)
         raise SystemExit(1)
     # #3553: files fetched in this pass per delivering mirror; results repeat per manifest entry, so count keys.
     delivered_keys: dict[str, set[str]] = {}
@@ -274,28 +276,79 @@ def _argparse_ifs_main(argv: Sequence[str] | None = None) -> int:
     return 2
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+LOGGER = logging.getLogger(__name__)
+_HANDLE_ERROR_LINE = "Logging error: a record could not be formatted or written; its text is withheld.\n"
+_Entry = Callable[[Sequence[str] | None], int]
+
+
+class _RedactingFormatter(logging.Formatter):
+    """#3547: message, exception chain and stack text leave through ``redact_text`` in one pass.
+
+    The record is not written to beyond what the standard formatter caches (``exc_text`` stays raw), so
+    other handlers of the same record see the original.
+    """
+
+    def format(self, record: logging.LogRecord) -> str:
+        return redact_text(super().format(record))
+
+
+class _RedactingStderrHandler(logging.StreamHandler):
+    """WARNING and above to the ``sys.stderr`` of the moment (resolved per write, like ``logging.lastResort``)."""
+
+    def __init__(self) -> None:
+        logging.Handler.__init__(self, logging.WARNING)
+        self.setFormatter(_RedactingFormatter("%(message)s"))
+
+    @property
+    def stream(self) -> TextIO:  # type: ignore[override]
+        return sys.stderr
+
+    def handleError(self, record: logging.LogRecord) -> None:
+        # The standard handleError prints the record's raw message and arguments; this line carries neither.
+        try:
+            sys.stderr.write(_HANDLE_ERROR_LINE)
+        except (AttributeError, OSError, ValueError):
+            pass
+
+
+@contextlib.contextmanager
+def _redacted_stderr_logging() -> Iterator[None]:
+    """Put the redacting handler on root for one command unless one is there; remove only what was put."""
+    root = logging.getLogger()
+    if any(isinstance(handler, _RedactingStderrHandler) for handler in root.handlers):
+        yield
+        return
+    handler = _RedactingStderrHandler()
+    root.addHandler(handler)
     try:
-        import click  # noqa: F401
-    except ImportError:
-        return _argparse_main(argv)
-    return _click_main(argv)
+        yield
+    finally:
+        root.removeHandler(handler)
+
+
+def _run_entry(click_entry: _Entry, argparse_entry: _Entry, argv: Sequence[str] | None) -> int:
+    with _redacted_stderr_logging():
+        try:
+            try:
+                import click  # noqa: F401
+            except ImportError:
+                return argparse_entry(argv)
+            return click_entry(argv)
+        except Exception:
+            LOGGER.error("Unhandled error in the download command", exc_info=True)
+            return 1
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    return _run_entry(_click_main, _argparse_main, argv)
 
 
 def era5_main(argv: Sequence[str] | None = None) -> int:
-    try:
-        import click  # noqa: F401
-    except ImportError:
-        return _argparse_era5_main(argv)
-    return _click_era5_main(argv)
+    return _run_entry(_click_era5_main, _argparse_era5_main, argv)
 
 
 def ifs_main(argv: Sequence[str] | None = None) -> int:
-    try:
-        import click  # noqa: F401
-    except ImportError:
-        return _argparse_ifs_main(argv)
-    return _click_ifs_main(argv)
+    return _run_entry(_click_ifs_main, _argparse_ifs_main, argv)
 
 
 if __name__ == "__main__":
