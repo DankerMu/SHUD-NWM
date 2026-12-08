@@ -1441,3 +1441,149 @@ def test_request_target_step_is_linear_on_long_backslash_query_key() -> None:
 def test_full_url_output_is_unchanged_by_request_target_step(raw: str, expected: str) -> None:
     assert redact_text(raw) == expected
     assert redact_text(f"url: {raw} (Caused by X)") == f"url: {expected} (Caused by X)"
+
+
+# #3556: the URL step of `redact_text` is linear in the longest run of `[A-Za-z0-9+.-]`
+# and its output is byte-identical to the unanchored pattern it replaced, kept here as
+# the oracle. The oracle is quadratic: feed it short inputs only.
+_OLD_URL_PATTERN = r"(?:(?:[A-Za-z][A-Za-z0-9+.-]*)://|//)[^\s\"'<>]+"
+_FAKE_URL = "https://u:p@h.invalid/x?sig=FAKESIG0000"
+
+
+@pytest.mark.parametrize(
+    ("unit", "full_repetitions", "small_repetitions", "suffix", "expected_suffix"),
+    [
+        pytest.param("a", 100_000, 25_000, "", "", id="letter-run"),
+        pytest.param("a.", 50_000, 12_500, "", "", id="letter-dot-run"),
+        pytest.param("0123456789abcdef", 6_250, 1_562, "", "", id="hex-run"),
+        pytest.param("a", 100_000, 25_000, f" see {_FAKE_URL}", " see https://h.invalid/x", id="run-and-real-url"),
+    ],
+)
+def test_url_step_is_linear_on_long_scheme_character_run(
+    unit: str, full_repetitions: int, small_repetitions: int, suffix: str, expected_suffix: str
+) -> None:
+    from time import perf_counter
+
+    raw = unit * full_repetitions + suffix
+    started = perf_counter()
+    redacted = redact_text(raw)
+    elapsed = perf_counter() - started
+
+    assert elapsed < 2.0
+    assert redacted == unit * full_repetitions + expected_suffix
+    assert "u:p@" not in redacted
+    assert "sig=" not in redacted
+    assert "FAKESIG0000" not in redacted
+    small = _best_of_three_seconds(unit * small_repetitions + suffix)
+    large = _best_of_three_seconds(unit * (4 * small_repetitions) + suffix)
+    assert large < 8 * small, (small, large)
+
+
+def _old_url_step(raw: str) -> str:
+    import re
+
+    old_url_re = re.compile(_OLD_URL_PATTERN, re.IGNORECASE)
+    redacted = redaction.SURROGATE_RE.sub("\ufffd", raw)
+    return old_url_re.sub(lambda match: redaction._redact_url(match.group(0)), redacted)
+
+
+def _old_redact_text(raw: str) -> str:
+    # Repeats the step order of `redact_text` on purpose: a step added there makes the differential
+    # tests fail until it is added here as well.
+    redacted = _old_url_step(raw)
+    redacted = redaction._redact_authorization_schemes(redacted)
+    redacted = redaction._redact_sensitive_assignments(redacted)
+    return redaction.REQUEST_TARGET_RE.sub(lambda match: redaction._redact_request_target(match.group(0)), redacted)
+
+
+def _spy_on_url_step_output(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Record the text `redact_text` hands from its URL step to the next step."""
+    import sys
+
+    original = redaction._redact_authorization_schemes
+    seen: list[str] = []
+
+    def spy(value: str) -> str:
+        if sys._getframe(1).f_code is redaction.redact_text.__code__:
+            seen.append(value)
+        return original(value)
+
+    monkeypatch.setattr(redaction, "_redact_authorization_schemes", spy)
+    return seen
+
+
+def _assert_same_as_old_pattern(raw: str, seen: list[str]) -> None:
+    seen.clear()
+    redacted = redact_text(raw)
+    assert seen == [_old_url_step(raw)], raw
+    assert redacted == _old_redact_text(raw), raw
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        pytest.param("1http://u:p@h/x?sig=S", id="digit-before-scheme"),
+        pytest.param(".https://u:p@h/x?sig=S", id="dot-before-scheme"),
+        pytest.param("-http://u:p@h/x?sig=S", id="dash-before-scheme"),
+        pytest.param("+ftp://u:p@h/x?sig=S", id="plus-before-scheme"),
+        pytest.param("2026.https://u:p@h/x?sig=S", id="year-dot-before-scheme"),
+        pytest.param("a//b?token=T", id="slashes-inside-sentence"),
+        pytest.param("//h/p?sig=S", id="bare-slashes"),
+        pytest.param("s3://bucket/key?X-Amz-Signature=S", id="s3-signature"),
+        pytest.param("a.b://u:p@h/p", id="dotted-scheme"),
+        pytest.param("123://x", id="digit-only-scheme"),
+        pytest.param("+-hZ://sa", id="mixed-case-scheme-after-sign"),
+        pytest.param("?t''19s://Z::>>-", id="digit-run-scheme-without-host"),
+        pytest.param("1HTTP://u:p@h/x?sig=S", id="upper-case-scheme-after-digit"),
+        pytest.param("1http://u:p@h:notaport/x?sig=S", id="bad-port-after-digit"),
+        pytest.param("HTTPS://U:P@H.invalid/x?sig=S", id="upper-case-scheme"),
+        pytest.param("HtTp://u:p@h/x?sig=S", id="mixed-case-scheme"),
+        pytest.param("\u017fttp://u:p@h/x?sig=S", id="long-s-starts-scheme"),
+        pytest.param("\u017fhttp://u:p@h/x?sig=S", id="long-s-before-scheme"),
+        pytest.param("1\u212attp://u:p@h/x?sig=S", id="kelvin-after-digit"),
+        pytest.param("\u0131http://u:p@h/x?sig=S", id="dotless-i-before-scheme"),
+        pytest.param("\u00e9http://u:p@h/x?sig=S", id="non-folding-letter-before-scheme"),
+        pytest.param("\ud800http://u:p@h/x?sig=S", id="surrogate-before-scheme"),
+        pytest.param("http:// x http:///x", id="scheme-then-stop"),
+        pytest.param("a:http://h/x?sig=S", id="colon-before-scheme"),
+        pytest.param("see https://u:p@h/x?sig=S and //h2/p?token=T", id="two-urls"),
+        pytest.param("\"http://u:p@h/x?sig=S\" <ftp://u:p@h/y?t=1>", id="quoted-and-bracketed"),
+        pytest.param("x+y://u:p@h/x?sig=S", id="plus-inside-scheme"),
+    ],
+)
+def test_url_step_output_matches_unanchored_pattern(monkeypatch: pytest.MonkeyPatch, raw: str) -> None:
+    seen = _spy_on_url_step_output(monkeypatch)
+    _assert_same_as_old_pattern(raw, seen)
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        pytest.param("+-hZ://sa", "+-hz://sa", id="mixed-case-scheme-after-sign"),
+        pytest.param("1http://u:p@h/x?sig=S", "1http://h/x", id="digit-before-scheme"),
+        pytest.param("1http://u:p@h:notaport/x?sig=S", f"1{REDACTION_MARKER}", id="bad-port-after-digit"),
+        pytest.param("?t''19s://Z::>>-", f"?t''19{REDACTION_MARKER}>>-", id="digit-run-scheme-without-host"),
+    ],
+)
+def test_url_step_keeps_non_letter_prefix_before_scheme(raw: str, expected: str) -> None:
+    assert redact_text(raw) == expected
+
+
+def test_url_step_matches_unanchored_pattern_on_random_short_strings(monkeypatch: pytest.MonkeyPatch) -> None:
+    import random
+
+    atoms = [
+        "://", "//", "http", "HTTP", "HtTp", "s3", "u:p@", "?sig=S", "&token=T", ":bad", "#f",
+        "\u212a", "\u017f", "\u0131", "\u0130", "\u00e9", "\ud800",
+    ]
+    characters = "abhpstzAHPZ0129+.-+.-::://///?&=@ '\"<>"
+    rng = random.Random(3556)
+    seen = _spy_on_url_step_output(monkeypatch)
+    changed = 0
+    for _case in range(50_000):
+        raw = "".join(
+            rng.choice(atoms) if rng.random() < 0.4 else rng.choice(characters) for _piece in range(rng.randint(1, 10))
+        )
+        _assert_same_as_old_pattern(raw, seen)
+        changed += seen[0] != redaction.SURROGATE_RE.sub("\ufffd", raw)
+    assert changed > 5_000, changed
