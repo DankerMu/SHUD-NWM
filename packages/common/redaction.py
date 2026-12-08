@@ -88,9 +88,11 @@ AUTHORIZATION_KEY_RE = re.compile(
 LIBPQ_PASSWORD_PREFIX_RE = re.compile(
     r"(?<!\S)(?:password|sslpassword)\s*=\s*", re.IGNORECASE
 )
+# No re.IGNORECASE (#3588): under it the four letters that case-fold onto ASCII (U+017F, U+212A,
+# U+0131, U+0130) match `[A-Za-z]`, `urlsplit` rejects them as scheme characters and the userinfo is
+# kept. No re.ASCII either: `\s` must stay Unicode-aware.
 URL_RE = re.compile(
-    r"(?<![A-Za-z0-9+.-])(?P<pre>[0-9+.-]*)(?P<url>[A-Za-z][A-Za-z0-9+.-]*://[^\s\"'<>]+)|(?P<url2>//[^\s\"'<>]+)",
-    re.IGNORECASE,
+    r"(?<![A-Za-z0-9+.-])(?P<pre>[0-9+.-]*)(?P<url>[A-Za-z][A-Za-z0-9+.-]*://[^\s\"'<>]+)|(?P<url2>//[^\s\"'<>]+)"
 )
 SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
 OPAQUE_UNICODE_ESCAPE_RE = re.compile(r"\\+u([0-9a-fA-F]{4})")
