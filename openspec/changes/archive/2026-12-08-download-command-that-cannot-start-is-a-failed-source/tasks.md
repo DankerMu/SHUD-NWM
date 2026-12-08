@@ -1,0 +1,27 @@
+# Tasks
+
+Fixture level: compact. Risk packs: Error handling; Legacy compatibility.
+
+## 1. Implementation (implementer) — `scripts/node27_download_cycles.py`
+
+- [x] 1.1 `run_source_download`: `except OSError` around the `subprocess.run` call (next to the existing `except subprocess.TimeoutExpired`; `TimeoutExpired` is not an `OSError`) → the `SourceDownloadResult` of proposal rule 1, with `stderr_tail=_bounded_text(str(error))`. Constants `DOWNLOAD_COMMAND_NOT_STARTED = "DOWNLOAD_COMMAND_NOT_STARTED"` and `DOWNLOAD_COMMAND_NOT_STARTED_RC = 127`, named like the #3548 pair. A one-line comment: an `OSError` after the child started lands here too.
+- [x] 1.2 Nothing else: `main`'s loop, the timeout conversion (`int(env.get(…))` stays where it is), `_download_command`, preflight.
+
+## 2. Tests (implementer) — `tests/test_node27_download_cycles.py`, additions only
+
+- [x] 2.1 Through `main` with two sources (`--source GFS --source IFS`, a summary path pre-seeded with stale content), `downloader.subprocess.run` patched to raise `FileNotFoundError` for the GFS command and to succeed for IFS: return code 1; summary status `completed_with_failures`; the GFS detail is `status=failed`, `return_code=127`, `result == {"error_code": "DOWNLOAD_COMMAND_NOT_STARTED", "reason": "FileNotFoundError"}`, `command` = `downloader._download_command("GFS", <cycle>)` computed in the test (not a literal), empty `stdout_tail`; the fake hands every argv it does not recognise to the real `subprocess.run` (the file's existing pattern); the IFS command was called; the summary file is this pass's (the stale content is gone). Red before (the exception propagates).
+- [x] 2.2 The same for `PermissionError` and for `OSError(errno.ENOMEM, …)`: `reason` is the class name (`PermissionError`, `OSError`).
+- [x] 2.3 Redaction and bound, asserted on the dataclass field of a DIRECT `run_source_download` call (not through `as_dict`, which redacts again and would hide a missing `_bounded_text`): the error is `OSError(errno.ENOMEM, f"{url} " + "y" * 5000)` with `url = "https://u:p@host/x?sig=FAKE-SIG-3583"` at the START of the message and the padding after whitespace outside the URL → `result.stderr_tail` contains neither `FAKE-SIG-3583` nor `u:p@`, `len(result.stderr_tail) <= 4096` (the default limit of `_bounded_text`), and it ends with the truncation marker `_bounded_text` writes. And through `main`: neither string appears in the summary file or in what `main` prints.
+- [x] 2.4 A real child process: `run_source_download` called directly with a command whose program does not exist (patch `_download_command` to return `[<tmp_path>/missing-program, …]`, no patch of `subprocess.run`, an explicit minimal `env={"PATH": str(tmp_path)}`) → the failed result of rule 1, no exception, and `result.stderr_tail == str(<the FileNotFoundError the OS raised>)` — i.e. it names the missing program (assert the path is in it and that it is not empty). Deviation from the issue's bullet recorded in the proposal.
+- [x] 2.5 The temporary directory of #3548 is still emptied after a command that could not be started: through `main`, the fake writes a file into `kwargs["env"]["TMPDIR"]` BEFORE raising (the file's existing pattern for the #3548 tests) → afterwards the directory exists and is empty; the environment handed to the command carried `TMPDIR`.
+- [x] 2.6 Controls, unedited and green: the timeout test (`DOWNLOAD_TIMEOUT` / 124), the #3548 tests, every other existing test. A non-`OSError` exception from `subprocess.run` (e.g. `ValueError`) still propagates (new control).
+- [x] 2.7 Mutations, each red and reverted (sha checked): the `except` removed (2.1); `except Exception` instead of `OSError` (2.6's new control); return code 124 or 126 instead of 127 (2.1); the error code misspelt / the timeout's code reused (2.1); `reason` = the message instead of the class name (2.1, 2.2); `stderr_tail=str(error)` without `_bounded_text` (2.3's direct-call assertions); `stderr_tail=""` (2.4's assertion); the pass aborted after the failed source (2.1 "IFS was called"); status `completed` / return code 0 for the pass (2.1).
+
+## 3. Evidence floor
+
+- [x] 3.1 `uv run ruff check --no-cache .` clean; hard gate failing 0; `openspec validate download-command-that-cannot-start-is-a-failed-source --strict --no-interactive` before archive and `openspec validate --specs --strict --no-interactive` after it.
+- [x] 3.2 Local: `tests/test_node27_download_cycles.py`, `tests/test_node27_download_health_alert.py`, every other `tests/test_node27_*.py`, `tests/test_ifs_adapter_read_timeout.py`, the scanner guards and entropy-audit tests.
+- [ ] 3.3 node-27, temporary worktree: the two test files; receipt on the PR and on #3583. No command is made to go missing in production.
+- [ ] 3.4 CI: every shard of Unit Tests (full) green.
+- [x] 3.5 Docs (orchestrator): `docs/runbooks/production-ops/service-bringup.md` §3.1 gains the error code next to `DOWNLOAD_TMPDIR_UNAVAILABLE` (what it means; `reason` is the exception class; what to check: `ls -l` and `head -1` of the console scripts beside the checkout's interpreter — a rebuilt environment leaves an interpreter line naming a missing interpreter, which is `FileNotFoundError` naming the script that does exist —, their executable bit; for `OSError` / `BlockingIOError` the host's memory and process limits); the download health runbook's "command never started" bullet names it too; spec delta; archive in the last push; markdownlint.
+- [ ] 3.6 Deployment is not part of this PR (next pull of the production checkout).

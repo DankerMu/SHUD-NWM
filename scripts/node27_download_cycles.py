@@ -838,6 +838,18 @@ def run_source_download(source: str, cycle_time: str, env: dict[str, str]) -> So
             stdout_tail=_bounded_text(_timeout_output_text(error.stdout)),
             stderr_tail=_bounded_text(_timeout_output_text(error.stderr)),
         )
+    except OSError as error:
+        # #3583: also an OSError raised after the child started (a pipe error while collecting output).
+        return SourceDownloadResult(
+            source=source,
+            cycle_time=cycle_time,
+            status="failed",
+            return_code=DOWNLOAD_COMMAND_NOT_STARTED_RC,
+            command=command,
+            result={"error_code": DOWNLOAD_COMMAND_NOT_STARTED, "reason": type(error).__name__},
+            stdout_tail="",
+            stderr_tail=_bounded_text(str(error)),
+        )
 
     parsed_result: dict[str, Any] | None = None
     for line in reversed(completed.stdout.splitlines()):
@@ -897,6 +909,9 @@ def _download_counts(details: list[dict[str, Any]]) -> dict[str, int]:
 # ``<resolved WORKSPACE_ROOT>/tmp/<source>`` as its TMPDIR, emptied before and after.
 DOWNLOAD_TMPDIR_UNAVAILABLE = "DOWNLOAD_TMPDIR_UNAVAILABLE"
 DOWNLOAD_TMPDIR_UNAVAILABLE_RC = 126
+# #3583: a command that cannot be started (missing, not executable, the fork refused) fails its source.
+DOWNLOAD_COMMAND_NOT_STARTED = "DOWNLOAD_COMMAND_NOT_STARTED"
+DOWNLOAD_COMMAND_NOT_STARTED_RC = 127
 
 
 def _empty_source_tmp_dir(workspace_root: Path, source: str) -> Path:

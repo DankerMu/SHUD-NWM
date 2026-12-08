@@ -216,9 +216,11 @@ tail -n 60 /home/nwm/node27-download-logs/download-<gfs|ifs>.log
   - aws 的 503 本身不用处置：下载路径被限流一次后，在冷却期内（`IFS_SOURCE_COOLDOWN_SECONDS`，缺省 1800 s）
     不再问它，每条命令多花的只是几次立即返回的请求。连续多个 cycle 都是 `RATE_LIMITED` 且列表含 aws 以外的
     镜像时，才按限流排查。
-- 上面两种情况都可能是命令根本没启动：下载日志里每趟的明细都是 `DOWNLOAD_TMPDIR_UNAVAILABLE`
-  （`return_code: 126`）时，runner 准备不出该 source 的临时目录——新 cycle 从一开始就这样时连 manifest
-  都不会写出。处置见 `service-bringup.md` §3.1。
+- 上面两种情况都可能是命令根本没启动——新 cycle 从一开始就这样时连 manifest 都不会写出。下载日志里每趟的
+  明细是下面两种之一，处置都见 `service-bringup.md` §3.1：
+  - `DOWNLOAD_TMPDIR_UNAVAILABLE`（`return_code: 126`）：runner 准备不出该 source 的临时目录。
+  - `DOWNLOAD_COMMAND_NOT_STARTED`（`return_code: 127`，#3583）：命令本身起不来（脚本或它的解释器缺失、
+    没有可执行位、主机起不了新进程）。
 - object-store 根不存在 / 不可读：两个源会同时 breach，先查 NFS 挂载（`findmnt -T /home/ghdc/nwm/object-store`）。
 - **runner 本来就不会去下到期 cycle 的三种情况**，(B) 会照样发信，属预期：
   1. 用 `NODE27_DOWNLOAD_CYCLE_TIME` 显式回补某个 cycle 期间；
