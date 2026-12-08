@@ -39,17 +39,20 @@
 **去重**：状态文件按 breach key 各存一条 `{first_observed_at, last_alerted_at}`。breach 第一次
 出现时退 1（发信）；持续期间每个重告间隔（默认 6 h）至多再退 1 一次，其间退 0 并在 `VERDICT`
 里标 `suppressed=`；breach 消失即删条目，再出现立刻告警。(B) 的 key 带 cycle，到期 cycle 换到
-下一个时旧 key 删除、新 key 另算。
+下一个时旧 key 删除、新 key 另算。条目里晚于当前时刻的时间（主机时钟回拨过）不压制告警：
+该 breach 本趟就发信，条目里晚于当前时刻的时间改写为当前时刻，之后照常按重告间隔。
 
 **退出码**：
 
 | 情况 | 退出码 | 状态文件 |
 |---|---|---|
-| 配置错误、状态文件错误（读不了 / 损坏 / 锁文件打不开 / 写失败）、任何"看不见" | 2 | 不写 |
+| 配置错误、状态文件错误（读不了 / 损坏 / 锁文件打不开或打不上时间戳 / 写失败）、锁被占超过 10 分钟、任何"看不见" | 2 | 不写 |
 | 否则，至少有一条到期该告警的 breach | 1 | 写 |
 | 否则（没有 breach，或 breach 都在重告间隔内） | 0 | 写 |
 
-另一个实例持锁 → 打一行说明、退 0（跳过一个 tick 不是告警）。**退 2 每个 tick 都发信、不去重**
+另一个实例持锁不超过 10 分钟 → 打一行说明、退 0（跳过一个 tick 不是告警）；超过 10 分钟 → 退 2
+（`code=STATE reason=lock_held`：持锁的那一趟卡住了，探针已经看不见任何东西，见 §14.3）。持锁的
+一趟拿到锁后把锁文件的 mtime 写成自己的当前时刻，占用时长按它计。**退 2 每个 tick 都发信、不去重**
 （与 §11、§13 同口径：坏掉的观察者本身就是要人处理的事）。object-store 根不可读之所以是带去重的
 (B) breach 而不是退 2，是因为那是探针**看到了**的东西。同一趟里既有 breach 又有"看不见"时退 2，
 报告里仍列出 breach。
@@ -89,7 +92,8 @@ VERDICT: runbook=docs/runbooks/production-ops/download-health-alert.md
 
   配置类错误发生在任何检查之前，只有两行（例：`VERDICT: ERROR code=CONFIG
   key=NHMS_DOWNLOAD_HEALTH_REALERT_HOURS reason=not_finite` 加 runbook 行）。
-- 另一个实例持锁时只有一行 `download-health: another pass holds the lock; tick skipped`，退 0。
+- 另一个实例持锁（不超过 10 分钟）时只有一行 `download-health: another pass holds the lock; tick skipped`，退 0。
+  超过 10 分钟时是 `VERDICT: ERROR code=STATE path=<锁文件> reason=lock_held held_minutes=<分钟数>` 加 runbook 行，退 2。
 - 报告只打印 unit 状态、数字、cycle 编号、就绪判定的 `status` / `reason`、异常类名和运维配置的
   路径；**不打印**下载 env 文件的任何一行，也不打印异常消息。
 
@@ -149,10 +153,11 @@ tail -n 60 /home/nwm/node27-download-logs/download-<gfs|ifs>.log
 
 | code | 含义 | 先看 |
 |---|---|---|
-| `SYSTEMCTL` | `systemctl --user show` 失败 / 超时 / unit 未加载 / 返回的状态或时间戳不可用 | `systemctl --user status nhms-node27-download@<SRC>.service`；user manager 是否在（`loginctl show-user nwm -p Linger`） |
+| `SYSTEMCTL` | `systemctl --user show` 失败 / 超时 / unit 未加载 / 返回的状态或时间戳不可用 / 输出不是 UTF-8（`reason=undecodable_output`） | `systemctl --user status nhms-node27-download@<SRC>.service`；user manager 是否在（`loginctl show-user nwm -p Linger`） |
 | `DOWNLOAD_ENV` | 下载 env 文件不存在，或需要的 key 缺失 / 重复 / 形状不规范（`reason=missing_or_empty` / `assigned_twice` / `not_a_plain_assignment` / `value_shape`，带 `line=<行号>`） | 报告里点名的 key。探针只认从行首开始的 `KEY=value`，值只能由字母、数字和 `_ . / : , @ % + -` 组成；带引号、`export`、行首空白、`$` 的写法一律拒绝（shell 与探针可能读出不同的值） |
 | `CONFIG` | 报告里点名的 key 取值非法：探针自己的旋钮（§14.4）；下载 env 文件里的 `NHMS_NODE27_DOWNLOAD_ALLOWED_CYCLE_HOURS_UTC`（`reason=not_utc_hours`）或 `NODE27_DOWNLOAD_CYCLE_DELAY_HOURS[_<SRC>]`（`reason=not_hours_in_0_72`）；或某个源的期限不晚于 runner 的启动延迟（`reason=deadline_not_after_delay`，那样 (B) 每个 cycle 都会响） | 看 `key=` 属于哪个文件再改：探针旋钮见 §14.4，后两类改的是下载 env 文件或期限 |
-| `STATE` | 状态文件损坏、锁文件打不开或状态写失败 | 状态文件不会被自动重建：看过内容后手工移走，下一趟从空状态开始（当前 breach 会重发一次） |
+| `STATE` | 状态文件损坏、锁文件打不开或打不上时间戳（`reason=lock:<异常类名>`）、状态写失败 | 状态文件不会被自动重建：看过内容后手工移走，下一趟从空状态开始（当前 breach 会重发一次） |
+| `STATE`（`reason=lock_held`） | 另一趟探针持锁超过 10 分钟（`held_minutes=`）。状态文件没有问题，不要动它 | 找卡住的探针进程（`pgrep -af node27_download_health_alert`）和 object-store 挂载（卡在 NFS 读上的进程处于不可中断睡眠，杀不掉）。锁被占期间每个 tick 一封信；进程消失后自动恢复。挂载一时修不好、要先停信：用 §14.5 末尾的停用命令停 timer |
 | `READINESS` | 就绪判定**抛了异常**（`reason=` 是异常类名）。object-store 上的权限 / I/O 错误不走这里——就绪判定把它们报成 `invalid`，那是 (B) breach；走到这里的是判定代码本身导入失败或出错（例如部署 checkout 不完整、`.venv` 缺依赖） | 探针只打印异常类名，手跑得到的信息与邮件相同。要看完整 traceback，在部署 checkout 里先直接导入判定模块：`cd /home/nwm/NWM && PYTHONPATH=/home/nwm/NWM .venv/bin/python -c "import services.orchestrator.source_cycle_raw_manifest"`。导入成功说明是判定在运行时抛的异常：用报告里那一行的 source 与 cycle 直接调用它（只读），例如 `PYTHONPATH=/home/nwm/NWM .venv/bin/python -c "from datetime import UTC, datetime; from pathlib import Path; from services.orchestrator.source_cycle_raw_manifest import nfs_raw_manifest_readiness as f; print(f(source_id='IFS', cycle_time=datetime(2026, 12, 6, 0, tzinfo=UTC), object_store_root=Path('/home/ghdc/nwm/object-store'), object_store_prefix='<下载 env 里的 OBJECT_STORE_PREFIX>'))"` |
 
 ### 14.4 旋钮
@@ -162,7 +167,7 @@ tail -n 60 /home/nwm/node27-download-logs/download-<gfs|ifs>.log
 
 | env | 默认 | 约束 |
 |---|---|---|
-| `NHMS_DOWNLOAD_HEALTH_RUN_MAX_MINUTES`、`…_GFS` / `…_IFS` | 90 | 有限数，≥ 0；按源的 key 优先。0 = 任何运行中的 unit 都 breach（仅手跑 receipt 用） |
+| `NHMS_DOWNLOAD_HEALTH_RUN_MAX_MINUTES`、`…_GFS` / `…_IFS` | 90 | 有限数，≥ 0，≤ 4320（72 h；超出 → `CONFIG reason=out_of_range`）；按源的 key 优先。0 = 任何运行中的 unit 都 breach（仅手跑 receipt 用） |
 | `NHMS_DOWNLOAD_HEALTH_CYCLE_DEADLINE_HOURS_GFS` / `_IFS` | 10 / 12 | 有限数，> 0，≤ 72；必须晚于 runner 对该源的启动延迟 |
 | `NHMS_DOWNLOAD_HEALTH_REALERT_HOURS` | 6 | 有限数，> 0 |
 | `NHMS_DOWNLOAD_HEALTH_SOURCES` | `GFS,IFS` | 只能是 `GFS`、`IFS`，至少一个 |

@@ -23,8 +23,8 @@ short read-only pass per timer tick, per source (GFS, IFS):
   breach ``cycle_incomplete:<SRC>:<YYYYMMDDHH>``, an unreadable object-store
   root included.
 - **cannot see** -- ``systemctl`` failing, timing out or answering something
-  unusable, the unit not loaded, the readiness call raising, the
-  configuration, the download env file or the state file unusable: exit 2,
+  unusable, the unit not loaded, the readiness call raising, the configuration,
+  the download env file or the state file unusable, the lock held beyond the bound: exit 2,
   ``VERDICT: ERROR code=<CODE>``, state file untouched. A probe that cannot
   see never reads as OK, and exit 2 mails on every tick while it lasts.
 
@@ -82,6 +82,11 @@ DEFAULT_STATE_PATH = "/home/nwm/node27-download-health-alert/state.json"
 DEFAULT_DOWNLOAD_ENV_FILE = "/home/nwm/NWM/infra/env/node27-download.env"
 DEFAULT_SYSTEMCTL = "/usr/bin/systemctl"
 MAX_DEADLINE_HOURS = 72.0
+MAX_RUN_MAX_MINUTES = 4320.0  # 72 h, the bound the deadlines have
+# A pass that finds the lock held by a pass whose stamp is older than this is
+# an error: above the unit's TimeoutStartSec=120 plus the timeout of the unit
+# for killing it, with margin.
+LOCK_HELD_MAX_SECONDS = 600
 
 ENV_SOURCES = "NHMS_DOWNLOAD_HEALTH_SOURCES"
 ENV_RUN_MAX = "NHMS_DOWNLOAD_HEALTH_RUN_MAX_MINUTES"
@@ -225,10 +230,14 @@ def config_from_env(env: Mapping[str, str]) -> Config:
     """Every knob is validated before anything is observed; an empty value is an error."""
 
     sources = _knob_sources(env)
-    shared_max = _knob_number(env, ENV_RUN_MAX, DEFAULT_RUN_MAX_MINUTES, low=0.0, low_open=False, high=None)
+    shared_max = _knob_number(
+        env, ENV_RUN_MAX, DEFAULT_RUN_MAX_MINUTES, low=0.0, low_open=False, high=MAX_RUN_MAX_MINUTES
+    )
     plans = []
     for source in SUPPORTED_SOURCES:
-        run_max = _knob_number(env, f"{ENV_RUN_MAX}_{source}", shared_max, low=0.0, low_open=False, high=None)
+        run_max = _knob_number(
+            env, f"{ENV_RUN_MAX}_{source}", shared_max, low=0.0, low_open=False, high=MAX_RUN_MAX_MINUTES
+        )
         deadline = _knob_number(
             env,
             f"{ENV_DEADLINE}_{source}",
@@ -390,6 +399,8 @@ def default_systemctl(unit: str, properties: Sequence[str], *, binary: str = DEF
         )
     except subprocess.TimeoutExpired:
         raise SystemctlUnavailable("timeout") from None
+    except UnicodeDecodeError:
+        raise SystemctlUnavailable("undecodable_output") from None
     except (OSError, subprocess.SubprocessError) as error:
         raise SystemctlUnavailable(type(error).__name__) from None
     if completed.returncode != 0:
@@ -450,6 +461,8 @@ def check_run(plan: SourcePlan, systemctl: Systemctl, monotonic: Callable[[], fl
     run_us = mono_now_us - int(raw_began)
     if run_us < 0:
         return cannot_see("run_begin_in_future")
+    # The run maximum is at most MAX_RUN_MAX_MINUTES (config_from_env), so this
+    # microsecond product is finite and cannot overflow.
     max_us = round(plan.run_max_minutes * 60 * 1_000_000)
     check.detail.append(f"run_minutes={_number(run_us / 60_000_000)}")
     check.detail.append(f"max_minutes={_number(plan.run_max_minutes)}")
@@ -584,8 +597,15 @@ def write_state(path: Path, state: Mapping[str, BreachState]) -> None:
         raise
 
 
-def acquire_lock(path: Path) -> int | None:
-    """Non-blocking flock; ``None`` means another pass holds it."""
+def acquire_lock(path: Path, now: datetime) -> int | None:
+    """Non-blocking flock; ``None`` means another pass holds it, for at most the bound.
+
+    The pass that takes the lock stamps the lock file's mtime with its ``now``.
+    A pass that finds the lock held reads that stamp: held for more than
+    ``LOCK_HELD_MAX_SECONDS`` is a STATE error (``reason=lock_held``), because a
+    holder stuck for good would otherwise silence every later tick. A stamp
+    ahead of ``now`` (negative age) is within the bound.
+    """
 
     fd: int | None = None
     try:
@@ -596,13 +616,27 @@ def acquire_lock(path: Path) -> int | None:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
+            # Epoch seconds on both sides; the mtime is never turned into a datetime.
+            held_seconds = now.timestamp() - os.fstat(fd).st_mtime
             os.close(fd)
-            return None
-        return fd
-    except Exception as error:  # noqa: BLE001 - a lock that cannot be opened is a state error
+            fd = None
+        else:
+            try:
+                os.utime(fd, (now.timestamp(), now.timestamp()))
+            except Exception:
+                locked, fd = fd, None
+                release_lock(locked)  # the next pass can take it
+                raise
+            return fd
+    except Exception as error:  # noqa: BLE001 - a lock that cannot be opened or stamped is a state error
         if fd is not None:
             os.close(fd)
         raise ProbeError(CODE_STATE, path=_token(path), reason=f"lock:{_token(type(error).__name__)}") from None
+    if held_seconds > LOCK_HELD_MAX_SECONDS:
+        raise ProbeError(
+            CODE_STATE, path=_token(path), reason="lock_held", held_minutes=str(int(held_seconds // 60))
+        )
+    return None
 
 
 def release_lock(fd: int) -> None:
@@ -621,9 +655,15 @@ def dedup(
     due: list[str] = []
     for key in breaches:
         prior = previous.get(key)
-        if prior is None or now - prior.last_alerted_at >= realert:
+        # An instant later than now (the clock went backwards) never suppresses.
+        if (
+            prior is None
+            or now - prior.last_alerted_at >= realert
+            or prior.last_alerted_at > now
+            or prior.first_observed_at > now
+        ):
             due.append(key)
-            first = prior.first_observed_at if prior else now
+            first = min(prior.first_observed_at, now) if prior else now
             next_state[key] = BreachState(first_observed_at=first, last_alerted_at=now)
         else:
             next_state[key] = prior
@@ -668,6 +708,8 @@ def main(
     readiness: Readiness | None = None,
     env: Mapping[str, str] | None = None,
 ) -> int:
+    if now is not None and now.utcoffset() is None:
+        raise ValueError("now must carry a timezone")
     build_parser().parse_args(argv)
     env_map = os.environ if env is None else env
     stamp = (now or datetime.now(UTC)).astimezone(UTC)
@@ -688,7 +730,7 @@ def main(
     probe_readiness = default_readiness if readiness is None else readiness
 
     try:
-        fd = acquire_lock(config.lock_path)
+        fd = acquire_lock(config.lock_path, stamp)
     except ProbeError as error:
         return _error_report(error)
     if fd is None:
