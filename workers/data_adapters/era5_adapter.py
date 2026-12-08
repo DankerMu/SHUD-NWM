@@ -73,7 +73,7 @@ class CDSAPIClient:
                 import cdsapi
             except ImportError as error:
                 raise ERA5AdapterError("cdsapi is required for real ERA5 downloads.") from error
-            client = cdsapi.Client()
+            client = cdsapi.Client(progress=False)
         self.client = client
 
     def is_available(self, request: Mapping[str, Any]) -> bool:

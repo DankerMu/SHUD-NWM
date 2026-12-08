@@ -4,7 +4,9 @@
 Define the ERA5 reanalysis adapter: data-source registration, day-based cycle discovery with latency detection through
 the CDS API, idempotent GRIB download over the China area with bounded retries on request timeout, conversion of ERA5
 variables and units to canonical products, and the CLI entry points that batch templates call.
+
 ## Requirements
+
 ### Requirement: ERA5 Data Source Registration
 系统 SHALL 在 `met.data_source` 中注册 ERA5 数据源，source_id='ERA5', source_type='reanalysis', status='enabled', native_format='GRIB', adapter_name='era5'。
 
@@ -76,3 +78,18 @@ variables and units to canonical products, and the CLI entry points that batch t
 - **WHEN** 执行 `nhms-canonical convert --source-id ERA5 --cycle-time 2026-04-20T00:00:00Z`
 - **THEN** 系统执行 ERA5 canonical 转换，与 GFS canonical 复用同一 CLI 入口
 
+### Requirement: The ERA5 CDS client SHALL be built with its transfer progress bar turned off
+
+When the ERA5 adapter builds the CDS API client itself, it SHALL ask for no progress bar, so that a transfer writes no progress line — whose description can be the result URL's file name with its query — to stderr. A client object handed to the adapter SHALL be used as given.
+
+#### Scenario: Adapter builds the client
+
+- **GIVEN** the CDS backend and no client object supplied
+- **WHEN** the adapter builds the CDS API client
+- **THEN** the client is constructed with the progress bar turned off
+
+#### Scenario: Client supplied
+
+- **GIVEN** a client object supplied by the caller
+- **WHEN** the adapter wraps it
+- **THEN** the CDS API module is not imported and the object is used unchanged

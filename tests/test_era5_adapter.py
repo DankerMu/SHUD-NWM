@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import importlib
 import json
+import sys
+import types
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -381,14 +383,76 @@ def test_adapter_default_client_is_gcs() -> None:
     assert isinstance(client, GCSZarrClient)
 
 
-def test_adapter_default_client_cds_fallback() -> None:
-    CDSAPIClient = era5_module.CDSAPIClient
-    try:
-        client = ERA5Adapter._default_client("cds")
-        assert isinstance(client, CDSAPIClient)
-    except Exception:
-        # CDSAPIClient requires ~/.cdsapirc; verify it at least attempted CDS path
-        assert True
+CDSClientCall = tuple[tuple[Any, ...], dict[str, Any]]
+
+
+def _fake_cdsapi_module(*, constructible: bool = True) -> tuple[types.ModuleType, list[CDSClientCall]]:
+    """A stand-in ``cdsapi`` module whose ``Client`` records its constructor arguments.
+
+    The real ``cdsapi.Client.__new__`` reads credentials (``~/.cdsapirc``), so it
+    is never constructed here.
+    """
+    calls: list[CDSClientCall] = []
+    module = types.ModuleType("cdsapi")
+
+    class Client:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            if not constructible:
+                raise AssertionError("cdsapi.Client must not be constructed when a client is supplied")
+            calls.append((args, dict(kwargs)))
+
+    module.Client = Client  # type: ignore[attr-defined]
+    return module, calls
+
+
+def test_cds_api_client_builds_cdsapi_client_without_progress_bar(monkeypatch: pytest.MonkeyPatch) -> None:
+    module, calls = _fake_cdsapi_module()
+    monkeypatch.setitem(sys.modules, "cdsapi", module)
+
+    client = era5_module.CDSAPIClient()
+
+    assert calls == [((), {"progress": False})]
+    assert isinstance(client.client, module.Client)
+
+
+@pytest.mark.parametrize("cdsapi_entry", ["raising-client", "missing-module"])
+def test_cds_api_client_uses_supplied_client_as_given(
+    monkeypatch: pytest.MonkeyPatch,
+    cdsapi_entry: str,
+) -> None:
+    if cdsapi_entry == "raising-client":
+        module, calls = _fake_cdsapi_module(constructible=False)
+        monkeypatch.setitem(sys.modules, "cdsapi", module)
+    else:
+        calls = []
+        monkeypatch.setitem(sys.modules, "cdsapi", None)
+    supplied = object()
+
+    client = era5_module.CDSAPIClient(client=supplied)
+
+    assert client.client is supplied
+    assert calls == []
+
+
+def test_cds_api_client_without_cdsapi_raises_adapter_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(sys.modules, "cdsapi", None)
+
+    with pytest.raises(era5_module.ERA5AdapterError) as excinfo:
+        era5_module.CDSAPIClient()
+
+    assert str(excinfo.value) == "cdsapi is required for real ERA5 downloads."
+    assert isinstance(excinfo.value.__cause__, ImportError)
+
+
+def test_adapter_default_client_cds_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    module, calls = _fake_cdsapi_module()
+    monkeypatch.setitem(sys.modules, "cdsapi", module)
+
+    client = ERA5Adapter._default_client("cds")
+
+    assert isinstance(client, era5_module.CDSAPIClient)
+    assert isinstance(client.client, module.Client)
+    assert calls == [((), {"progress": False})]
 
 
 def test_gcs_netcdf4_roundtrip_through_canonical_converter(tmp_path: Path) -> None:
