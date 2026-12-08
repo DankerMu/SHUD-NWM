@@ -1482,7 +1482,10 @@ def test_url_step_is_linear_on_long_scheme_character_run(
 def _old_url_step(raw: str) -> str:
     import re
 
-    old_url_re = re.compile(_OLD_URL_PATTERN, re.IGNORECASE)
+    # Compiled with the flags of `redaction.URL_RE` on purpose (#3588: no re.IGNORECASE), so the
+    # differential compares like with like; the folded-letter behaviour is pinned by the literal
+    # tests of #3588 below, not by this oracle.
+    old_url_re = re.compile(_OLD_URL_PATTERN)
     redacted = redaction.SURROGATE_RE.sub("\ufffd", raw)
     return old_url_re.sub(lambda match: redaction._redact_url(match.group(0)), redacted)
 
@@ -1587,3 +1590,42 @@ def test_url_step_matches_unanchored_pattern_on_random_short_strings(monkeypatch
         _assert_same_as_old_pattern(raw, seen)
         changed += seen[0] != redaction.SURROGATE_RE.sub("\ufffd", raw)
     assert changed > 5_000, changed
+
+
+# #3588: the letters that case-fold onto ASCII letters (U+017F long s, U+212A Kelvin sign,
+# U+0131 dotless i, U+0130 dotted capital I) are not URL scheme letters. The URL match begins
+# at the ASCII tail after them, or at the bare `//`, so the userinfo and the query are removed.
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        pytest.param("\u017fttp://u:p@h/x?sig=S", "\u017fttp://h/x", id="long-s-starts-scheme"),
+        pytest.param("\u212attp://u:p@h/x?sig=S", "\u212attp://h/x", id="kelvin-starts-scheme"),
+        pytest.param("\u0131ttp://u:p@h/x?sig=S", "\u0131ttp://h/x", id="dotless-i-starts-scheme"),
+        pytest.param("\u0130ttp://u:p@h/x?sig=S", "\u0130ttp://h/x", id="dotted-capital-i-starts-scheme"),
+        pytest.param("htt\u017f://u:p@h/x?sig=S", "htt\u017f://h/x", id="long-s-ends-scheme"),
+        pytest.param("a\u212a1://u:p@h/?sig=S", "a\u212a1://h/", id="kelvin-inside-scheme"),
+        pytest.param("h\u0131tp://u:p@h:5432/db?password=S", "h\u0131tp://h:5432/db", id="dotless-i-inside-scheme"),
+        pytest.param("\u017fhttp://u:p@h/x?sig=S", "\u017fhttp://h/x", id="long-s-before-scheme"),
+        pytest.param("x \u212ahttps://u:p@h/x?sig=S y", "x \u212ahttps://h/x y", id="kelvin-before-scheme-in-text"),
+        pytest.param("\u0131https://u:p@h/x?sig=S", "\u0131https://h/x", id="dotless-i-before-scheme"),
+    ],
+)
+def test_case_folding_letter_in_or_before_scheme_does_not_keep_userinfo(raw: str, expected: str) -> None:
+    redacted = redact_text(raw)
+
+    assert redacted == expected
+    assert "u:p@" not in redacted
+    assert "sig=" not in redacted
+    assert "password=" not in redacted
+
+
+def test_payload_url_with_case_folding_letter_before_scheme_does_not_keep_userinfo() -> None:
+    redacted = redact_payload({"url": "\u017fhttp://u:p@h/x?sig=S"})
+
+    assert redacted == {"url": "\u017fhttp://h/x"}
+    assert "u:p@" not in redacted["url"]
+
+
+def test_url_step_stops_at_unicode_whitespace() -> None:
+    # U+3000 ideographic space ends the URL: `\s` keeps its Unicode meaning (no `re.ASCII`).
+    assert redact_text("https://u:p@h/x?sig=S\u3000tail") == "https://h/x\u3000tail"
