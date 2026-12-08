@@ -108,7 +108,7 @@ systemctl --user list-timers 'nhms-node27-download@*' --no-pager
     ```
 
     脚本或解释器缺失、脚本损坏都说明环境坏了，重建环境（属于生产动作；先 dry-run 看它要动什么，
-    一定带 `--all-extras --dev`，裸 `uv sync` 会把测试依赖卸掉）：
+    一定带 `--all-extras --dev`，不带的话测试依赖会被卸掉）：
 
     ```bash
     cd /home/nwm/NWM && export PATH=$HOME/.local/bin:$PATH && uv sync --all-extras --dev --dry-run
