@@ -90,9 +90,13 @@ NATIVE_SHUD_STAGE_ALIASES = {"forecast", "run_shud_forecast", "forecast_run", "a
 #: #2603: stages whose model-less cohort rows are attributed by recorded
 #: membership.  ``forecast`` is absent: a forecast array master's per-member truth
 #: is the per-model task projection rows (#2559), and attributing the master too
-#: changes single-model decisions (must-preserve).  ``convert`` rows record no
-#: members (#2546).
-COHORT_MEMBER_ATTRIBUTED_STAGES = frozenset({"forcing", *TERMINAL_PIPELINE_COMPLETION_STAGES})
+#: changes single-model decisions (must-preserve).  ``convert`` is present (#3574):
+#: its model-less row records its members since #2546, and a shared cohort's
+#: failed, cancelled or in-flight convert row must reach its member candidates
+#: exactly as a one-model cohort's row (which names its model) does.  Attribution
+#: does not make a convert success a completion: only
+#: ``TERMINAL_PIPELINE_COMPLETION_STAGES`` complete a candidate.
+COHORT_MEMBER_ATTRIBUTED_STAGES = frozenset({"convert", "forcing", *TERMINAL_PIPELINE_COMPLETION_STAGES})
 
 
 def cohort_member_row_is_attributed(job: Mapping[str, Any]) -> bool:
