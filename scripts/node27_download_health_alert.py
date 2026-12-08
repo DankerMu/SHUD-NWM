@@ -6,7 +6,8 @@ On 2026-12-06 ``nhms-node27-download@IFS.service`` sat in ``activating`` for
 the download unit is a oneshot without a bounded timeout and without
 ``OnFailure=``, ``activating`` is not ``failed``, and the other node-27 lanes
 look at other things. This probe watches the download layer from outside, one
-short read-only pass per timer tick, per source (GFS, IFS):
+short read-only pass per timer tick, per source (GFS, IFS), and the autopipe
+unit on every pass (#3557):
 
 - **(A) run too long** -- ``systemctl --user show`` of
   ``nhms-node27-download@<SRC>.service``. A unit in a running state
@@ -22,11 +23,20 @@ short read-only pass per timer tick, per source (GFS, IFS):
   ``ready`` by the scheduler's raw-manifest readiness rule, called with the
   arguments the runner passes. Each other status is the breach
   ``cycle_incomplete:<SRC>:<YYYYMMDDHH>``, an unreadable root included.
+- **autopipe run too long** -- the run rule of (A) for the one unit
+  ``AUTOPIPE_UNIT``, whatever ``NHMS_DOWNLOAD_HEALTH_SOURCES`` says, with its
+  own maximum (default 180 min, twice the longest healthy tick measured): the
+  breach ``run_too_long:autopipe``. That oneshot has no bounded timeout and no
+  ``OnFailure=`` either, so a hung tick would otherwise freeze publish, coverage
+  and MVT without a word. Its line comes after the sources' (first when it is
+  the one in trouble), and its key is named first in every ``VERDICT`` list so
+  the cap on named keys never hides it.
 - **cannot see** -- ``systemctl`` failing, timing out or answering something
   unusable, the unit not loaded, the readiness call raising, the configuration,
   the download env file or the state file unusable, the lock held beyond the bound: exit 2,
   ``VERDICT: ERROR code=<CODE>``, state file untouched. A probe that cannot
-  see never reads as OK, and exit 2 mails on every tick while it lasts.
+  see never reads as OK, and exit 2 mails on every tick while it lasts. The
+  same holds for the autopipe unit: ``code=SYSTEMCTL unit=<that unit>``.
 
 Exit 0 = nothing due (no breach, or every breach alerted within the re-alert
 interval, default 6 h); exit 1 = at least one due breach; exit 2 = cannot see.
@@ -79,6 +89,9 @@ SYSTEMCTL_TIMEOUT_SECONDS = 30.0
 SUPPORTED_SOURCES = ("GFS", "IFS")
 DEFAULT_SOURCES = "GFS,IFS"
 DEFAULT_RUN_MAX_MINUTES = 90.0
+# #3557: twice the longest healthy autopipe tick measured on node-27 (5394 s,
+# 2789 ticks over 25 days, all rc=0); see the runbook.
+DEFAULT_AUTOPIPE_RUN_MAX_MINUTES = 180.0
 DEFAULT_DEADLINE_HOURS = {"GFS": 10.0, "IFS": 12.0}
 DEFAULT_REALERT_HOURS = 6.0
 DEFAULT_STATE_PATH = "/home/nwm/node27-download-health-alert/state.json"
@@ -93,6 +106,7 @@ LOCK_HELD_MAX_SECONDS = 600
 
 ENV_SOURCES = "NHMS_DOWNLOAD_HEALTH_SOURCES"
 ENV_RUN_MAX = "NHMS_DOWNLOAD_HEALTH_RUN_MAX_MINUTES"
+ENV_AUTOPIPE_RUN_MAX = "NHMS_DOWNLOAD_HEALTH_AUTOPIPE_RUN_MAX_MINUTES"
 ENV_DEADLINE = "NHMS_DOWNLOAD_HEALTH_CYCLE_DEADLINE_HOURS"
 ENV_REALERT = "NHMS_DOWNLOAD_HEALTH_REALERT_HOURS"
 ENV_STATE_PATH = "NHMS_DOWNLOAD_HEALTH_STATE_PATH"
@@ -124,6 +138,10 @@ DEFAULT_LOOKBACK_DAYS = 14.0
 MAX_LOOKBACK_DAYS = 90.0
 
 UNIT_TEMPLATE = "nhms-node27-download@{source}.service"
+# The one unit watched besides the download units; no knob names it.
+AUTOPIPE_UNIT = "nhms-node27-autopipe.service"
+AUTOPIPE_NAME = "autopipe"  # the report's ``unit=`` label and the breach key's suffix
+AUTOPIPE_BREACH = f"run_too_long:{AUTOPIPE_NAME}"
 SHOW_PROPERTIES = ("LoadState", "ActiveState", "SubState", "InactiveExitTimestampMonotonic")
 NOT_RUNNING_STATES = frozenset({"inactive", "failed"})
 RUNNING_STATES = frozenset({"activating", "active", "deactivating", "reloading"})
@@ -195,6 +213,7 @@ class Config:
     state_path: Path
     download_env_file: Path
     systemctl: str
+    autopipe_run_max_minutes: float
 
     @property
     def lock_path(self) -> Path:
@@ -260,6 +279,9 @@ def config_from_env(env: Mapping[str, str]) -> Config:
         if source in sources:
             plans.append(SourcePlan(source=source, run_max_minutes=run_max, deadline_hours=deadline))
     plans.sort(key=lambda plan: sources.index(plan.source))
+    autopipe_max = _knob_number(
+        env, ENV_AUTOPIPE_RUN_MAX, DEFAULT_AUTOPIPE_RUN_MAX_MINUTES, low=0.0, low_open=False, high=MAX_RUN_MAX_MINUTES
+    )
     realert_hours = _knob_number(env, ENV_REALERT, DEFAULT_REALERT_HOURS, low=0.0, low_open=True, high=None)
     try:
         realert = timedelta(hours=realert_hours)
@@ -271,6 +293,7 @@ def config_from_env(env: Mapping[str, str]) -> Config:
         state_path=_knob_path(env, ENV_STATE_PATH, DEFAULT_STATE_PATH),
         download_env_file=_knob_path(env, ENV_DOWNLOAD_ENV_FILE, DEFAULT_DOWNLOAD_ENV_FILE),
         systemctl=str(_knob_path(env, ENV_SYSTEMCTL, DEFAULT_SYSTEMCTL)),
+        autopipe_run_max_minutes=autopipe_max,
     )
 
 
@@ -465,12 +488,13 @@ def default_systemctl(unit: str, properties: Sequence[str], *, binary: str = DEF
 
 @dataclass
 class Check:
-    source: str
+    source: str  # the source, or AUTOPIPE_NAME; also the check's group in the report
     kind: str  # "run", "cycle" or "backlog"
     detail: list[str] = field(default_factory=list)
     breach: str | None = None
     error: ProbeError | None = None
     backlog_breaches: list[str] = field(default_factory=list)  # "backlog" only, oldest first
+    label: str = "source"  # "unit" for the autopipe check
 
     @property
     def breaches(self) -> list[str]:
@@ -478,13 +502,30 @@ class Check:
 
     def line(self) -> str:
         result = "ERROR" if self.error is not None else ("BREACH" if self.breaches else "ok")
-        parts = [REPORT_PREFIX, f"source={self.source}", f"check={self.kind}", *self.detail, f"result={result}"]
+        parts = [REPORT_PREFIX, f"{self.label}={self.source}", f"check={self.kind}", *self.detail, f"result={result}"]
         return " ".join(parts)
 
 
 def check_run(plan: SourcePlan, systemctl: Systemctl, monotonic: Callable[[], float]) -> Check:
     unit = UNIT_TEMPLATE.format(source=plan.source)
     check = Check(source=plan.source, kind="run")
+    return _check_unit_run(check, unit, f"run_too_long:{plan.source}", plan.run_max_minutes, systemctl, monotonic)
+
+
+def check_autopipe_run(run_max_minutes: float, systemctl: Systemctl, monotonic: Callable[[], float]) -> Check:
+    check = Check(source=AUTOPIPE_NAME, kind="run", label="unit")
+    return _check_unit_run(check, AUTOPIPE_UNIT, AUTOPIPE_BREACH, run_max_minutes, systemctl, monotonic)
+
+
+def _check_unit_run(
+    check: Check,
+    unit: str,
+    breach: str,
+    run_max_minutes: float,
+    systemctl: Systemctl,
+    monotonic: Callable[[], float],
+) -> Check:
+    """The run rule, one ``show`` of ``unit``: running for at least the maximum is ``breach``."""
 
     def cannot_see(reason: str) -> Check:
         check.detail.append(f"reason={reason}")
@@ -518,11 +559,11 @@ def check_run(plan: SourcePlan, systemctl: Systemctl, monotonic: Callable[[], fl
         return cannot_see("run_begin_in_future")
     # The run maximum is at most MAX_RUN_MAX_MINUTES (config_from_env), so this
     # microsecond product is finite and cannot overflow.
-    max_us = round(plan.run_max_minutes * 60 * 1_000_000)
+    max_us = round(run_max_minutes * 60 * 1_000_000)
     check.detail.append(f"run_minutes={_number(run_us / 60_000_000)}")
-    check.detail.append(f"max_minutes={_number(plan.run_max_minutes)}")
+    check.detail.append(f"max_minutes={_number(run_max_minutes)}")
     if run_us >= max_us:
-        check.breach = f"run_too_long:{plan.source}"
+        check.breach = breach
     return check
 
 
@@ -848,9 +889,10 @@ def _ordered_lines(checks: Sequence[Check]) -> list[str]:
 
 def build_parser() -> argparse.ArgumentParser:
     return argparse.ArgumentParser(
-        description="node-27 raw download health alert (#3534): exit 1 when a raw download unit runs too "
-        "long or a raw cycle of the runner's window (the due one or older) is incomplete, exit 2 when "
-        "the probe cannot see; knobs come from the environment (see infra/env/node27-download-health-alert.example)"
+        description="node-27 raw download health alert (#3534): exit 1 when a raw download unit or the autopipe "
+        "unit (#3557) runs too long or a raw cycle of the runner's window (the due one or older) is incomplete, "
+        "exit 2 when the probe cannot see; knobs come from the environment "
+        "(see infra/env/node27-download-health-alert.example)"
     )
 
 
@@ -904,8 +946,14 @@ def main(
             backlog = check_backlog(plan, settings, stamp, probe_readiness)
             if backlog is not None:
                 checks.append(backlog)
+        # Whatever sources are configured; its `show` is the pass's last systemctl call.
+        checks.append(check_autopipe_run(config.autopipe_run_max_minutes, systemctl, clock))
         lines = _ordered_lines(checks)
         breaches = [key for check in checks for key in check.breaches]
+        # The autopipe key is named first in every VERDICT list (breaching=, due=,
+        # suppressed=, the error path's breaching=), so the cap never hides it;
+        # a stable sort keeps the sources' keys in check order.
+        breaches.sort(key=lambda key: key != AUTOPIPE_BREACH)
         errors = [check.error for check in checks if check.error is not None]
         if errors:
             lines.extend(error.verdict_line() for error in errors)

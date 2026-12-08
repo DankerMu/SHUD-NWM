@@ -3,8 +3,10 @@ Description=NHMS node-27 raw download health alert
 # #3534: the ALERT IS the non-zero exit. Exit 1 = a due breach: a raw download
 # unit has been running for at least its maximum, or the newest raw cycle whose
 # deadline has passed, or an older cycle of the runner's continuity window, is
-# not ready. Exit 2 = the probe could not see (config,
-# download env file, state, systemctl, readiness). Delivery is the already-live
+# not ready, or (#3557) nhms-node27-autopipe.service has been running for at
+# least its own maximum (a hung tick). Exit 2 = the probe could not see (config,
+# download env file, state, systemctl -- the autopipe unit's included --,
+# readiness). Delivery is the already-live
 # handler, unchanged; `%n` expands to the FULL unit name (including `.service`).
 # The download template itself carries NO `OnFailure=` (its `append:` stdio
 # would leave the mail body empty); this probe watches it from outside.
@@ -27,7 +29,8 @@ ExecStart=/home/nwm/NWM/.venv/bin/python /home/nwm/NWM/scripts/node27_download_h
 # NO `StandardOutput=` / `StandardError=`: the JOURNAL is the mail body. The
 # handler mails `journalctl -n 30`; the report is at most 24 lines with the
 # VERDICT block last.
-# Bounded: one `systemctl show` per source (30 s each) and one manifest read per
-# cycle of the runner's continuity window (about 29 per source with `0,12` and
-# 14 days); a watchdog that hangs must become a visible failed unit.
+# Bounded: one `systemctl show` per source plus one for the autopipe unit (30 s
+# each, three in all = 90 s) and one manifest read per cycle of the runner's
+# continuity window (about 29 per source with `0,12` and 14 days); a watchdog
+# that hangs must become a visible failed unit.
 TimeoutStartSec=120

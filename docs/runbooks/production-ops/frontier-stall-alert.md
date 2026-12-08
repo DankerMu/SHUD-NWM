@@ -12,6 +12,9 @@
 Slurm、不看 unit 状态，只看**最终落库产物**——计算角色的任何故障类都坍缩成同一个
 可观测量：前沿不再推进。
 
+node-27 这一侧的两种"恒 `activating`"另有更早的探测器：下载 unit 和 autopipe unit 运行过久由 §14
+（[`download-health-alert.md`](download-health-alert.md)）在一个上限内报出，不必等本车道的停摆阈值。
+
 ### 10.1 判据（progress-based，不看墙上时钟）
 
 每 tick 对 `hydro.hydro_run` 做一次只读聚合，限 `cycle_time IS NOT NULL` 且

@@ -25,6 +25,15 @@
 # NHMS_DOWNLOAD_HEALTH_RUN_MAX_MINUTES_GFS=90
 # NHMS_DOWNLOAD_HEALTH_RUN_MAX_MINUTES_IFS=90
 #
+# Autopipe run maximum, minutes (finite, >= 0, <= 4320 = 72 h), #3557: the
+# autopipe unit in a running state for at least this long is the breach
+# run_too_long:autopipe, checked on every pass whatever the sources above. It
+# measures ONE tick. 180 = twice the longest healthy tick measured on node-27
+# (89.9 min over 25 days; see the runbook). A deliberate catch-up or seed tick
+# may run longer: raise it for that while it lasts. 0 = every running tick is a
+# breach (hand-run receipt setting only).
+# NHMS_DOWNLOAD_HEALTH_AUTOPIPE_RUN_MAX_MINUTES=180
+#
 # (B) cycle deadline, hours after cycle time (finite, > 0, <= 72): the newest
 # allowed cycle whose deadline has passed must be raw-ready, and so must every
 # older allowed cycle of the runner's continuity window for that source (from

@@ -607,6 +607,10 @@ Node-27 download health alert (#3534):
   `NODE27_DOWNLOAD_CONTINUITY_{START_TIME,LOOKBACK_DAYS}` keys; each must be a plain
   `KEY=value` line starting in column one. Runbook:
   `docs/runbooks/production-ops/download-health-alert.md`.
+- Since #3557 the same probe also checks `nhms-node27-autopipe.service` for a
+  tick that has been running for at least
+  `NHMS_DOWNLOAD_HEALTH_AUTOPIPE_RUN_MAX_MINUTES` (default 180). The names keep
+  `download-health`; the scope includes autopipe.
 
 Node-27 resource governance role:
 
