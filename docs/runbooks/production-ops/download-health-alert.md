@@ -202,6 +202,20 @@ tail -n 60 /home/nwm/node27-download-logs/download-<gfs|ifs>.log
 - manifest 在、文件缺（`raw_files_missing` 一类）：下载中断或还在补。#3533 之后未完成的一趟保留
   已落盘文件，下一趟只下剩余的；连续几趟都卡在同一个文件上时看日志里的错误码
   （`HTTP_404` = 上游还没发布，`RATE_LIMITED`，`NETWORK_ERROR`）。
+- **IFS 的 `RATE_LIMITED` / `rate_limited` 在 node-27 上多半仍是"上游还没发布"**（#3558）。aws 镜像是缺省
+  顺序里第一个被问的，它对 node-27 的 GET 经常回 S3 `SlowDown`（HTTP 503；实测见
+  [`2026-12-07-issue-3544-ifs-mirror-missing-object-status.md`](../receipts/2026-12-07-issue-3544-ifs-mirror-missing-object-status.md)）。
+  终局规则里"有镜像被限流或在冷却中"排在"未发布"前面，所以 aws 回 503、其余镜像都回 404 时，这个文件记的是
+  `RATE_LIMITED`（探测阶段则是 `rate_limited`），不是 `HTTP_404`（`unavailable`）。退出码与调度行为两者相同，
+  差别只在标签。区分办法：
+  - 下载：日志里 `Download failed for IFS <cycle>: RATE_LIMITED IFS download rate limited across sources <列表> for <文件>`
+    的列表**只列被限流或冷却中的镜像**。只有 `aws` ⇒ 其余镜像都答了、都没有这个文件 ⇒ 按"还没发布"处理，等
+    下一趟。列表里出现 `azure` / `google` / `ecmwf` 才是那些镜像也在限流。
+  - 探测（明细 `result` 里的 JSON）：`attempted_sources` 每个镜像一条 `status`。`aws` 为 `rate_limited`、其余为
+    `unavailable` ⇒ 还没发布。
+  - aws 的 503 本身不用处置：下载路径被限流一次后，在冷却期内（`IFS_SOURCE_COOLDOWN_SECONDS`，缺省 1800 s）
+    不再问它，每条命令多花的只是几次立即返回的请求。连续多个 cycle 都是 `RATE_LIMITED` 且列表含 aws 以外的
+    镜像时，才按限流排查。
 - 上面两种情况都可能是命令根本没启动：下载日志里每趟的明细都是 `DOWNLOAD_TMPDIR_UNAVAILABLE`
   （`return_code: 126`）时，runner 准备不出该 source 的临时目录——新 cycle 从一开始就这样时连 manifest
   都不会写出。处置见 `service-bringup.md` §3.1。
