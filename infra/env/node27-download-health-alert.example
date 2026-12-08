@@ -16,7 +16,7 @@
 # Sources to check (GFS and/or IFS, comma-separated, at least one).
 # NHMS_DOWNLOAD_HEALTH_SOURCES=GFS,IFS
 #
-# (A) run maximum, minutes (finite, >= 0): a download unit in a running state
+# (A) run maximum, minutes (finite, >= 0, <= 4320 = 72 h): a download unit in a running state
 # for at least this long is a breach, whatever the cause. The per-source key
 # wins over the shared one. 0 = every running unit is a breach (hand-run
 # receipt setting only).

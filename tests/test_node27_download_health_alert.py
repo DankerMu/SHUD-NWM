@@ -1549,3 +1549,298 @@ def test_the_handler_lists_this_lane_as_a_consumer() -> None:
     text = (_ROOT / "infra/systemd/nhms-node27-unit-failure-alert@.service").read_text(encoding="utf-8")
 
     assert "#   - nhms-node27-download-health-alert.service (#3534)" in text.splitlines()
+
+
+# ---------------------------------------------------------------------------
+# #3543: the paths that were silent or untyped.
+# ---------------------------------------------------------------------------
+
+
+def _lock_path(tmp_path: Path) -> Path:
+    return _state_path(tmp_path).with_name("state.json.lock")
+
+
+def _write_prior_state(tmp_path: Path, payload: Mapping[str, object] = PRIOR_STATE) -> bytes:
+    _state_path(tmp_path).parent.mkdir(parents=True, exist_ok=True)
+    _state_path(tmp_path).write_text(json.dumps(payload), encoding="utf-8")
+    return _state_path(tmp_path).read_bytes()
+
+
+def _hold_lock_with_mtime(tmp_path: Path, mtime: int) -> int:
+    """Another pass's descriptor holding the lock, the lock file's mtime set to ``mtime`` (epoch seconds)."""
+    fd = os.open(_lock_path(tmp_path), os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    os.utime(_lock_path(tmp_path), (mtime, mtime))
+    return fd
+
+
+def test_a_naive_now_is_refused_before_anything_is_read_and_an_aware_offset_is_the_same_instant(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    systemctl = FakeSystemctl(IFS=_running(345))
+
+    rc, lines = _run(tmp_path, capsys, now=datetime.fromisoformat("2026-12-06T22:10:00+08:00"), systemctl=systemctl)
+
+    assert rc == 1
+    assert _verdict(lines)[0] == "VERDICT: FAIL breaching=run_too_long:IFS due=run_too_long:IFS"
+    assert (
+        "download-health: source=IFS check=cycle cycle=2026120600 deadline_hours=12 readiness=ready result=ok"
+    ) in lines
+    assert _state(tmp_path)["breaches"] == {
+        "run_too_long:IFS": {"first_observed_at": "2026-12-06T14:10:00Z", "last_alerted_at": "2026-12-06T14:10:00Z"}
+    }
+
+    naive_state = tmp_path / "naive" / "state.json"
+    naive_systemctl = FakeSystemctl(IFS=_running(345))
+    naive_readiness = FakeReadiness()
+    # An argument the parser rejects: a check placed after the parser would exit through argparse instead.
+    with pytest.raises(ValueError):
+        alert.main(
+            ["--no-such-option"],
+            now=datetime(2026, 12, 6, 14, 10),  # naive: no tzinfo
+            monotonic=_mono,
+            systemctl=naive_systemctl,
+            readiness=naive_readiness,
+            env=_env(tmp_path, NHMS_DOWNLOAD_HEALTH_STATE_PATH=str(naive_state)),
+        )
+    assert capsys.readouterr().out == ""
+    assert not naive_state.parent.exists()
+    assert naive_systemctl.calls == []
+    assert naive_readiness.calls == []
+
+
+@pytest.mark.parametrize(
+    "offset_seconds", [-599, -600, 601, 3600], ids=["599s-ago", "600s-ago", "601s-ahead", "1h-ahead"]
+)
+def test_a_lock_held_within_the_bound_skips_the_tick_with_one_line(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], offset_seconds: int
+) -> None:
+    before = _write_prior_state(tmp_path)
+    systemctl = FakeSystemctl(IFS=_running(345))
+    readiness = FakeReadiness()
+    fd = _hold_lock_with_mtime(tmp_path, int(T0.timestamp()) + offset_seconds)
+    try:
+        rc, lines = _run(tmp_path, capsys, systemctl=systemctl, readiness=readiness)
+    finally:
+        os.close(fd)
+
+    assert rc == 0
+    assert lines == ["download-health: another pass holds the lock; tick skipped"]
+    assert _state_path(tmp_path).read_bytes() == before
+    assert systemctl.calls == []
+    assert readiness.calls == []
+
+
+@pytest.mark.parametrize("state_present", [False, True], ids=["no-state-file", "state-file"])
+def test_a_lock_held_beyond_the_bound_is_exit_2_state_naming_the_lock(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], state_present: bool
+) -> None:
+    before = _write_prior_state(tmp_path) if state_present else None
+    _state_path(tmp_path).parent.mkdir(parents=True, exist_ok=True)
+    systemctl = FakeSystemctl(IFS=_running(345))
+    readiness = FakeReadiness()
+    fd = _hold_lock_with_mtime(tmp_path, int(T0.timestamp()) - 601)
+    try:
+        rc, lines = _run(tmp_path, capsys, systemctl=systemctl, readiness=readiness)
+    finally:
+        os.close(fd)
+
+    assert rc == 2
+    assert lines == [
+        f"VERDICT: ERROR code=STATE path={_lock_path(tmp_path)} reason=lock_held held_minutes=10",
+        "VERDICT: runbook=docs/runbooks/production-ops/download-health-alert.md",
+    ]
+    if before is None:
+        assert not _state_path(tmp_path).exists()
+    else:
+        assert _state_path(tmp_path).read_bytes() == before
+    assert systemctl.calls == []
+    assert readiness.calls == []
+
+
+def test_a_lock_held_for_hours_reports_its_age_in_whole_minutes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _state_path(tmp_path).parent.mkdir(parents=True)
+    fd = _hold_lock_with_mtime(tmp_path, int(T0.timestamp()) - 5 * 3600 - 59)
+    try:
+        rc, lines = _run(tmp_path, capsys)
+    finally:
+        os.close(fd)
+
+    assert rc == 2
+    assert lines[0] == f"VERDICT: ERROR code=STATE path={_lock_path(tmp_path)} reason=lock_held held_minutes=300"
+
+
+def test_the_pass_holding_the_lock_stamps_its_mtime_and_a_stale_unheld_stamp_is_no_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    later = T0 + timedelta(minutes=30)
+
+    rc_first, lines_first = _run(tmp_path, capsys, now=T0)
+    first_mtime = os.stat(_lock_path(tmp_path)).st_mtime
+    rc_second, lines_second = _run(tmp_path, capsys, now=later)
+    second_mtime = os.stat(_lock_path(tmp_path)).st_mtime
+
+    # The second pass finds a 30-minute-old stamp and nobody holding the lock: a normal pass.
+    assert (rc_first, rc_second) == (0, 0)
+    assert _verdict(lines_first)[0] == "VERDICT: OK"
+    assert _verdict(lines_second)[0] == "VERDICT: OK"
+    assert len(lines_second) == 6
+    assert _state(tmp_path) == {"schema_version": 1, "breaches": {}}
+    assert int(first_mtime) == int(T0.timestamp())
+    assert int(second_mtime) == int(later.timestamp())
+
+
+def test_a_lock_that_cannot_be_stamped_is_exit_2_state_and_the_lock_is_released(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    before = _write_prior_state(tmp_path)
+    stamped: list[object] = []
+
+    def refuse(target: object, *args: object, **kwargs: object) -> None:
+        stamped.append(target)
+        raise OSError("utime refused")
+
+    monkeypatch.setattr(alert.os, "utime", refuse)
+    rc, lines = _run(tmp_path, capsys, systemctl=FakeSystemctl(IFS=_running(345)))
+    monkeypatch.undo()
+
+    assert rc == 2
+    assert lines == [
+        f"VERDICT: ERROR code=STATE path={_lock_path(tmp_path)} reason=lock:OSError",
+        "VERDICT: runbook=docs/runbooks/production-ops/download-health-alert.md",
+    ]
+    assert len(stamped) == 1
+    assert _state_path(tmp_path).read_bytes() == before
+    # Released: another descriptor takes it at once ...
+    probe = os.open(_lock_path(tmp_path), os.O_RDWR)
+    try:
+        fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(probe, fcntl.LOCK_UN)
+    finally:
+        os.close(probe)
+    # ... and the following pass runs normally (the prior GFS breach is gone, so it clears).
+    rc, lines = _run(tmp_path, capsys)
+    assert rc == 0
+    assert _verdict(lines)[0] == "VERDICT: OK"
+    assert _state(tmp_path) == {"schema_version": 1, "breaches": {}}
+
+
+#: The two breach kinds at T0, each with the fakes that make it present.
+FUTURE_KINDS = ["run_too_long:IFS", "cycle_incomplete:GFS:2026120600"]
+
+
+def _breach_fakes(key: str) -> dict[str, FakeSystemctl | FakeReadiness]:
+    if key == "run_too_long:IFS":
+        return {"systemctl": FakeSystemctl(IFS=_running(345))}
+    return {"readiness": FakeReadiness(GFS={"status": "missing", "reason": "manifest_not_found"})}
+
+
+def _instant(value: datetime) -> str:
+    return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
+
+
+@pytest.mark.parametrize("key", FUTURE_KINDS)
+@pytest.mark.parametrize(
+    ("first_observed", "last_alerted", "expected_first"),
+    [
+        (T0 + timedelta(hours=24), T0 + timedelta(hours=24), T0),
+        (T0 - timedelta(hours=2), T0 + timedelta(hours=24), T0 - timedelta(hours=2)),
+        (T0 + timedelta(hours=24), T0 - timedelta(hours=1), T0),
+    ],
+    ids=["both-ahead", "alerted-ahead-observed-behind", "observed-ahead-alerted-1h-ago"],
+)
+def test_a_state_entry_dated_in_the_future_is_due_and_restamped(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    key: str,
+    first_observed: datetime,
+    last_alerted: datetime,
+    expected_first: datetime,
+) -> None:
+    entry = {"first_observed_at": _instant(first_observed), "last_alerted_at": _instant(last_alerted)}
+    _write_prior_state(tmp_path, {"schema_version": 1, "breaches": {key: entry}})
+
+    rc, lines = _run(tmp_path, capsys, **_breach_fakes(key))
+
+    assert rc == 1
+    assert _verdict(lines)[0] == f"VERDICT: FAIL breaching={key} due={key}"
+    assert _state(tmp_path)["breaches"] == {
+        key: {"first_observed_at": _instant(expected_first), "last_alerted_at": "2026-12-06T14:10:00Z"}
+    }
+
+
+@pytest.mark.parametrize("key", FUTURE_KINDS)
+def test_a_state_entry_alerted_an_hour_ago_stays_suppressed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], key: str
+) -> None:
+    entry = {"first_observed_at": "2026-12-06T12:10:00Z", "last_alerted_at": "2026-12-06T13:10:00Z"}
+    _write_prior_state(tmp_path, {"schema_version": 1, "breaches": {key: entry}})
+
+    rc, lines = _run(tmp_path, capsys, **_breach_fakes(key))
+
+    assert rc == 0
+    assert _verdict(lines)[0] == f"VERDICT: OK suppressed={key} realert_hours=6"
+    assert _state(tmp_path)["breaches"] == {key: entry}
+
+
+def test_undecodable_systemctl_output_is_exit_2_systemctl(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    shim = _write_shim(tmp_path, body="printf '\\377'\nexit 0")
+    before = _write_prior_state(tmp_path)
+
+    rc, lines = _run_default_systemctl(tmp_path, capsys, shim)
+
+    assert rc == 2
+    assert _verdict(lines) == [
+        f"VERDICT: ERROR code=SYSTEMCTL unit={UNIT['GFS']} reason=undecodable_output",
+        f"VERDICT: ERROR code=SYSTEMCTL unit={UNIT['IFS']} reason=undecodable_output",
+        "VERDICT: runbook=docs/runbooks/production-ops/download-health-alert.md",
+    ]
+    assert _state_path(tmp_path).read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    "key",
+    ["NHMS_DOWNLOAD_HEALTH_RUN_MAX_MINUTES", "NHMS_DOWNLOAD_HEALTH_RUN_MAX_MINUTES_IFS"],
+)
+@pytest.mark.parametrize("value", ["1e308", "4320.5"])
+def test_a_run_maximum_above_72_hours_is_exit_2_config(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], key: str, value: str
+) -> None:
+    systemctl = FakeSystemctl(GFS=_running(345), IFS=_running(345))
+    readiness = FakeReadiness()
+
+    rc, lines = _run(tmp_path, capsys, systemctl=systemctl, readiness=readiness, **{key: value})
+
+    assert rc == 2
+    assert lines == [
+        f"VERDICT: ERROR code=CONFIG key={key} reason=out_of_range",
+        "VERDICT: runbook=docs/runbooks/production-ops/download-health-alert.md",
+    ]
+    assert systemctl.calls == []
+    assert readiness.calls == []
+    assert not _state_path(tmp_path).exists()
+
+
+@pytest.mark.parametrize(
+    "key",
+    ["NHMS_DOWNLOAD_HEALTH_RUN_MAX_MINUTES", "NHMS_DOWNLOAD_HEALTH_RUN_MAX_MINUTES_IFS"],
+)
+def test_a_run_maximum_of_exactly_72_hours_is_accepted(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], key: str
+) -> None:
+    rc, lines = _run(tmp_path, capsys, systemctl=FakeSystemctl(IFS=_running(345)), **{key: "4320"})
+
+    assert rc == 0
+    assert (
+        "download-health: source=IFS check=run state=activating run_minutes=345 max_minutes=4320 result=ok"
+    ) in lines
+    # A unit that began at monotonic microsecond 1 and has run exactly 72 h.
+    check = alert.check_run(
+        alert.SourcePlan(source="GFS", run_max_minutes=4320.0, deadline_hours=10.0),
+        FakeSystemctl(GFS={**_running(0), "InactiveExitTimestampMonotonic": "1"}),
+        lambda: (1 + 4320 * 60_000_000) / 1_000_000,
+    )
+    assert check.breach == "run_too_long:GFS"
+    assert check.error is None
