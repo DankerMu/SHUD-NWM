@@ -88,7 +88,10 @@ AUTHORIZATION_KEY_RE = re.compile(
 LIBPQ_PASSWORD_PREFIX_RE = re.compile(
     r"(?<!\S)(?:password|sslpassword)\s*=\s*", re.IGNORECASE
 )
-URL_RE = re.compile(r"(?:(?:[A-Za-z][A-Za-z0-9+.-]*)://|//)[^\s\"'<>]+", re.IGNORECASE)
+URL_RE = re.compile(
+    r"(?<![A-Za-z0-9+.-])(?P<pre>[0-9+.-]*)(?P<url>[A-Za-z][A-Za-z0-9+.-]*://[^\s\"'<>]+)|(?P<url2>//[^\s\"'<>]+)",
+    re.IGNORECASE,
+)
 SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
 OPAQUE_UNICODE_ESCAPE_RE = re.compile(r"\\+u([0-9a-fA-F]{4})")
 MALFORMED_UNICODE_KEY_ESCAPE_RE = re.compile(r"\\+u[0-9A-Za-z]{0,4}")
@@ -158,7 +161,7 @@ def _redact_payload(value: Any, *, auth_context: str | None, auth_scalar_allowed
 
 def redact_text(value: str) -> str:
     redacted = SURROGATE_RE.sub("\ufffd", value)
-    redacted = URL_RE.sub(lambda match: _redact_url(match.group(0)), redacted)
+    redacted = URL_RE.sub(lambda match: (match["pre"] or "") + _redact_url(match["url"] or match["url2"]), redacted)
     redacted = _redact_authorization_schemes(redacted)
     redacted = _redact_sensitive_assignments(redacted)
     return REQUEST_TARGET_RE.sub(lambda match: _redact_request_target(match.group(0)), redacted)
