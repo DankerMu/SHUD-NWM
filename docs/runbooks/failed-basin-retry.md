@@ -110,43 +110,75 @@ exact commands, the evidence-root source and the execution discipline of the com
 - `permanent_failure` — the failure classifier called the error permanent (for example
   `ARTIFACT_NOT_FOUND`), so the run never retries by itself. Fix the cause, then mark the
   run once with `scripts/node22_manual_retry_failed_runs.py` (preview, then `--execute`).
-  - **A permanently failed canonical convert shows up here only in part** (#3574; current
-    behaviour, pinned by `tests/test_scheduler_permanent_convert_failure.py`). A cycle's
-    models are converted in execution cohorts: every model with a resource-profile override
+  - **A permanently failed canonical convert blocks every candidate of the cycle** (#3574;
+    pinned by `tests/test_scheduler_permanent_convert_failure.py`). A cycle's models are
+    converted in execution cohorts: every model with a resource-profile override
     (`config/resource_profiles.yaml`, `overrides`) is a cohort of its own, all other models
-    share one. Each cohort has its own convert job row, and a deterministic conversion error
-    fails all of them.
-    - An override model's convert row names the model: that candidate is listed in
-      `blocked_candidates` with `permanent_failure` (reason `permanent_failure_guard`) like
-      any other, the no-progress tracker counts it, and after the circuit threshold (default
-      20 passes) the stall probe
-      (`scripts/node22_scheduler_stall_health.py`) fails with `no_progress_circuit_open`
-      (or `submission_stalled` if every candidate of the cycle is an override model and no
-      other cycle submits). Its mail names neither the cycle nor the candidate: read them
-      from the probe's receipt or from `blocked_candidates`.
-    - The shared cohort's convert row names no model and is not attributed to any candidate.
-      Those candidates never reach `blocked_candidates`: every later pass selects them again
-      with `state_evidence.restart_stage` = `convert`, the orchestrator finds the same
-      `permanently_failed` row and sends nothing to Slurm, and the pass ends
-      `submitted_partial` with those candidates counted as submitted and as failed. A cycle
-      with no override model among its candidates is therefore reported by nobody on the
-      compute side.
+    share one. Each cohort has its own convert job row and its own run id, and a deterministic
+    conversion error fails all of them.
+    - Every candidate is listed in `blocked_candidates` with `permanent_failure` (reason
+      `permanent_failure_guard`, `failure.stage` = `convert`), each by its own cohort's row:
+      an override model by the row that names it, every other model by the shared cohort's
+      row, which names no model and records them as `cohort_members`. Nothing is dispatched
+      for the cycle again.
+    - A convert row that was cancelled holds its members as `cancelled_manual_retry_required`
+      in the same way, but that decision's evidence does not name the row or the run (#3600):
+      read the `run_id` of the cycle's cancelled convert row from its
+      `pipeline-jobs/<job_id>.json` record under the journal root (the row whose status is
+      `cancelled`; a cohort that was retried has several convert rows).
+    - The run id to mark is on the blocked row, not in `list-operator-actions` (that listing
+      shows one `permanent_failure` row per blocked candidate, with attempt and retry limit
+      only): `blocked_candidates[].state_evidence.cohort_run_id`, next to `pipeline_job_id`
+      (the row of the latest failure). In a pass whose evidence
+      was summarized (`evidence_compaction.mode` = `non_blocking_summary`) the rows have no
+      `state_evidence`; both keys are then at the row's top level. At any one time there is
+      one run id per cohort: with two override models, three ids for one cycle.
+    - Release: fix the cause, then mark each cohort's run once with
+      `scripts/node22_manual_retry_failed_runs.py`, `--run-id <cohort_run_id>` (preview, then
+      `--execute`; the full command with its required arguments is in
+      [`node22-control-plane-manual-recovery.md`](node22-control-plane-manual-recovery.md)).
+      On the next pass the cohort's candidates read `manual_retry` (reason
+      `manual_retry_requested`) and are dispatched with their retry attempt, and the convert
+      job is submitted again; after it succeeds the candidates go on to forcing. Which
+      job that is depends on the run the cohort is dispatched under: on the failed row's own
+      run it is that row's `_retry_<n>` successor, on another run a first row. In the layouts
+      measured: while the cycle's canonical product is not ready, a cohort whose failed row
+      is on `…_convert_cohort_<digest>` is dispatched under that run again (a `_retry_<n>`
+      successor). Once canonical is
+      ready, the cohort is dispatched under a full-chain run (`…_full_cohort_<digest>`, for
+      an override model `…_full_<model>`): if the failed row sits on a different run (the
+      first failure, on `…_convert_cohort_<digest>`), the convert job is a first row on the
+      full-chain run; if that convert fails too, the next block names the full-chain run,
+      and marking it gives the `_retry_<n>` successor of that row on the same run. So always
+      take `cohort_run_id` from the current blocked row, not from the previous marking. Marking a run whose error
+      is deterministic (for example the GFS interval-bucket gap guard) only fails the same
+      way again: the same raw manifest gives the same result.
+    - The stall probe (`scripts/node22_scheduler_stall_health.py`) reports such a cycle
+      whatever its cohorts are: the no-progress tracker holds one
+      `blocked:permanent_failure_guard` entry per candidate. When nothing else is being
+      submitted (the usual case with backfill on) the probe fails with `submission_stalled`
+      after 20 blocked passes or 360 minutes without a progress pass, whichever comes first;
+      when another source still submits, with `no_progress_circuit_open` after 20 passes
+      (shipped defaults). Its mail names neither the cycle nor the candidate: read them from
+      the probe's receipt or from `blocked_candidates`.
+    - A failed convert row holds its cohort's candidates even when the cycle's canonical
+      product exists (for example because another cohort's convert job succeeded): no new
+      convert is submitted for it. The release is the manual retry above, which then runs
+      under the full-chain run (#3603 examines whether such a row should stop holding once
+      canonical is ready).
+    - The block follows the members recorded on the failed row. A model added to the registry
+      afterwards is not one of them: it is dispatched in a cohort of its own and converts
+      there, while the recorded members stay blocked until the manual retry.
     - With backfill on, the failed cycle stays the selected gap: later cycles of the same
       source stay `backfill_deferred_waiting_for_prior_cycle`, and cycles of the other source
       that are later than the failed one stay
       `backfill_deferred_waiting_for_global_prior_cycle`. This lasts until the failed cycle
-      leaves the scheduler's window, whose lower edge is the current time minus
-      `NHMS_SCHEDULER_CYCLE_LAG_HOURS` minus `NHMS_SCHEDULER_LOOKBACK_HOURS`, each step
-      rounded down to the cycle grid.
-    - How to recognise it: the same cycle in `candidates` pass after pass at `convert` with no
-      new Slurm job, newer cycles deferred, and one `permanently_failed` convert row per
-      cohort (`SLURM_JOB_FAILED` or `CONVERT_FAILED`) in the journal. The failed job's
-      `slurm_job_id` and `log_uri` are on its `pipeline-jobs/<job_id>.json` record under the
-      journal root; the conversion's own error is in that log.
-    - Running the conversion again does not help when the error is deterministic (for
-      example the GFS interval-bucket gap guard): the same raw manifest fails the same way.
-      Nothing abandons the cycle before it leaves the window.
-      What the scheduler should do instead is the open question of #3574.
+      is released or leaves the scheduler's window, whose lower edge is the current time
+      minus `NHMS_SCHEDULER_CYCLE_LAG_HOURS` minus `NHMS_SCHEDULER_LOOKBACK_HOURS`, each step
+      rounded down to the cycle grid. Nothing abandons the cycle before that (#3595).
+    - The failed job's `slurm_job_id` and `log_uri` are on its
+      `pipeline-jobs/<job_id>.json` record under the journal root; the conversion's own error
+      is in that log.
 - `cancelled_manual_retry_required` — a cancelled run is not retried automatically. Confirm
   the cancellation was not intentional, then use the same manual-retry script.
 - `blocked_journal_predecessor_identity_quarantine` — the §8.7 breaker. The journal row is

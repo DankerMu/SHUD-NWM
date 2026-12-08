@@ -24,6 +24,7 @@ from packages.common.source_identity import normalize_source_id
 from packages.common.storage import validate_object_path
 from services.orchestrator.retry import classify_failure
 from services.orchestrator.retry_identity import RETRY_ATTEMPT_FLOOR_FIELD
+from services.orchestrator.run_identity import CYCLE_COHORT_RUN_ID_RE
 from services.orchestrator.scheduler_facade_seam import facade_seam
 from services.orchestrator.scheduler_init_state_match import EVIDENCE_REDACTION_PLACEHOLDERS
 from services.orchestrator.scheduler_state_common import (
@@ -2015,13 +2016,15 @@ def _permanent_failure_evidence(
         return None
     if _cold_start_quarantined_failure(failure):
         return None
+    stage = _failed_stage(state)
     return {
         **base_evidence,
         "decision": "permanent_failure",
         "reason": _permanent_reason(state, failure),
-        "stage": _failed_stage(state),
+        "stage": stage,
         "task_identity": _state_task_identity(state),
         "failure": failure,
+        **_failed_job_row_evidence(state, stage),
         "retry_policy": {
             "automatic_retry_allowed": False,
             "manual_retry_required": True,
@@ -2035,6 +2038,29 @@ def _permanent_failure_evidence(
             "run_id": candidate.run_id,
         },
     }
+
+
+def _failed_job_row_evidence(state: Mapping[str, Any], stage: str | None) -> dict[str, Any]:
+    """#3574: name the job row a permanent failure was read from.
+
+    ``pipeline_job_id`` is the latest failed row of the failed stage; ``cohort_run_id``
+    is that row's run id when it is a cycle-scope cohort run (``cycle_<source>_<stamp>_...``,
+    a one-model override cohort included), the id the manual-retry tool takes as
+    ``--run-id``.  A model-less cohort row names no model, so without these keys the
+    operator cannot tell which run to mark.  Neither key is written when the state
+    holds no such row.
+    """
+
+    failed_job = _latest_failed_job_for_stage(state, stage) if stage else None
+    if failed_job is None:
+        return {}
+    evidence: dict[str, Any] = {}
+    if failed_job.get("job_id") not in (None, ""):
+        evidence["pipeline_job_id"] = failed_job.get("job_id")
+    run_id = str(failed_job.get("run_id") or "")
+    if CYCLE_COHORT_RUN_ID_RE.fullmatch(run_id):
+        evidence["cohort_run_id"] = run_id
+    return evidence
 
 
 def _model_package_refresh_retry_evidence(

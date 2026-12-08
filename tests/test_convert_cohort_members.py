@@ -240,12 +240,22 @@ def test_a_sibling_cohorts_convert_failure_does_not_reach_the_override_candidate
         if job.get("model_id") in (None, "")
     }
     assert f"job_{_unit_run_id(_DEFAULT)}_convert" not in classes
-    # ``convert`` is not a cohort-member-attributed stage, so for the default cohort's own
-    # members a ``member`` convert row keeps its origin (unattributed) meaning: no state
-    # decision, exactly as captured on origin/master (9facc5b94) with this fixture.
+    # Since #3574 step 1 ``convert`` is a cohort-member-attributed stage: for the default
+    # cohort's own members the ``member`` convert row is their own, so its failure (a
+    # non-transient code) blocks each of them by the permanent-failure guard and names
+    # the row.  Before, it kept its origin (unattributed) meaning: no state decision.
     for member in _DEFAULT:
         member_decision, member_state = _decision(root, member)
-        assert member_decision is None
+        assert member_decision is not None
+        assert (member_decision.action, member_decision.reason, member_decision.evidence["stage"]) == (
+            "blocked",
+            "permanent_failure_guard",
+            "convert",
+        )
+        assert (member_decision.evidence["pipeline_job_id"], member_decision.evidence["cohort_run_id"]) == (
+            f"job_{_unit_run_id(_DEFAULT)}_convert",
+            _unit_run_id(_DEFAULT),
+        )
         assert {
             str(job["job_id"]): job.get("cohort_membership")
             for job in member_state["pipeline_jobs"]

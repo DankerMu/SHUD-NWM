@@ -1392,7 +1392,7 @@ Each model-less cycle-scope cohort row visible to a candidate SHALL be classifie
 - `incomplete`: the row's recorded membership is truncated or invalid.
 - `unwitnessed`: the row records no membership.
 
-`member` rows of the `forcing`, `parse`, `state_save_qc` and `publish` stages SHALL count as the candidate's own on both sides. A forecast array master is not attributed this way; its per-member truth is the per-model task projection rows. The two sides are:
+`member` rows of the `convert`, `forcing`, `parse`, `state_save_qc` and `publish` stages SHALL count as the candidate's own on both sides. A `member` convert row SHALL NOT complete a candidate: only the stages that complete a pipeline do. A forecast array master is not attributed this way; its per-member truth is the per-model task projection rows. The two sides are:
 
 - the failure side: latest failure, permanence, retry count, identity filtering, attempt floor, and decision authority;
 - the success side.
@@ -1433,6 +1433,43 @@ When a `member` array row ended with only some of its tasks failed (`partially_f
 
 - **WHEN** a three-member cohort's `state_save_qc` array ends with two tasks succeeded and one failed with a non-transient error
 - **THEN** only the member whose task failed carries the failure; the two members whose tasks succeeded are not blocked by `permanent_failure_guard` and are not resubmitted
+
+#### Scenario: A shared cohort's permanently failed convert blocks every member
+
+- **WHEN** the convert row of a three-member model-less cohort is `permanently_failed` (`SLURM_JOB_FAILED` or `CONVERT_FAILED`) and records its three members
+- **THEN** on every later pass each member candidate's decision is `blocked` by `permanent_failure_guard` with `failure.stage=convert` and `automatic_retry_allowed=false`, no member is dispatched, and no Slurm job is submitted for that cycle
+
+#### Scenario: Override and shared cohorts of one cycle block alike
+
+- **WHEN** a cycle has one override model (its own cohort, its convert row names it) and two models in the shared cohort, and both convert rows are `permanently_failed`
+- **THEN** all three candidates are `blocked` by `permanent_failure_guard`, each by its own cohort's row
+
+#### Scenario: A manual-retry marker releases the shared cohort
+
+- **WHEN** the operator marks the permanently failed convert row's run for a manual retry
+- **THEN** each member's decision is `retry` with `manual_retry_requested`, the next pass dispatches the cohort with its retry attempt, the convert job is submitted again — as the retry successor of the failed row when the cohort is dispatched under that row's own run, as a first row when it is dispatched under another run (the full-chain run used once the cycle's canonical product is ready) — and after that job succeeds the members proceed to forcing
+- **WHEN** the re-submitted convert job fails permanently again
+- **THEN** the members are blocked again and their evidence names the row and run of that latest failure
+
+#### Scenario: An in-flight shared-cohort convert row keeps its members skipped
+
+- **WHEN** the model-less cohort convert row of a cycle is submitted or running
+- **THEN** its member candidates are skipped with reason `active_slurm_job` and are not dispatched, as before this requirement named `convert`
+
+#### Scenario: A shared cohort's convert that used up its retries blocks every member
+
+- **WHEN** the convert row of a model-less cohort failed with a transient error and the retry service used up its budget and marked it `permanently_failed`
+- **THEN** each member candidate is `blocked` by `permanent_failure_guard` with `failure.reason_code` equal to that transient code
+
+#### Scenario: A shared cohort's convert row still failed at the retry limit blocks every member
+
+- **WHEN** the latest convert row of a model-less cohort is still `failed` with a transient error and its attempt has reached the retry limit
+- **THEN** each member candidate is `blocked` with `decision=permanent_failure` and reason `retry_limit_exhausted`
+
+#### Scenario: A succeeded convert row does not complete its members
+
+- **WHEN** the model-less cohort convert row succeeded, no later stage row exists and the member's state holds no failure of another stage
+- **THEN** each member candidate continues at forcing and is not treated as complete
 
 ### Requirement: Failed or unverified forecast cohort task projections SHALL restart from forecast
 
@@ -1965,3 +2002,22 @@ A cycle whose raw data is incomplete when it becomes visible is deferred, not su
 
 - **WHEN** a GFS cycle has entered the GFS window under its per-source lag and its raw data is not complete
 - **THEN** it is deferred and not submitted, and a later pass picks it up once the data is complete
+
+### Requirement: A permanent-failure decision's evidence SHALL name the failed job row
+
+Every candidate decision built by the permanent-failure rung (`decision=permanent_failure`, whichever of its reasons) SHALL carry, as top-level evidence keys next to `failure`, `pipeline_job_id` — the job id of the latest failed row the failure was read from — and, whenever that row's run is a cycle-scope cohort run (a one-model override cohort included), `cohort_run_id` — that row's run id. A decision whose candidate state holds no failed job row of the failed stage SHALL carry neither key, and a row of a run that is not a cycle-scope cohort run SHALL give no `cohort_run_id`. The keys are additions; no existing key changes. Bounded evidence summarization SHALL keep both keys.
+
+#### Scenario: The operator can read the run to retry from the blocked row
+
+- **WHEN** a member of a model-less cohort is blocked by `permanent_failure_guard` because the cohort's convert row is `permanently_failed`
+- **THEN** the blocked row's evidence names that row's `pipeline_job_id` and `cohort_run_id`, and the manual-retry tool accepts that `cohort_run_id` as the run to mark
+
+#### Scenario: The latest failed row is the one named
+
+- **WHEN** a cohort's convert row failed, its retry successor failed too, and the members are blocked
+- **THEN** the evidence names the successor row's `pipeline_job_id`
+
+#### Scenario: The keys survive a summarized pass
+
+- **WHEN** a pass blocks every member of a 132-member cohort and its evidence is summarized to stay within its size bound
+- **THEN** each blocked row still carries `pipeline_job_id` and `cohort_run_id`

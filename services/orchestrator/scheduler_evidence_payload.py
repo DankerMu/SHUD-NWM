@@ -63,6 +63,11 @@ _BOUNDED_CANDIDATE_STATE_EVIDENCE_KEYS: tuple[tuple[str, tuple[str, ...]], ...] 
     # unbounded-shaped, and evidence pressure is precisely the condition under
     # which this refusal has to stay actionable.
     ("refused_restart_stage", ("operator_reentry_sink_refusal", "refused_restart_stage")),
+    # #3574: the failed job row a blocked candidate's decision names, and the run id
+    # the manual-retry tool takes.  A cohort-wide convert failure blocks every
+    # member, which is exactly the pass that gets summarized.
+    ("pipeline_job_id", ("pipeline_job_id",)),
+    ("cohort_run_id", ("cohort_run_id",)),
 )
 _UNRECOGNIZED_CANDIDATE_SUMMARY_ERROR = "unrecognized_candidate_shape"
 #: #1905: the mode recorded by the non-blocking summary tier.  The reader keys
