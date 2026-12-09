@@ -116,6 +116,10 @@ exact commands, the evidence-root source and the execution discipline of the com
     (`config/resource_profiles.yaml`, `overrides`) is a cohort of its own, all other models
     share one. Each cohort has its own convert job row and its own run id, and a deterministic
     conversion error fails all of them.
+    - `/ops` does not show such a cycle as failed (#3607): the page reads the jobs of runs
+      that node-27 imported, and a cycle whose convert failed has no run to import, so its
+      stages read `pending` there. The stall probe's mail and `list-operator-actions` on the
+      compute control host are where it shows.
     - Every candidate is listed in `blocked_candidates` with `permanent_failure` (reason
       `permanent_failure_guard`, `failure.stage` = `convert`), each by its own cohort's row:
       an override model by the row that names it, every other model by the shared cohort's

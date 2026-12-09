@@ -15,6 +15,13 @@
 - 真实卡住：autopipe 多轮非 0、同一 run 反复 failed，public `/health` 失败，
   或计算角色的 Slurm 作业 terminal 后 shared object-store/published 不更新。
 
+`/ops` 页面判断不了第三种里"计算侧被拦住"的那一类（#3607）。它的阶段、作业、成功率都读
+`ops.pipeline_job`，而这张表只由 node-27 按 run 导入（要有 run 目录和 `manifest.json`）。在计算侧被
+拦住或永久失败的 cycle——例如 convert 永久失败——没有可导入的 run：`/ops` 上它的各阶段显示为
+`pending`，作业列表为空，成功率的分母里也没有它，和"还没轮到"看起来一样。这类 cycle 的权威入口在
+计算侧：停摆探针的告警邮件（点名卡住的 cycle，见 §6.2.6）和计算控制主机上的
+`list-operator-actions`。页面标题下有一句同样意思的说明。
+
 推荐检查顺序：
 
 ```bash

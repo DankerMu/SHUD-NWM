@@ -227,6 +227,10 @@ export function MonitoringPage({ mode = 'monitoring' }: MonitoringPageProps) {
         </p>
       </div>
 
+      <p data-testid="ops-data-scope-note" className="text-sm text-muted">
+        本页只显示已导入 run 的作业。在计算侧被拦住或永久失败的 cycle 没有可导入的 run，各阶段在这里显示为 pending；这类 cycle 以停摆探针的告警邮件和计算控制主机上的 list-operator-actions 为准。
+      </p>
+
       <div className="grid gap-3 rounded-md border border-border bg-panel p-3 sm:grid-cols-[12rem_minmax(16rem,20rem)]">
         <div className="space-y-1">
           <span className="text-xs font-medium uppercase text-muted">Source</span>
