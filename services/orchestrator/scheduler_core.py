@@ -509,6 +509,13 @@ class ProductionScheduler:
             cycle_completion_status_provider=self._cycle_completion_status,
             required_lead_hours_for_candidate=self._required_warm_start_lead_hours,
             lineage_cutover_for_model_source=self._lineage_cutover_for_model_source,
+            # #3610: construction's own routing, over the construction context
+            # built at call time (a plain dataclass; building it runs nothing).
+            terminal_candidate_would_skip=lambda candidate, cycle, decision: (
+                _scheduler._scheduler_candidates.terminal_candidate_would_skip(
+                    self._candidate_construction_context(), candidate, cycle, decision
+                )
+            ),
         )
 
     def _cycle_completion_status(

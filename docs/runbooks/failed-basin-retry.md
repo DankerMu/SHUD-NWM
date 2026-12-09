@@ -187,21 +187,40 @@ exact commands, the evidence-root source and the execution discipline of the com
       cycle is released or leaves the scheduler's window, whose lower edge is the current
       time minus `NHMS_SCHEDULER_CYCLE_LAG_HOURS` minus `NHMS_SCHEDULER_LOOKBACK_HOURS`,
       each step rounded down to the cycle grid. Nothing abandons the cycle before that.
-    - The **other** source is not held by such a cycle (#3595) when every model in the
-      cycle's completion scope is blocked by the guard (`blocked` /
+    - The **other** source is not held by such a cycle (#3595, widened by #3610) when at
+      least one model in the cycle's completion scope is blocked by the guard (`blocked` /
       `permanent_failure_guard` — any row with status `permanently_failed`, whatever its
-      error code, and a row still `failed` whose failure is not retryable): its later cycles are selected and submitted in the same pass. The failed
-      cycle stays selected and its candidates stay in `blocked_candidates`. In the pass
+      error code, and a row still `failed` whose failure is not retryable) and every other
+      model in that scope has finished: its decision is `terminal_hydro_success` or
+      `terminal_pipeline_success` and the pass lists it in `skipped_candidates` under that
+      reason. So a cycle in which one cohort's convert failed permanently while another
+      cohort's models finished no longer holds the other source: its later cycles are
+      selected and submitted in the same pass. The failed
+      cycle stays selected; its guard-blocked candidates stay in `blocked_candidates`, the
+      finished ones in `skipped_candidates`. In the pass
       evidence, `source_cycles` holds one entry of type `backfill_global_deferral_lifted`
-      naming the failed cycle (reason `permanent_failure_global_deferral_lifted`,
-      `guard_held_model_count`), and `backfill.global_deferral_lifted_count` counts them
+      naming the failed cycle (reason `permanent_failure_global_deferral_lifted`;
+      `guard_held_model_count` = the guard-blocked models, `terminal_model_count` = the
+      finished ones, `0` when there are none; together the models in scope), and
+      `backfill.global_deferral_lifted_count` counts them
       (`0` on a backfill pass that lifted nothing).
       - The other source **is** still held (`backfill_deferred_waiting_for_global_prior_cycle`)
-        when any model of the failed cycle has another decision: one cohort's convert failed
-        while another cohort's models finished (some `terminal_hydro_success`, the rest
-        guard-blocked), a requested manual retry, a cancelled row, a row still `failed` with a
+        when any model of the failed cycle is neither of the two: a requested manual retry,
+        a cancelled row, a row still `failed` with a
         transient error code at its retry limit (`retry_limit_exhausted`), a policy-blocked
-        row.
+        row, or a finished model that the pass does **not** list in `skipped_candidates`
+        under `terminal_hydro_success` / `terminal_pipeline_success` — it is sent to a retry
+        or a block instead and still has work or a blocker of its own (for example its run
+        manifest or its successor checkpoint is missing, its initial state does not match
+        or is not admitted by the warm-start gate, its journal identity is quarantined, its
+        direct-grid contract is invalid). The authoritative sign that the hold was lifted is
+        the `backfill_global_deferral_lifted` entry itself. When it is absent, check the
+        finished models: each must be in `skipped_candidates` with one of the two terminal
+        reasons. (The guard side is judged on the model's state decision, not on the reason
+        its candidate is finally listed under: a guard-blocked model may appear in
+        `blocked_candidates` under a warm-start reason and still count as guard-blocked.)
+        A cycle whose models have all finished and none is guard-blocked is an ordinary gap
+        and holds the other source as before.
       - Nothing is stored for this: the condition is recomputed in every pass. Marking the
         failed run for a manual retry therefore makes the failed cycle hold the other source
         again from the next pass (its later cycle is deferred again, even if its jobs are

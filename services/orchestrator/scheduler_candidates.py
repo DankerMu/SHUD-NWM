@@ -448,45 +448,7 @@ def build_candidates(
                 # the existing terminal skip exit for those; only non-terminal
                 # candidates reach the warm-admission gate.
                 classify_candidate_state()
-                if (
-                    state_decision is not None
-                    and state_decision.action == "skip"
-                    and state_decision.reason in _STRICT_WARM_START_TERMINAL_SKIP_REASONS
-                    # This exit's ``continue`` bypasses the whole downstream
-                    # terminal ladder, so it has to carry EVERY gate the cycle
-                    # verdict applies past the terminal decision — otherwise the
-                    # pass receipt reports "done" for a (model, cycle) that
-                    # ``_cycle_completion_verdict`` simultaneously scores
-                    # ``gap``: the cycle keeps the source's single oldest-gap
-                    # slot while the ``state_snapshot_index_*`` blocker evidence
-                    # operators relied on disappears from the receipt.
-                    #
-                    # The verdict path has exactly two such gates, and both are
-                    # REFERENCED here rather than re-implemented, so a later
-                    # edit to either cannot desynchronise the two paths again:
-                    #
-                    #   1. the closed not-ready reason allowlist, reached
-                    #      through ``_terminal_init_state_verdict`` — at this
-                    #      exit ``strict_warm_start`` is always not-ready (the
-                    #      enclosing branch guarantees it), so this predicate
-                    #      reduces to the allowlist test and cannot disturb the
-                    #      ``match`` / ``absent`` shapes;
-                    #   2. successor continuity, where ``None`` means "no
-                    #      verdict was reached" and silence is not proof —
-                    #      hence ``_successor_state_proves_continuity`` and NOT
-                    #      the laxer ``_successor_state_terminal_can_skip`` the
-                    #      sibling exit one branch up uses (that exit sits ahead
-                    #      of a strict resolution being required at all).
-                    #
-                    # Non-conforming rows fall through to the existing ladder
-                    # and keep their pre-#1775 routing — blocked with the typed
-                    # strict reason — so this introduces no new wedge.
-                    and _scheduler_discovery._terminal_init_state_verdict(
-                        state_decision.evidence, strict_warm_start
-                    )
-                    != TERMINAL_INIT_STATE_CONFLICT
-                    and _scheduler_discovery._successor_state_proves_continuity(successor_state)
-                ):
+                if _strict_not_ready_terminal_skips(state_decision, strict_warm_start, successor_state):
                     skipped.append(
                         {
                             **candidate.to_dict(),
@@ -541,98 +503,79 @@ def build_candidates(
                 and state_decision.action == "skip"
                 and state_decision.reason != "active_slurm_job"
             ):
-                if (
-                    strict_warm_start is not None
-                    and state_decision.reason in _STRICT_WARM_START_TERMINAL_SKIP_REASONS
-                ):
-                    if _terminal_decision_matches_strict_warm_start(state_decision.evidence, strict_warm_start):
-                        if not _terminal_decision_run_manifest_matches_strict_warm_start(
+                route, identity_quarantine = _terminal_skip_dispatch_route(
+                    context,
+                    candidate,
+                    cycle,
+                    state_decision,
+                    strict_warm_start,
+                    successor_state,
+                )
+                if route == _TERMINAL_SKIP_ROUTE_STRICT_RUN_MANIFEST_MISSING:
+                    state_decision = CandidateStateDecision(
+                        "retry",
+                        "strict_warm_start_terminal_run_manifest_missing",
+                        _strict_warm_start_run_manifest_retry_evidence(
                             state_decision.evidence,
                             strict_warm_start,
-                        ):
-                            state_decision = CandidateStateDecision(
-                                "retry",
-                                "strict_warm_start_terminal_run_manifest_missing",
-                                _strict_warm_start_run_manifest_retry_evidence(
-                                    state_decision.evidence,
-                                    strict_warm_start,
-                                ),
-                            )
-                            # Emitting point for a ``forecast`` restart: consult
-                            # the per-model forcing witness before it leaves (#1826).
-                            state_decision = _strict_warm_start_forcing_witness_decision(
-                                candidate,
-                                raw_candidate_state,
-                                state_decision,
-                            )
-                        elif successor_state is not None and not bool(successor_state.get("ready")):
-                            state_decision = CandidateStateDecision(
-                                "retry",
-                                "strict_warm_start_successor_checkpoint_missing",
-                                _strict_warm_start_successor_retry_evidence(
-                                    state_decision.evidence,
-                                    successor_state,
-                                ),
-                            )
-                        else:
-                            skipped.append(
-                                {
-                                    **candidate.to_dict(),
-                                    "reason": state_decision.reason,
-                                    "state_evidence": _evidence_safe(
-                                        _merge_state_evidence(state_decision.evidence, strict_warm_start)
-                                    ),
-                                }
-                            )
-                            continue
-                    else:
-                        state_decision = _strict_warm_start_terminal_mismatch_decision(
+                        ),
+                    )
+                    # Emitting point for a ``forecast`` restart: consult
+                    # the per-model forcing witness before it leaves (#1826).
+                    state_decision = _strict_warm_start_forcing_witness_decision(
+                        candidate,
+                        raw_candidate_state,
+                        state_decision,
+                    )
+                elif route == _TERMINAL_SKIP_ROUTE_STRICT_SUCCESSOR_CHECKPOINT_MISSING:
+                    state_decision = CandidateStateDecision(
+                        "retry",
+                        "strict_warm_start_successor_checkpoint_missing",
+                        _strict_warm_start_successor_retry_evidence(
                             state_decision.evidence,
-                            strict_warm_start,
-                            raw_candidate_state,
-                            reentry_match=functools.partial(
-                                _scheduler_generation.operator_reentry_confirmation_match,
-                                context.active_repository,
-                                source_id=candidate.source_id,
-                                cycle_time=candidate.cycle_time_utc,
-                                model_id=candidate.model_id,
-                                decision=_scheduler_generation.OPERATOR_REENTRY_BUDGET_DECISION,
+                            successor_state,
+                        ),
+                    )
+                elif route == _TERMINAL_SKIP_ROUTE_STRICT_SKIP:
+                    skipped.append(
+                        {
+                            **candidate.to_dict(),
+                            "reason": state_decision.reason,
+                            "state_evidence": _evidence_safe(
+                                _merge_state_evidence(state_decision.evidence, strict_warm_start)
                             ),
-                        )
-                        # Same emitting point ruling as the run-manifest leg above
-                        # (#1826).  The budget-exhausted ``blocked`` leg of this
-                        # decision is left alone by the guard helper itself.
-                        state_decision = _strict_warm_start_forcing_witness_decision(
-                            candidate,
-                            raw_candidate_state,
-                            state_decision,
-                        )
-                elif (
-                    successor_state is not None
-                    and not bool(successor_state.get("ready"))
-                    and state_decision.reason in _STRICT_WARM_START_TERMINAL_SKIP_REASONS
-                ):
+                        }
+                    )
+                    continue
+                elif route == _TERMINAL_SKIP_ROUTE_STRICT_INIT_STATE_MISMATCH:
+                    state_decision = _strict_warm_start_terminal_mismatch_decision(
+                        state_decision.evidence,
+                        strict_warm_start,
+                        raw_candidate_state,
+                        reentry_match=functools.partial(
+                            _scheduler_generation.operator_reentry_confirmation_match,
+                            context.active_repository,
+                            source_id=candidate.source_id,
+                            cycle_time=candidate.cycle_time_utc,
+                            model_id=candidate.model_id,
+                            decision=_scheduler_generation.OPERATOR_REENTRY_BUDGET_DECISION,
+                        ),
+                    )
+                    # Same emitting point ruling as the run-manifest leg above
+                    # (#1826).  The budget-exhausted ``blocked`` leg of this
+                    # decision is left alone by the guard helper itself.
+                    state_decision = _strict_warm_start_forcing_witness_decision(
+                        candidate,
+                        raw_candidate_state,
+                        state_decision,
+                    )
+                elif route == _TERMINAL_SKIP_ROUTE_SUCCESSOR_CHECKPOINT_MISSING:
                     state_decision = CandidateStateDecision(
                         "retry",
                         "strict_warm_start_successor_checkpoint_missing",
                         _strict_warm_start_successor_retry_evidence(state_decision.evidence, successor_state),
                     )
-                elif (
-                    state_decision.reason in _STRICT_WARM_START_TERMINAL_SKIP_REASONS
-                    and not _terminal_decision_has_run_manifest(state_decision.evidence)
-                ):
-                    # #2555: the run manifest and the journal lineage are independent
-                    # sources, so a manifest-missing skip can also carry a stale journal
-                    # token.  The §8.7 quarantine judges the ORIGINAL skip first; a
-                    # positive decision (retry or breaker-blocked) takes over so the
-                    # rerun is stamped and counted by the breaker.  No judgement keeps
-                    # the manifest-missing retry exactly as before.
-                    identity_quarantine = _journal_predecessor_identity_quarantine(
-                        context,
-                        candidate,
-                        cycle,
-                        state_decision,
-                    )
+                elif route == _TERMINAL_SKIP_ROUTE_RUN_MANIFEST_MISSING:
                     state_decision = (
                         identity_quarantine
                         if identity_quarantine is not None
@@ -645,47 +588,43 @@ def build_candidates(
                     # Emitting point for a ``forecast`` restart: consult the
                     # per-model forcing witness before it leaves (#2396, #1843).
                     # Unconditional because this leg is reachable only when
-                    # ``strict_warm_start is None`` -- the first strict branch
-                    # above consumes every not-None x
-                    # ``_STRICT_WARM_START_TERMINAL_SKIP_REASONS`` shape -- and no
+                    # ``strict_warm_start is None`` -- the strict legs of
+                    # ``_terminal_skip_dispatch_route`` route every not-None x
+                    # ``_STRICT_WARM_START_TERMINAL_SKIP_REASONS`` shape to a
+                    # ``_TERMINAL_SKIP_ROUTE_STRICT_*`` route -- and no
                     # later consultation runs on that lane.
                     state_decision = _strict_warm_start_forcing_witness_decision(
                         candidate,
                         raw_candidate_state,
                         state_decision,
                     )
-                else:
-                    identity_quarantine = _journal_predecessor_identity_quarantine(
-                        context,
-                        candidate,
-                        cycle,
-                        state_decision,
-                    )
-                    if identity_quarantine is not None:
-                        # REPLACE the skip decision (do not merely drop the
-                        # append): the generic skip re-check further down
-                        # would otherwise re-skip this candidate, and the
-                        # retry evidence must reach the candidate.
-                        state_decision = identity_quarantine
-                        if strict_warm_start is None:
-                            # The quarantine retry restarts at ``forecast``, so it must
-                            # consult the per-model forcing witness before it leaves
-                            # (#1844).  Lane-scoped: with strict warm-start evidence the
-                            # consultation after the upgrade below already runs on it.
-                            state_decision = _strict_warm_start_forcing_witness_decision(
-                                candidate,
-                                raw_candidate_state,
-                                state_decision,
-                            )
-                    else:
-                        skipped.append(
-                            {
-                                **candidate.to_dict(),
-                                "reason": state_decision.reason,
-                                "state_evidence": _evidence_safe(state_decision.evidence),
-                            }
+                elif route == _TERMINAL_SKIP_ROUTE_IDENTITY_QUARANTINE:
+                    # REPLACE the skip decision (do not merely drop the
+                    # append): the generic skip re-check further down
+                    # would otherwise re-skip this candidate, and the
+                    # retry evidence must reach the candidate.
+                    state_decision = identity_quarantine
+                    if strict_warm_start is None:
+                        # The quarantine retry restarts at ``forecast``, so it must
+                        # consult the per-model forcing witness before it leaves
+                        # (#1844).  Lane-scoped: with strict warm-start evidence the
+                        # consultation after the upgrade below already runs on it.
+                        state_decision = _strict_warm_start_forcing_witness_decision(
+                            candidate,
+                            raw_candidate_state,
+                            state_decision,
                         )
-                        continue
+                elif route == _TERMINAL_SKIP_ROUTE_SKIP:
+                    skipped.append(
+                        {
+                            **candidate.to_dict(),
+                            "reason": state_decision.reason,
+                            "state_evidence": _evidence_safe(state_decision.evidence),
+                        }
+                    )
+                    continue
+                else:
+                    raise AssertionError(route)
             pre_upgrade_decision = state_decision
             state_decision = _upgrade_retry_for_strict_warm_start_manifest(
                 state_decision,
@@ -2345,6 +2284,217 @@ def _merge_state_evidence(
         else:
             merged[key] = value
     return _evidence_safe(merged)
+
+
+def _strict_not_ready_terminal_skips(
+    state_decision: CandidateStateDecision | None,
+    strict_warm_start: Mapping[str, Any],
+    successor_state: Mapping[str, Any] | None,
+) -> bool:
+    """Whether ``build_candidates`` takes the strict-not-ready terminal skip exit (#1775 D4).
+
+    Asked only inside the strict-not-ready block of ``build_candidates``
+    (strict evidence present and not ready, the missing-forcing repair flag
+    off), after ``classify_candidate_state()`` and before warm admission; the
+    "enclosing branch" of the comment below is that block.  Read-only: the
+    decision, the strict evidence and the successor state it is given.
+    """
+
+    return (
+        state_decision is not None
+        and state_decision.action == "skip"
+        and state_decision.reason in _STRICT_WARM_START_TERMINAL_SKIP_REASONS
+        # The caller's ``continue`` on this exit bypasses the whole downstream
+        # terminal ladder, so it has to carry EVERY gate the cycle
+        # verdict applies past the terminal decision — otherwise the
+        # pass receipt reports "done" for a (model, cycle) that
+        # ``_cycle_completion_verdict`` simultaneously scores
+        # ``gap``: the cycle keeps the source's single oldest-gap
+        # slot while the ``state_snapshot_index_*`` blocker evidence
+        # operators relied on disappears from the receipt.
+        #
+        # The verdict path has exactly two such gates, and both are
+        # REFERENCED here rather than re-implemented, so a later
+        # edit to either cannot desynchronise the two paths again:
+        #
+        #   1. the closed not-ready reason allowlist, reached
+        #      through ``_terminal_init_state_verdict`` — at this
+        #      exit ``strict_warm_start`` is always not-ready (the
+        #      enclosing branch guarantees it), so this predicate
+        #      reduces to the allowlist test and cannot disturb the
+        #      ``match`` / ``absent`` shapes;
+        #   2. successor continuity, where ``None`` means "no
+        #      verdict was reached" and silence is not proof —
+        #      hence ``_successor_state_proves_continuity`` and NOT
+        #      the laxer ``_successor_state_terminal_can_skip`` the
+        #      sibling ``completed_duplicate_pipeline`` exit of
+        #      ``build_candidates`` uses (it sits just ahead of the
+        #      strict-not-ready block, i.e. ahead of a strict
+        #      resolution being required at all).
+        #
+        # Non-conforming rows fall through to the existing ladder
+        # and keep their pre-#1775 routing — blocked with the typed
+        # strict reason — so this introduces no new wedge.
+        and _scheduler_discovery._terminal_init_state_verdict(
+            state_decision.evidence, strict_warm_start
+        )
+        != TERMINAL_INIT_STATE_CONFLICT
+        and _scheduler_discovery._successor_state_proves_continuity(successor_state)
+    )
+
+
+#: Routes of the terminal-skip dispatch in ``build_candidates``: one per leg,
+#: in the order the legs are tested.  Two are skip exits
+#: (``_TERMINAL_SKIP_ROUTE_STRICT_SKIP``, ``_TERMINAL_SKIP_ROUTE_SKIP``); every
+#: other route re-routes the skip decision to a retry or a block.
+_TERMINAL_SKIP_ROUTE_STRICT_RUN_MANIFEST_MISSING = "strict_run_manifest_missing"
+_TERMINAL_SKIP_ROUTE_STRICT_SUCCESSOR_CHECKPOINT_MISSING = "strict_successor_checkpoint_missing"
+_TERMINAL_SKIP_ROUTE_STRICT_SKIP = "strict_skip"
+_TERMINAL_SKIP_ROUTE_STRICT_INIT_STATE_MISMATCH = "strict_init_state_mismatch"
+_TERMINAL_SKIP_ROUTE_SUCCESSOR_CHECKPOINT_MISSING = "successor_checkpoint_missing"
+_TERMINAL_SKIP_ROUTE_RUN_MANIFEST_MISSING = "run_manifest_missing"
+_TERMINAL_SKIP_ROUTE_IDENTITY_QUARANTINE = "identity_quarantine"
+_TERMINAL_SKIP_ROUTE_SKIP = "skip"
+
+
+def _terminal_skip_dispatch_route(
+    context: SchedulerCandidateConstructionContext,
+    candidate: SchedulerCandidateLike,
+    cycle: SchedulerSourceCycleLike,
+    state_decision: CandidateStateDecision,
+    strict_warm_start: Mapping[str, Any] | None,
+    successor_state: Mapping[str, Any] | None,
+) -> tuple[str, CandidateStateDecision | None]:
+    """The leg of the terminal-skip dispatch ``build_candidates`` takes for a skip decision.
+
+    Asked for every ``skip`` decision except ``active_slurm_job`` that gets past
+    warm admission, the identity-mismatch gate and the ``blocked`` gate — every
+    skip reason, with or without strict evidence.  Returns the route and, on the
+    two legs that judge it (``_TERMINAL_SKIP_ROUTE_RUN_MANIFEST_MISSING`` and the
+    last leg), the §8.7 journal-identity quarantine decision; ``None`` on every
+    other leg.  ``_TERMINAL_SKIP_ROUTE_IDENTITY_QUARANTINE`` always carries a
+    decision.  The quarantine is judged lazily, after the successor and the
+    run-manifest tests, exactly where the dispatch judged it inline.
+
+    Read-only: the decision's evidence, the strict evidence, the successor state
+    and, on the two quarantine legs, the repository reads of
+    ``_journal_predecessor_identity_quarantine``.
+    """
+
+    if (
+        strict_warm_start is not None
+        and state_decision.reason in _STRICT_WARM_START_TERMINAL_SKIP_REASONS
+    ):
+        if _terminal_decision_matches_strict_warm_start(state_decision.evidence, strict_warm_start):
+            if not _terminal_decision_run_manifest_matches_strict_warm_start(
+                state_decision.evidence,
+                strict_warm_start,
+            ):
+                return _TERMINAL_SKIP_ROUTE_STRICT_RUN_MANIFEST_MISSING, None
+            elif successor_state is not None and not bool(successor_state.get("ready")):
+                return _TERMINAL_SKIP_ROUTE_STRICT_SUCCESSOR_CHECKPOINT_MISSING, None
+            else:
+                return _TERMINAL_SKIP_ROUTE_STRICT_SKIP, None
+        else:
+            return _TERMINAL_SKIP_ROUTE_STRICT_INIT_STATE_MISMATCH, None
+    elif (
+        successor_state is not None
+        and not bool(successor_state.get("ready"))
+        and state_decision.reason in _STRICT_WARM_START_TERMINAL_SKIP_REASONS
+    ):
+        return _TERMINAL_SKIP_ROUTE_SUCCESSOR_CHECKPOINT_MISSING, None
+    elif (
+        state_decision.reason in _STRICT_WARM_START_TERMINAL_SKIP_REASONS
+        and not _terminal_decision_has_run_manifest(state_decision.evidence)
+    ):
+        # #2555: the run manifest and the journal lineage are independent
+        # sources, so a manifest-missing skip can also carry a stale journal
+        # token.  The §8.7 quarantine judges the ORIGINAL skip first; a
+        # positive decision (retry or breaker-blocked) takes over so the
+        # rerun is stamped and counted by the breaker.  No judgement keeps
+        # the manifest-missing retry exactly as before.
+        identity_quarantine = _journal_predecessor_identity_quarantine(
+            context,
+            candidate,
+            cycle,
+            state_decision,
+        )
+        return _TERMINAL_SKIP_ROUTE_RUN_MANIFEST_MISSING, identity_quarantine
+    else:
+        identity_quarantine = _journal_predecessor_identity_quarantine(
+            context,
+            candidate,
+            cycle,
+            state_decision,
+        )
+        if identity_quarantine is not None:
+            return _TERMINAL_SKIP_ROUTE_IDENTITY_QUARANTINE, identity_quarantine
+        else:
+            return _TERMINAL_SKIP_ROUTE_SKIP, None
+
+
+#: The two routes of the skip dispatch that are skip exits; any other route,
+#: an unknown one included, is not.
+_TERMINAL_SKIP_ROUTE_SKIP_EXITS = frozenset({_TERMINAL_SKIP_ROUTE_STRICT_SKIP, _TERMINAL_SKIP_ROUTE_SKIP})
+
+
+def terminal_candidate_would_skip(
+    context: SchedulerCandidateConstructionContext,
+    candidate: SchedulerCandidateLike,
+    cycle: SchedulerSourceCycleLike,
+    decision: CandidateStateDecision | None,
+) -> bool:
+    """Whether ``build_candidates`` lists this terminal-success candidate in ``skipped`` (#3610).
+
+    Asked by the guard-held predicate of discovery for an in-scope model of a
+    selected, available cycle that has a state provider; the gates of
+    ``build_candidates`` that cannot apply there (out-of-scope and lineage
+    models, an unavailable cycle, the duplicate and active-orchestration gates
+    that need no state provider, the candidate limit) are not repeated.  What
+    remains, in construction's order: the direct-grid contract gate; then the
+    strict-not-ready block (seam A when the missing-forcing repair flag is off,
+    warm admission blocks it when on); otherwise the identity-mismatch gate and
+    the route of the skip dispatch (seam B), a skip exit only by
+    ``_TERMINAL_SKIP_ROUTE_SKIP_EXITS``.
+
+    Read-only: the strict and successor evidence construction reads for the
+    candidate and, on the dispatch's two quarantine legs, the repository reads
+    of the §8.7 quarantine.  No ``pipeline_events`` field is read anywhere on
+    this path (the terminal helpers read ``terminal_source``,
+    ``terminal_status``, ``hydro_run``, ``candidate_state`` and
+    ``run_manifest_initial_state``), so a decision computed with
+    ``event_evidence=False`` routes exactly as construction's does.
+    """
+
+    if (
+        decision is None
+        or decision.action != "skip"
+        or decision.reason not in _STRICT_WARM_START_TERMINAL_SKIP_REASONS
+    ):
+        return False
+    if _direct_grid_source_scope_block(candidate, cycle.discovery) is not None:
+        return False
+    strict_warm_start = context.strict_warm_start_for_candidate(candidate, cycle)
+    successor_state = (
+        context.successor_state_for_candidate(candidate, cycle)
+        if callable(context.successor_state_for_candidate)
+        else None
+    )
+    if strict_warm_start is not None and not bool(strict_warm_start.get("ready")):
+        if not bool(getattr(context.config, "repair_missing_forcing", False)):
+            return _strict_not_ready_terminal_skips(decision, strict_warm_start, successor_state)
+        return False
+    if context.candidate_state_identity_mismatch_detector(decision.evidence):
+        return False
+    route, _identity_quarantine = _terminal_skip_dispatch_route(
+        context,
+        candidate,
+        cycle,
+        decision,
+        strict_warm_start,
+        successor_state,
+    )
+    return route in _TERMINAL_SKIP_ROUTE_SKIP_EXITS
 
 
 def _terminal_decision_matches_strict_warm_start(
