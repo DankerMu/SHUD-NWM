@@ -174,9 +174,38 @@ exact commands, the evidence-root source and the execution discipline of the com
         by itself (`resume_after_completed_stage`).
       - If the retried convert fails again, the next pass is back on the guard and names
         the `_retry_<n>` row; mark again only after the cause is fixed.
-      - A marker placed after the failed cycle has left the scheduler's window does not
-        get the convert submitted again (measured in #3612): mark while the cycle is still
-        listed in `blocked_candidates`.
+      - Mark while the failed cycle is inside the scheduler's window. After it has left
+        the window (#3620; measured in #3612):
+        - Nothing re-runs it.
+        - While the next cycle of the source is the selected one and is held for the
+          failed cycle's missing checkpoint, the predecessor backfill looks at the failed
+          cycle. With the failed cycle's raw manifest present, it finds the state decision
+          blocked and does not emit it: its candidates stay in `blocked_candidates` with
+          `permanent_failure` (reason `permanent_failure_guard`), now with a
+          `predecessor_backfill_marker` in `state_evidence`, and `list-operator-actions`
+          and the stall probe keep naming it. The held cycle's emission record for it
+          reads `status: blocked`, `blocked_by: state_decision`. A summarized pass
+          (`evidence_compaction.mode` = `non_blocking_summary`) keeps neither the marker
+          nor the emission records: there, recognise such a row by its `cycle_time`,
+          which is older than every cycle of its source that the pass selected
+          (`source_cycles`).
+        - A marker placed in that phase dispatches nothing. A row that carries the
+          `predecessor_backfill_marker` is not released by marking: the pass after the
+          marker has no row for the failed cycle, and the held cycle's emission record
+          reads `status: skipped`, `reason: predecessor_manual_retry_not_emittable`,
+          with `predecessor_emission_blocked: true`.
+        - With the failed cycle's raw manifest no longer present, the state decision is
+          not read at all: the record is `status: skipped`,
+          `reason: predecessor_raw_manifest_not_ready`, marked or not, the failed cycle
+          has no row, only the held cycle is in `blocked_candidates`, and
+          `list-operator-actions` lists nothing.
+        - One cycle later nothing looks at the failed cycle any more, marked or not: it
+          has no row and no emission record, while the source is still held. Each
+          selected cycle is blocked on the missing checkpoint of the cycle before it,
+          the backfill's record for that one reads `status: blocked` with the same
+          strict reason, and the stall probe reports the held cycles.
+        - Only a state-index entry published for the failed cycle releases the next one;
+          there is no tool for that and no decided procedure (#3612).
     - The stall probe (`scripts/node22_scheduler_stall_health.py`) reports such a cycle
       whatever its cohorts are: the no-progress tracker holds one
       `blocked:permanent_failure_guard` entry per candidate. Only a pass that submits

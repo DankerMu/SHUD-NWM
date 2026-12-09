@@ -10,6 +10,11 @@ configured the way the production template configures it.
 ``--repair-missing-forcing`` case (``test_m4b_repair_missing_forcing_...``) and added the
 ``test_3619_...`` shapes; those are measured on the services after that change.
 
+#3620 re-pinned the after-window tests (``test_m2_...``, ``test_m2b_with_...``, the after-window
+``test_m4a_...`` and the ``test_m5_...`` loop phase): the §8.6 emitter now asks for the predecessor's
+state decision, so the failed 00Z is a guard-blocked row after it left the window instead of being
+re-dispatched every pass.
+
 The harness is ``tests/test_scheduler_permanent_convert_failure.py::_Chain``:
 ``ProductionScheduler.run_once``, the real ``ForecastOrchestrator``, the real file
 journal, with only Slurm faked.  ``_StrictIndex`` makes it strict from this file
@@ -109,10 +114,10 @@ PENDING = "block_predecessor_pending"
 WARM = "warm_continue"
 MANIFEST_NOT_READY = "predecessor_raw_manifest_not_ready"
 CONVERT_RUN = "cycle_gfs_2026052100_convert_cohort_409353b97266"
-#: The run the §8.6 emitter's candidate is dispatched under: no state decision, so a ``full`` cohort.
+#: 00Z's stage-less ``full`` cohort run: the marked forcing failure's rerun (#3619).  Before #3620 the
+#: §8.6 emitter dispatched the failed 00Z under it every pass after 00Z left the window.
 EMITTED_RUN = "cycle_gfs_2026052100_full_cohort_409353b97266"
 CONVERT_JOB = f"job_{CONVERT_RUN}_convert"
-EMITTED_JOB = f"job_{EMITTED_RUN}_convert"
 FULL_CHAIN = ["convert", "forcing", "forecast", "state_save_qc"]
 LOOP_PASSES = 6
 #: #3619: the manual-retry decision's marker for a stage-less retry of a failed convert / forcing.
@@ -344,8 +349,16 @@ def _guard_rows() -> list[tuple[object, ...]]:
     ]
 
 
-def _emitted_c0_rows() -> list[tuple[object, ...]]:
-    return [("candidates", "gfs_2026052100", model, None, None, None, False, False, True) for model in MODELS]
+def _guard_rows_after_the_window() -> list[tuple[object, ...]]:
+    """``_guard_rows`` as the §8.6 emitter writes them (#3620): the same decision, plus its marker."""
+
+    return [row[:-1] + (True,) for row in _guard_rows()]
+
+
+def _guard_records(successor: str = "gfs_2026052112") -> list[tuple[object, ...]]:
+    return [
+        (successor, model, "blocked", pcf.GUARD, "2026-05-21T00:00:00+00:00") for model in MODELS
+    ]
 
 
 def _records(result: scheduler_module.SchedulerPassResult) -> list[tuple[object, ...]]:
@@ -510,8 +523,9 @@ def test_m2_out_of_the_window_12z_is_held_by_the_strict_index_reason_with_no_ope
     ``..._prior_checkpoint_missing_after_history``: the strict return (``scheduler_generation_gate.py``,
     the ``_db_free_strict_warm_start_required_for`` branch) puts the index's own reason on the
     candidate instead.  ``operator_action_required`` and ``self_heal_expected`` are absent;
-    ``predecessor_emission_blocked`` is False.  Every pass is ``submitted_partial`` with 3 submitted
-    and 3 failed: the re-dispatched 00Z (``test_m2b``).
+    ``predecessor_emission_blocked`` is False.  Since #3620 every pass is ``planned`` with nothing
+    submitted: the failed 00Z is a blocked row of its own (``test_m2b``), not a re-dispatch, so the
+    pass's blocked rows are 12Z's three and 00Z's three.
     """
 
     chain, _index = _failed_then_out_of_window(tmp_path, monkeypatch)
@@ -519,65 +533,93 @@ def test_m2_out_of_the_window_12z_is_held_by_the_strict_index_reason_with_no_ope
     passes = _drive(chain, PHASE_A, LOOP_PASSES)
 
     for run in passes:
-        assert [row for row in _rows(run.result) if row[0] == "blocked_candidates"] == _held("gfs_2026052112")
+        assert [row for row in _rows(run.result) if row[0] == "blocked_candidates"] == sorted(
+            _guard_rows_after_the_window() + _held("gfs_2026052112")
+        )
         assert _emission_flags(run.result, "gfs_2026052112") == {False}
-        assert pcf._face(run.result) == ("submitted_partial", 3, 3, 3)
+        assert pcf._face(run.result) == ("planned", 0, 0, 6)
         assert pcf._deferred(run.evidence) == [
             ("gfs_2026052200", pcf.DEFERRED_PRIOR),
             ("gfs_2026052212", pcf.DEFERRED_PRIOR),
             ("gfs_2026052300", pcf.DEFERRED_PRIOR),
         ]
         _no_global_turn(run.evidence)
+        # 00Z's guard rows carry no ``registry_cutover_transition``: read 12Z's rows only.
         assert [
             (
                 row["state_evidence"]["registry_cutover_transition"]["selected_predecessor"]["valid_time"],
                 row["state_evidence"]["registry_cutover_transition"]["typed_reason"],
             )
             for row in run.evidence["blocked_candidates"]
+            if row["cycle_id"] == "gfs_2026052112"
         ] == [(C1, AFTER_HISTORY)] * len(MODELS)
 
 
 @pytest.mark.parametrize("strict", [True, False], ids=["strict", "non_strict"])
-def test_m2b_with_its_raw_manifest_present_the_emitter_re_dispatches_the_failed_00z_every_pass(
+def test_m2b_with_its_raw_manifest_present_the_emitter_blocks_the_failed_00z_by_its_state_decision(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, strict: bool
 ) -> None:
-    """The (i)-type loop -- measured, not endorsed: §8.6 emits 00Z every pass, past the guard.
+    """Out of the window, §8.6 no longer emits the failed 00Z (#3620): its state decision blocks it.
 
-    This contradicts the issue's prediction (ii) (``predecessor_backfill_active_pipeline``): the
-    emitter's active-pipeline probe does not answer true for the failed cycle's journal rows.  Every
-    assertion holds with the env unset too (``non_strict``): the loop does not depend on strict mode.
+    Before #3620 the emitter never asked for the predecessor's state decision: it emitted 00Z every
+    pass under ``cycle_gfs_2026052100_full_cohort_<digest>``, the first such pass re-ran the
+    permanently failed convert (one sbatch, failing again) and every later one resumed that failed
+    row, the cycle's log growing by two records a pass.  Now the emitter reads 00Z's state the way
+    the main loop does, after 00Z's own strict gate passed, and the decision is the guard's.
 
-    Each record is ``emitted``.  The three 00Z members are in ``candidates`` with no state decision,
-    and the orchestrator is called under ``cycle_gfs_2026052100_full_cohort_<digest>`` every pass.
-    Only the first such pass reaches Slurm, with one convert that fails again.  After that the
-    orchestrator finds the run's ``permanently_failed`` convert row and resumes it without an sbatch
-    (``chain_forecast_execution.py`` ``_run_cycle_chain``: ``not self._job_needs_submission`` ->
-    ``_resume_cycle_stage``).  The journal holds two convert rows from then on.  The cycle's log
-    gains 13 records on the first emitting pass and 2 on every later one.  The pass evidence still
-    reports ``slurm_submit_count`` 3.
+    Each record is ``blocked`` / ``permanent_failure_guard`` with ``blocked_by`` ``state_decision``;
+    the three 00Z members are blocked rows with the same reason and decision (``permanent_failure``)
+    as in the window, plus the emitter's marker.  No pass submits anything, not even the first: the
+    dispatch count stays at the first pass's one, the journal keeps its single failed convert row and
+    the cycle's log stays at 14 records.  12Z's ``predecessor_emission_blocked`` stays False.  Each
+    00Z row's state evidence is the in-window guard row's, key for key, plus the marker.  Every
+    assertion holds with the env unset too (``non_strict``).
     """
 
-    chain, _index = _failed_then_out_of_window(tmp_path, monkeypatch, strict=strict)
+    # ``_failed_then_out_of_window``, keeping the in-window pass.
+    chain, _index = _chain(tmp_path, monkeypatch, strict=strict)
+    _Pass(chain, _dt(FIRST_PASS))
+    in_window = _Pass(chain, _at(IN_WINDOW, 0))
     assert _journal_lines(chain, C0) == 14
+    submissions = len(chain.runtime.submissions)
 
     passes = _drive(chain, PHASE_A, LOOP_PASSES)
 
-    assert [run.stages for run in passes] == [["convert"]] + [[]] * (LOOP_PASSES - 1)
-    assert [run.dispatches for run in passes] == [2, 3, 4, 5, 6, 7]
-    assert [run.c0_lines for run in passes] == [27, 29, 31, 33, 35, 37]
+    assert [run.stages for run in passes] == [[]] * LOOP_PASSES
+    assert [run.dispatches for run in passes] == [1] * LOOP_PASSES
+    assert [run.c0_lines for run in passes] == [14] * LOOP_PASSES
+    assert len(chain.runtime.submissions) == submissions
     for run in passes:
-        assert _records(run.result) == [
-            ("gfs_2026052112", model, "emitted", None, "2026-05-21T00:00:00+00:00") for model in MODELS
-        ]
-        assert [row for row in _rows(run.result) if row[0] == "candidates"] == _emitted_c0_rows()
-        assert run.last_dispatch == [(EMITTED_RUN, None, None)] * 3
-        assert run.c0_jobs == [(CONVERT_JOB, "permanently_failed"), (EMITTED_JOB, "permanently_failed")]
-        proof = run.evidence["execution_write_proof"]
-        assert (proof["slurm_submit_count"], proof["submitted_count"]) == (3, 3)
+        assert (pcf._face(run.result), run.submitted) == (("planned", 0, 0, 6), 0)
+        assert _records(run.result) == _guard_records()
         assert {
-            (row["status"], row["error_code"], row["stage_statuses"][0]["pipeline_job_id"])
-            for row in run.evidence["model_run_evidence"]
-        } == {("failed", "CANDIDATE_FAILED", EMITTED_JOB)}
+            record["blocked_by"]
+            for row in run.evidence["blocked_candidates"]
+            for record in ((row.get("state_evidence") or {}).get("predecessor_backfill") or {})
+            .get("summary", {})
+            .get("records", [])
+        } == {"state_decision"}
+        assert [row for row in _rows(run.result) if row[1] == "gfs_2026052100"] == _guard_rows_after_the_window()
+        assert run.evidence["candidates"] == []
+        assert _emission_flags(run.result, "gfs_2026052112") == {False}
+        assert run.c0_jobs == [(CONVERT_JOB, "permanently_failed")]
+        assert run.evidence["model_run_evidence"] == []
+        assert {
+            (row["state_evidence"]["pipeline_job_id"], row["state_evidence"]["cohort_run_id"])
+            for row in run.evidence["blocked_candidates"]
+            if row["cycle_id"] == "gfs_2026052100"
+        } == {(CONVERT_JOB, CONVERT_RUN)}
+        guard_evidence = {
+            row["model_id"]: row["state_evidence"]
+            for row in in_window.evidence["blocked_candidates"]
+            if row["cycle_id"] == "gfs_2026052100"
+        }
+        for row in run.evidence["blocked_candidates"]:
+            if row["cycle_id"] != "gfs_2026052100":
+                continue
+            evidence = dict(row["state_evidence"])
+            assert evidence.pop("predecessor_backfill_marker")["predecessor_backfill"] is True
+            assert evidence == guard_evidence[row["model_id"]]
 
 
 def test_m2b_without_its_raw_manifest_the_emitter_skips_00z_and_nothing_is_dispatched(
@@ -1253,48 +1295,56 @@ def test_3619_a_marked_convert_failure_on_a_cycle_whose_strict_resolution_is_not
         assert run.c0_jobs == [(CONVERT_JOB, "permanently_failed")]
 
 
-@pytest.mark.parametrize(
-    ("manifest", "marked_run"),
-    [("present", CONVERT_RUN), ("present", EMITTED_RUN), ("absent", CONVERT_RUN)],
-    ids=["marks_the_failed_convert_run", "marks_the_emitted_run", "raw_manifest_absent"],
-)
-def test_m4a_a_marker_after_00z_left_the_window_changes_nothing_and_only_the_published_entry_releases_12z(
+@pytest.mark.parametrize("manifest", ["present", "absent"], ids=["marks_the_failed_convert_run", "raw_manifest_absent"])
+def test_m4a_a_marker_after_00z_left_the_window_dispatches_nothing_and_only_the_published_entry_releases_12z(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     manifest: str,
-    marked_run: str,
 ) -> None:
-    """Marker written while 12Z is the selected cycle, convert repaired from then on.
+    """Marker written on the failed run while 12Z is the selected cycle, convert repaired from then on.
 
-    No 00Z convert reaches Slurm again, whichever failed run is marked.  With the raw manifest present
-    the emitter keeps dispatching 00Z, but the candidate has no ``retry_attempt``, so the orchestrator
-    resumes the failed row (``_terminal_stage_needs_manual_retry`` is False).  With it absent nothing
-    dispatches 00Z at all.  00Z's ``state_save_qc`` is therefore unreachable and 12Z stays held: the
-    "not published" control.  On the first pass after the 00Z -> 12Z entries are published by hand,
-    the main loop dispatches 12Z (``warm_continue``, at ``convert``) through the full chain.
+    No 00Z convert reaches Slurm again.  Raw manifest present (#3620): before the marker the §8.6
+    emitter turns 00Z into guard-blocked rows (record ``blocked`` / ``permanent_failure_guard``) and
+    emits nothing; after it 00Z's decision is the manual-retry request, which the emitter does not
+    emit either -- record ``skipped`` / ``predecessor_manual_retry_not_emittable``, so 12Z's
+    ``predecessor_emission_blocked`` is True and 00Z has no row at all.  Raw manifest absent: the
+    emitter skips 00Z before any decision (``predecessor_raw_manifest_not_ready``), marker or not.
+    The marker adds one record to 00Z's log (14 -> 15), nothing else does.  00Z's ``state_save_qc`` is
+    therefore unreachable and 12Z stays held: the "not published" control.  On the first pass after
+    the 00Z -> 12Z entries are published by hand, the main loop dispatches 12Z (``warm_continue``, at
+    ``convert``) through the full chain.  The ``marks_the_emitted_run`` case is gone with #3620: the
+    emitted run no longer exists, so there is nothing to mark.
     """
 
     chain, index = _failed_then_out_of_window(tmp_path, monkeypatch, manifest=manifest)
-    _Pass(chain, _at(PHASE_A, 0))
-    _mark(chain, tmp_path, capsys, marked_run)
+    before = _Pass(chain, _at(PHASE_A, 0))
+    _mark(chain, tmp_path, capsys, CONVERT_RUN)
     chain.runtime.broken = False
     jobs = [(CONVERT_JOB, "permanently_failed")]
+    assert (before.submitted, before.dispatches, before.c0_jobs, before.c0_lines) == (0, 1, jobs, 14)
+    assert before.evidence["candidates"] == []
     if manifest == "present":
-        jobs.append((EMITTED_JOB, "permanently_failed"))
+        assert _rows(before.result) == sorted(_guard_rows_after_the_window() + _held("gfs_2026052112"))
+        assert _records(before.result) == _guard_records()
+    else:
+        assert _rows(before.result) == _held("gfs_2026052112")
     assert _cycle_jobs(chain, C0) == jobs
 
     held = _drive(chain, PHASE_A, 3, first=1)
     index.publish(C1)
     (released,) = _drive(chain, PHASE_A, 1, first=4)
 
+    reason = "predecessor_manual_retry_not_emittable" if manifest == "present" else MANIFEST_NOT_READY
     for run in held:
-        assert (run.submitted, run.c0_jobs) == (0, jobs)
-        assert [row for row in _rows(run.result) if row[0] == "blocked_candidates"] == _held("gfs_2026052112")
-        if manifest == "absent":
-            assert run.evidence["candidates"] == []
-        else:
-            assert run.last_dispatch == [(EMITTED_RUN, None, None)] * 3
+        assert (pcf._face(run.result), run.submitted, run.dispatches) == (("planned", 0, 0, 3), 0, 1)
+        assert (run.c0_jobs, run.c0_lines) == (jobs, 15)
+        assert _rows(run.result) == _held("gfs_2026052112")
+        assert run.evidence["candidates"] == []
+        assert _records(run.result) == [
+            ("gfs_2026052112", model, "skipped", reason, "2026-05-21T00:00:00+00:00") for model in MODELS
+        ]
+        assert _emission_flags(run.result, "gfs_2026052112") == {True}
     assert (pcf._face(released.result), released.stages) == (("submission_failed", 0, 3, 0), FULL_CHAIN)
     assert _rows(released.result) == [
         ("candidates", "gfs_2026052112", model, None, None, WARM, False, False, False) for model in MODELS
@@ -1311,11 +1361,13 @@ def test_m4a_after_the_next_rotation_nothing_targets_00z_and_the_published_entry
     The emitter steps back one level only, to 12Z, which is blocked.  Once the 00Z -> 12Z entries are
     published, 12Z's own gate admits it as the emitted predecessor of 22/00Z (record ``emitted``).  It
     is dispatched under ``cycle_gfs_2026052112_full_cohort_<digest>`` with no restart stage and runs
-    the full chain, while 22/00Z stays held.
+    the full chain, while 22/00Z stays held.  Before the rotation (12Z selected) the failed 00Z was a
+    guard-blocked row and nothing was dispatched (#3620).
     """
 
     chain, index = _failed_then_out_of_window(tmp_path, monkeypatch)
-    _Pass(chain, _at(PHASE_A, 0))
+    loop = _Pass(chain, _at(PHASE_A, 0))
+    assert (_records(loop.result), loop.dispatches) == (_guard_records(), 1)
     _Pass(chain, _at(PHASE_B, 0))
     _mark(chain, tmp_path, capsys, CONVERT_RUN)
     chain.runtime.broken = False
@@ -1353,7 +1405,8 @@ def test_m4b_confirm_operator_reentry_refuses_both_held_cycles(
 
     The two are the quarantine breaker and the strict warm-start budget.  For both held targets
     (00Z and 12Z) and both decisions it refuses with ``completed_identity_absent``, exit 2, even with
-    ``--attest``, and writes nothing.
+    ``--attest``, and writes nothing.  Since #3620 the failed 00Z is a guard-blocked row in that pass
+    (written by the §8.6 emitter), and ``confirm-operator-reentry`` still refuses both cycles.
     """
 
     chain, _index = _failed_then_out_of_window(tmp_path, monkeypatch)
@@ -1375,13 +1428,23 @@ def test_m4b_confirm_operator_reentry_refuses_both_held_cycles(
 
     assert (exit_code, receipt["decision"], receipt["reason"]) == (2, "refused", "completed_identity_absent")
     assert (_journal_lines(chain, C0), _journal_lines(chain, C1)) == lines
-    held_literals = {
-        literal
-        for row in held.evidence["blocked_candidates"]
-        for literal in (row["reason"], row["state_evidence"].get("decision"))
-    }
-    assert held_literals == {EXACT_MISSING, None}
-    assert not held_literals & set(REENTRY_DECISIONS)
+    rows = held.evidence["blocked_candidates"]
+
+    def _literals(cycle_id: str | None = None) -> set[object]:
+        return {
+            literal
+            for row in rows
+            if cycle_id is None or row["cycle_id"] == cycle_id
+            for literal in (row["reason"], row["state_evidence"].get("decision"))
+        }
+
+    assert {row["cycle_id"] for row in rows} == {"gfs_2026052100", "gfs_2026052112"}
+    assert _literals("gfs_2026052112") == {EXACT_MISSING, None}
+    assert _literals("gfs_2026052100") == {pcf.GUARD, "permanent_failure"}
+    assert all(
+        "predecessor_backfill_marker" in row["state_evidence"] for row in rows if row["cycle_id"] == "gfs_2026052100"
+    )
+    assert not _literals() & set(REENTRY_DECISIONS)
 
 
 # ---------------------------------------------------------------------------
@@ -1400,11 +1463,14 @@ def test_m5_the_tracker_and_the_stall_probe_report_every_phase(
     """The real tracker and the real probe over these passes (probe suite thresholds 3 / 3; production 20 / 20).
 
     In the window the probe reports ``submission_stalled`` for 00Z, ``blocked:permanent_failure_guard``.
-    In the loop the re-dispatch makes every pass ``progress`` (3 submitted), so the verdict is
-    ``no_progress_circuit_open`` for 12Z, ``blocked:state_snapshot_index_exact_checkpoint_missing``.
-    In the steady state it is ``submission_stalled`` for both held cycles.  No tracker entry carries
-    ``operator_action_required``.  ``list-operator-actions``'s per-pass extractor finds a row only in
-    the window (00Z ``permanent_failure``).
+    Once 00Z left the window and 12Z is selected (``loop``, the phase that re-dispatched 00Z before
+    #3620), the §8.6 emitter blocks 00Z by its state decision: every pass is ``blocked``, the verdict
+    is ``submission_stalled`` and names both cycles -- 00Z's guard subjects carry their count across
+    the window edge (4 in the window + 6), 12Z's are held 6 passes.  In the steady state (00Z two
+    cycles back, no longer targeted) it is ``submission_stalled`` for the two held cycles 12Z and
+    22/00Z.  No tracker entry carries ``operator_action_required``.  ``list-operator-actions``'s
+    per-pass extractor finds the three 00Z ``permanent_failure`` rows in the window and in the loop
+    phase, none in the steady state.
     """
 
     chain, _index = _chain(tmp_path, monkeypatch)
@@ -1419,9 +1485,10 @@ def test_m5_the_tracker_and_the_stall_probe_report_every_phase(
     status, receipt, stderr = pcf._probe_over(tmp_path, monkeypatch, capsys, chain.evidence_dir, last_pass_now=last)
 
     assert not any("operator_action_required" in entry for entry in tracker)
-    assert sorted({entry["reason"] for entry in tracker}) == (
-        [pcf.TRACKER_REASON] if phase == "in_window" else [HELD_TRACKER_REASON]
-    )
+    if phase != "loop":
+        assert sorted({entry["reason"] for entry in tracker}) == (
+            [pcf.TRACKER_REASON] if phase == "in_window" else [HELD_TRACKER_REASON]
+        )
     shapes = {pcf.probe.classify_pass(run.evidence)[0] for run in runs}
     actions = sorted(
         (action["cycle_time"], action["model_id"], action["decision"]) for action in _pass_actions(runs[-1].evidence)
@@ -1441,21 +1508,24 @@ def test_m5_the_tracker_and_the_stall_probe_report_every_phase(
             f"{PROBE_PREFIX}verdict=submission_stalled exit_code=1 {PROBE_UNITS} {RUNBOOK}submission-stalled",
         ]
         return
-    assert actions == []
     if phase == "loop":
+        assert sorted({entry["reason"] for entry in tracker}) == [pcf.TRACKER_REASON, HELD_TRACKER_REASON]
         assert (status, receipt["verdict"], shapes, opened) == (
             1,
-            "no_progress_circuit_open",
-            {"progress"},
-            [(HELD_TRACKER_REASON, LOOP_PASSES)],
+            "submission_stalled",
+            {"blocked"},
+            [(pcf.TRACKER_REASON, 4 + LOOP_PASSES), (HELD_TRACKER_REASON, LOOP_PASSES)],
         )
+        assert actions == [(C0, model, "permanent_failure") for model in MODELS]
         assert stderr.splitlines() == [
+            f"{PROBE_PREFIX}stuck cycle=gfs_2026052100 reason={pcf.TRACKER_REASON} "
+            "subjects=3 passes=10..10 e.g. model_0, model_1, model_2",
             f"{PROBE_PREFIX}stuck cycle=gfs_2026052112 reason={HELD_TRACKER_REASON} "
             "subjects=3 passes=6..6 e.g. model_0, model_1, model_2",
-            f"{PROBE_PREFIX}verdict=no_progress_circuit_open exit_code=1 {PROBE_UNITS} "
-            f"{RUNBOOK}no-progress-circuit-open",
+            f"{PROBE_PREFIX}verdict=submission_stalled exit_code=1 {PROBE_UNITS} {RUNBOOK}submission-stalled",
         ]
         return
+    assert actions == []
     assert (status, receipt["verdict"], shapes, opened) == (
         1,
         "submission_stalled",
@@ -1471,13 +1541,15 @@ def test_m5_the_tracker_and_the_stall_probe_report_every_phase(
     ]
 
 
-def test_m5_list_operator_actions_lists_the_failed_cycle_only_while_it_is_in_the_window(
+def test_m5_list_operator_actions_lists_the_failed_cycle_until_it_is_two_cycles_back(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The real ``list_operator_actions`` over the newest three passes of each phase.
 
-    In the window it exits 1 and lists the three 00Z ``permanent_failure`` members.  In the loop and
-    the steady state it exits 0 and lists nothing, because the held rows carry no ``decision``.  The
+    In the window it exits 1 and lists the three 00Z ``permanent_failure`` members.  After 00Z left
+    the window, while 12Z is selected, it still does (#3620): the §8.6 emitter writes 00Z's guard
+    rows, with the same ``decision``.  In the steady state (00Z two cycles back, which the emitter
+    does not reach) it exits 0 and lists nothing, because the held rows carry no ``decision``.  The
     listing only answers for a pass that covered every production source (gfs and IFS), so IFS is
     configured here with no cycles at all; the gfs rows are the single-source ones.  Over the
     one-source passes of the other tests it exits 3 (``scope_narrowed``).
@@ -1487,7 +1559,7 @@ def test_m5_list_operator_actions_lists_the_failed_cycle_only_while_it_is_in_the
     _Pass(chain, _dt(FIRST_PASS))
     phases = (
         (IN_WINDOW, 4, _guard_rows()),
-        (PHASE_A, LOOP_PASSES, sorted(_held("gfs_2026052112") + _emitted_c0_rows())),
+        (PHASE_A, LOOP_PASSES, sorted(_held("gfs_2026052112") + _guard_rows_after_the_window())),
         (PHASE_B, 5, sorted(_held("gfs_2026052112", emitted=True) + _held("gfs_2026052200"))),
     )
     listings = []
@@ -1505,6 +1577,6 @@ def test_m5_list_operator_actions_lists_the_failed_cycle_only_while_it_is_in_the
 
     assert listings == [
         (1, [(C0, model, "permanent_failure") for model in MODELS], []),
-        (0, [], []),
+        (1, [(C0, model, "permanent_failure") for model in MODELS], []),
         (0, [], []),
     ]
