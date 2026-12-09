@@ -610,9 +610,21 @@ answers a candidate-scoped question ("has THIS candidate
 completed") and SHALL NOT count the same foreign-model row as the
 candidate's completion: completion is proven only by the
 candidate's own rows (its own run id or its own `model_id`), by
-model-less cycle-scope cohort completion rows (which stay
-cycle-wide — every candidate completes through them), or by the
-candidate's own completed hydro run. Both
+model-less cycle-scope cohort completion rows, or by the
+candidate's own completed hydro run. A model-less cohort completion
+row is read by the cohort membership the row itself records, with
+the classification and the member task-outcome rule the candidate
+state applies to the same row: a row whose complete recorded
+membership does not contain the candidate (`non_member` — a sibling
+execution cohort's row, or a retry narrowed to other members) SHALL
+NOT complete the candidate; a `member` row completes the candidate
+when the row succeeded, and also when the row ended partially
+failed (`partially_failed`, or `permanently_failed` reached from a
+partial failure) while the candidate's own array task succeeded; a
+row of the bare cycle run id `cycle_<source>_<stamp>`, a row that
+records no membership, or a row whose recorded membership is
+truncated or invalid, stays cycle-wide — every candidate it is
+visible to completes through it, as before. Both
 candidate-scoped exclusions live in their gate-local terminal-
 completion conjunctions, not in the shared row-match predicate that
 feeds the duplicate-submission scans. On the
@@ -673,7 +685,9 @@ drive the retry decision it was written to request.
   equal to the cycle run id or extending it with a suffix, empty
   `model_id`) keeps answering `True` for every candidate of the
   cycle whenever its stage is a terminal completion stage under the
-  active contract, and the candidate's own completion evidence
+  active contract, unless it is a suffixed cohort row that records
+  complete membership — such a row answers `True` only for its
+  recorded members; and the candidate's own completion evidence
   keeps answering `True` on the same terms — its own named
   cycle-run row and its own-run-id rows at a terminal completion
   stage under the active contract, and its own completed hydro run
@@ -1121,6 +1135,26 @@ drive the retry decision it was written to request.
   cohort's counter, and the automatic-retry policy classifies the
   candidate against its own attempt — a first-failure candidate is
   not demoted to `retry_limit_exhausted` by the cohort's counter
+
+#### Scenario: A sibling cohort's completion row does not complete a model outside its recorded members
+
+- **WHEN** a model-less `state_save_qc` row of a cycle succeeded and
+  records `cohort_members` that do not contain model X, while X's own
+  one-model cohort's `convert` row is `permanently_failed`
+- **THEN** `has_completed_pipeline` answers `False` for X and `True`
+  for every recorded member
+- **AND** the same rows without recorded `cohort_members` answer
+  `True` for X, as before
+
+#### Scenario: A member whose own task succeeded stays complete after a retry narrowed to the failed member
+
+- **WHEN** a model-less `state_save_qc` array row ended
+  `partially_failed` with only member M's task failed, and the retry
+  row that records only M succeeded
+- **THEN** `has_completed_pipeline` answers `True` for every member
+  of the first row, M included
+- **AND** with no retry row, it answers `True` for the members whose
+  own task succeeded and `False` for M
 
 ### Requirement: Forcing provenance SHALL be read through aligned witnessed tiers with a visible source
 

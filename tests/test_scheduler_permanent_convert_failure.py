@@ -57,6 +57,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -65,6 +66,7 @@ from scripts import node22_manual_retry_failed_runs as manual_retry_tool
 from scripts import node22_scheduler_stall_health as probe
 from services.orchestrator import (
     file_journal_candidates,
+    scheduler_generation_gate,
     scheduler_no_progress,
     scheduler_runtime,
     scheduler_state_types,
@@ -3460,16 +3462,21 @@ def test_d6_measured_a_cycle_with_one_cohort_failed_and_the_other_terminal(
     pass, and the lifted entry counts 2 guard-blocked and 1 terminal model.
 
     ``override`` (``test_c26``): the override cohort's convert failed, the shared
-    one completed.  IN THIS HARNESS the gfs cycle scores ``complete`` already
-    (``backfill_audit`` complete 1): the harness unsets the warm-start switches
-    (``_DB_FREE_PASS_AMBIENT_ENV_KEYS``), ``_strict_warm_start_for_candidate``
-    answers ``None`` with no successor evidence either, and completion scoring
-    then reaches ``has_completed_pipeline``, which answers true for every model,
-    model_2 included, before the state decisions are read.  So gfs selects no
-    cycle, nothing of it is listed (no blocked candidate), IFS is the only
-    selected cycle and converts every pass.  Production runs the strict path, so
-    this row does not say what production does.  The same on the unmodified
-    services (measured before #3595).
+    one completed.  The harness unsets the warm-start switches
+    (``_DB_FREE_PASS_AMBIENT_ENV_KEYS``), so completion scoring reaches
+    ``has_completed_pipeline``.  The shared cohort's ``state_save_qc`` row
+    records model_0 / model_1 as its members, so it is not model_2's completion
+    (#3609): the gfs cycle scores ``gap`` and stays selected.  model_2 is blocked
+    by the guard, model_0 is ``skip_terminal``, and model_1 is blocked
+    ``forcing_version_row_absent``.  That last block comes from this harness's
+    forcing double (as in ``test_c26``): in production model_1 would be
+    terminal, the cycle guard-held (#3610) and IFS's later cycle NOT deferred.
+    Here the block is neither guard nor terminal, so nothing is lifted and IFS's
+    later cycle waits ``backfill_deferred_waiting_for_global_prior_cycle`` every
+    pass, never dispatched -- a harness outcome, pinned as measured.  Before
+    #3609 the cycle scored ``complete`` (``backfill_audit`` complete 1), nothing
+    of it was listed, and IFS converted every pass.  Production also runs the
+    strict path, so this row does not say what production does.
     """
 
     runtime = _ConvertFailsFor("_cohort_" if failed_cohort == "shared" else f"_convert_{OVERRIDE_MODEL}")
@@ -3525,15 +3532,78 @@ def test_d6_measured_a_cycle_with_one_cohort_failed_and_the_other_terminal(
         else:
             assert _lifted(result.evidence) == []
             assert result.evidence["backfill"]["global_deferral_lifted_count"] == 0
-            assert _source_cycle_audit(result, "gfs") == (1, 3)
-            assert _face(result) == ("submitted", 3, 0, 0)
-            assert _deferred(result.evidence) == []
-            # Two dispatches per pass: the override model is its own cohort.
-            assert _other_calls(chain) == [("IFS", _dt(NEWER_CYCLE))] * (2 * index)
-            assert {row["source_id"] for row in result.evidence["candidates"]} == {"IFS"}
+            # Was (1, 3), ("submitted", 3, 0, 0), no deferral, IFS dispatched every pass (#3609).
+            assert _source_cycle_audit(result, "gfs") == (0, 4)
+            assert _face(result) == ("planned", 0, 0, 2)
+            assert _deferred(result.evidence) == [(IFS_LATER_CYCLE_ID, DEFERRED_GLOBAL_PRIOR)]
+            assert _other_calls(chain) == []
+            assert result.evidence["candidates"] == []
             assert _pass_decisions(result) == [
-                ("candidates", model_id, None, None, None, "convert") for model_id in (*SHARED_MEMBERS, OVERRIDE_MODEL)
+                (
+                    "blocked_candidates",
+                    "model_1",
+                    "forcing_version_row_absent",
+                    "blocked_missing_upstream_artifact",
+                    "forcing_version_row_absent",
+                    "forecast",
+                ),
+                ("blocked_candidates", OVERRIDE_MODEL, GUARD, "permanent_failure", GUARD, None),
+                ("skipped_candidates", "model_0", "terminal_hydro_success", "skip_terminal", None, None),
             ]
+
+
+def test_d12_with_strict_warm_start_off_a_failed_one_model_cohort_keeps_its_cycle_a_gap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#3609: the ``test_c26`` layout under backfill, gfs alone, ``NHMS_REQUIRE_FORECAST_WARM_START`` off.
+
+    The shared cohort's model-less ``state_save_qc`` row succeeded for its
+    members only; it is not the override model's completion, whose own convert
+    ``permanently_failed``.  This harness gives every model a ``None`` strict
+    (and successor) resolution, so completion scoring skips its per-model
+    branch: the cycle's ``gap`` (instead of ``complete``) comes from the
+    ``has_completed_pipeline`` fallback answering no for the override model and
+    the ``candidate_state`` loop after it, not from the D8.9 compat shortcut.
+    The shortcut (``candidate_pipeline_already_complete``, live because the
+    harness unsets the switch on every pass) is covered by the direct calls at
+    the end: no for the override model, yes for the members.  The override
+    model is listed as blocked by the guard on every pass.
+    """
+
+    chain, rows = _split_chain_with_canonical_ready(
+        tmp_path,
+        monkeypatch,
+        _ConvertFailsFor(f"_convert_{OVERRIDE_MODEL}"),
+        now=_dt(PASS_NOW),
+        backfill_enabled=True,
+        lookback_hours=32,
+        max_cycles_per_source=1,
+    )
+    assert (rows["None"]["status"], rows[OVERRIDE_MODEL]["status"]) == ("succeeded", "permanently_failed")
+
+    for index in range(1, CANONICAL_READY_PASSES + 1):
+        result, submitted = chain.run(_dt(PASS_NOW) + timedelta(minutes=5 * index))
+
+        assert scheduler_generation_gate.forecast_warm_start_env_enabled(chain.scheduler) is False
+        assert submitted == 0
+        assert _source_cycle_audit(result, "gfs") == (0, 4)
+        assert _face(result) == ("planned", 0, 0, 2)
+        assert result.evidence["candidates"] == []
+        blocked = _state_evidence(result, "blocked_candidates")
+        assert (
+            blocked[OVERRIDE_MODEL]["reason"],
+            blocked[OVERRIDE_MODEL]["decision"],
+            blocked[OVERRIDE_MODEL]["failure"]["stage"],
+        ) == (GUARD, "permanent_failure", "convert")
+        shortcut = {
+            model_id: scheduler_generation_gate.candidate_pipeline_already_complete(
+                chain.scheduler,
+                # The shortcut reads only these three fields of the candidate.
+                SimpleNamespace(source_id="gfs", cycle_time_utc=_dt(CHAIN_FAILED_CYCLE), model_id=model_id),
+            )
+            for model_id in MEMBERS
+        }
+        assert shortcut == {"model_0": True, "model_1": True, OVERRIDE_MODEL: False}
 
 
 def test_d7_measured_the_same_sources_next_cycle_after_the_failed_cycle_left_the_window(
