@@ -369,7 +369,8 @@ receipt 字段：`evidence_root`（**实际扫描的** root，按上面那条自
 
 ### `permanent_failure` / `cancelled_manual_retry_required`
 
-失败/取消的 run 不会自己重试。先修掉原因（例如 forcing 回补），再打一次性
+失败/取消的 run 不会自己重试。`<run_id>` 取被拦行的 `cohort_run_id`（有则用它，没有才用
+`identity.run_id`；出处见 [`failed-basin-retry.md`](failed-basin-retry.md)）。先修掉原因（例如 forcing 回补），再打一次性
 manual-retry marker（`FileJournalRetryService.record_manual_repair`，取 cycle 写锁，
 run 在飞或不存在时拒绝）：
 
