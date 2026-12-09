@@ -1380,6 +1380,8 @@ def run_once(self) -> SchedulerPassResult:
                 evidence["backfill"] = {"enabled": False}
             if backfill_leg is not None:
                 evidence["backfill"]["mode"] = backfill_leg.get("mode")
+                if "global_deferral_lifted_count" in backfill_leg:
+                    evidence["backfill"]["global_deferral_lifted_count"] = backfill_leg["global_deferral_lifted_count"]
             retention_force_reason = None
             if evidence_reservation.get("status") == "blocked":
                 retention_force_reason = "evidence_preflight_blocked"

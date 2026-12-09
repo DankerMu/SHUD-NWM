@@ -155,11 +155,13 @@ exact commands, the evidence-root source and the execution discipline of the com
       way again: the same raw manifest gives the same result.
     - The stall probe (`scripts/node22_scheduler_stall_health.py`) reports such a cycle
       whatever its cohorts are: the no-progress tracker holds one
-      `blocked:permanent_failure_guard` entry per candidate. When nothing else is being
-      submitted (the usual case with backfill on) the probe fails with `submission_stalled`
-      after 20 blocked passes or 360 minutes without a progress pass, whichever comes first;
-      when another source still submits, with `no_progress_circuit_open` after 20 passes
-      (shipped defaults). Its mail names the cycle: before the verdict line the probe prints
+      `blocked:permanent_failure_guard` entry per candidate. Only a pass that submits
+      something is a progress pass; a pass in which another source's run is merely in flight
+      is a blocked pass, because these candidates are blocked in it. The probe fails with
+      `submission_stalled` after 20 blocked passes with no submitting pass between them, or
+      360 minutes without a progress pass; or with `no_progress_circuit_open` once the
+      candidates' tracker entries reach 20 passes (they keep counting across progress
+      passes) — whichever comes first (shipped defaults). Its mail names the cycle: before the verdict line the probe prints
       one line per stuck cycle and reason, here
       `… stuck cycle=<source>_<YYYYMMDDHH> reason=blocked:permanent_failure_guard subjects=<n> passes=<min>..<max> e.g. <model>, <model>, <model>`
       (format and bounds:
@@ -174,13 +176,31 @@ exact commands, the evidence-root source and the execution discipline of the com
     - The block follows the members recorded on the failed row. A model added to the registry
       afterwards is not one of them: it is dispatched in a cohort of its own and converts
       there, while the recorded members stay blocked until the manual retry.
-    - With backfill on, the failed cycle stays the selected gap: later cycles of the same
-      source stay `backfill_deferred_waiting_for_prior_cycle`, and cycles of the other source
-      that are later than the failed one stay
-      `backfill_deferred_waiting_for_global_prior_cycle`. This lasts until the failed cycle
-      is released or leaves the scheduler's window, whose lower edge is the current time
-      minus `NHMS_SCHEDULER_CYCLE_LAG_HOURS` minus `NHMS_SCHEDULER_LOOKBACK_HOURS`, each step
-      rounded down to the cycle grid. Nothing abandons the cycle before that (#3595).
+    - With backfill on, the failed cycle stays its source's selected gap: later cycles of
+      the **same** source stay `backfill_deferred_waiting_for_prior_cycle` (they need the
+      failed cycle's state as their warm-start predecessor). This lasts until the failed
+      cycle is released or leaves the scheduler's window, whose lower edge is the current
+      time minus `NHMS_SCHEDULER_CYCLE_LAG_HOURS` minus `NHMS_SCHEDULER_LOOKBACK_HOURS`,
+      each step rounded down to the cycle grid. Nothing abandons the cycle before that.
+    - The **other** source is not held by such a cycle (#3595) when every model in the
+      cycle's completion scope is blocked by the guard (`blocked` /
+      `permanent_failure_guard` — any row with status `permanently_failed`, whatever its
+      error code, and a row still `failed` whose failure is not retryable): its later cycles are selected and submitted in the same pass. The failed
+      cycle stays selected and its candidates stay in `blocked_candidates`. In the pass
+      evidence, `source_cycles` holds one entry of type `backfill_global_deferral_lifted`
+      naming the failed cycle (reason `permanent_failure_global_deferral_lifted`,
+      `guard_held_model_count`), and `backfill.global_deferral_lifted_count` counts them
+      (`0` on a backfill pass that lifted nothing).
+      - The other source **is** still held (`backfill_deferred_waiting_for_global_prior_cycle`)
+        when any model of the failed cycle has another decision: one cohort's convert failed
+        while another cohort's models finished (some `terminal_hydro_success`, the rest
+        guard-blocked), a requested manual retry, a cancelled row, a row still `failed` with a
+        transient error code at its retry limit (`retry_limit_exhausted`), a policy-blocked
+        row.
+      - Nothing is stored for this: the condition is recomputed in every pass. Marking the
+        failed run for a manual retry therefore makes the failed cycle hold the other source
+        again from the next pass (its later cycle is deferred again, even if its jobs are
+        still running) until the retried cycle completes or is blocked by the guard again.
     - The failed job's `slurm_job_id` and `log_uri` are on its
       `pipeline-jobs/<job_id>.json` record under the journal root; the conversion's own error
       is in that log.

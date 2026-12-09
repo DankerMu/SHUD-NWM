@@ -931,7 +931,7 @@ def test_a_zero_model_backfill_pass_records_legacy_and_stays_undecidable(
 
 
 def test_a_normal_backfill_pass_still_answers_zero(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """4.2: the 188/188 live shape gains one key and nothing else moves."""
+    """4.2: the 188/188 live shape gains ``mode`` (#2443) and ``global_deferral_lifted_count`` (#3595), nothing else."""
 
     result = _backfill_pass(tmp_path, monkeypatch, backfill_enabled=True)
     evidence = json.loads(json.dumps(result.evidence))
@@ -941,7 +941,7 @@ def test_a_normal_backfill_pass_still_answers_zero(tmp_path: Path, monkeypatch: 
     receipt, exit_code = _listing(root)
 
     assert evidence["backfill"]["mode"] == "backfill"
-    assert set(evidence["backfill"]) == {"enabled", "mode", "lookback_hours", "audit"}
+    assert set(evidence["backfill"]) == {"enabled", "mode", "lookback_hours", "audit", "global_deferral_lifted_count"}
     assert (exit_code, receipt["operator_actions"], receipt["non_evaluating_passes"]) == (0, [], [])
 
 
@@ -1017,7 +1017,11 @@ def test_the_backfill_leg_entry_is_appended_once_per_call_on_both_legs(tmp_path:
         _cycles, evidence = scheduler._discover_cycles(_dt("2026-05-21T12:00:00Z"), models=models)
         legs = [item for item in evidence if item.get("type") == "backfill_leg"]
 
-        assert legs == [{"type": "backfill_leg", "mode": expected_mode}], (backfill_enabled, model_rows)
+        # #3595: the backfill leg also names how many guard-held cycles passed the turn on.
+        expected_leg = {"type": "backfill_leg", "mode": expected_mode}
+        if expected_mode == "backfill":
+            expected_leg["global_deferral_lifted_count"] = 0
+        assert legs == [expected_leg], (backfill_enabled, model_rows)
         assert len({item.get("source_id") for item in evidence if item.get("type") == "backfill_audit"}) in (0, 2)
         assert scheduler_runtime._source_cycle_evidence_progressed(legs) is False
         assert _pass_actions({"source_cycles": legs}) == []
