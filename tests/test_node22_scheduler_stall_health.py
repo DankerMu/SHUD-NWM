@@ -6267,3 +6267,132 @@ def test_sc2i_an_empty_reason_and_an_empty_subject_id_print_as_today(tmp_path: P
         f"{STUCK} cycle=gfs_2026092500 reason= subjects=1 passes=3..3 e.g. m",
         f"{STUCK} cycle=unknown reason=blocked:permanent_failure_guard subjects=1 passes=3..3 e.g. ",
     ]
+
+
+# ---------------------------------------------------------------------------
+# #3606 -- an over-long integer literal is unreadable evidence, not a traceback
+# ---------------------------------------------------------------------------
+
+#: CPython's default cap on the digits of a decimal integer string (3.11+).
+#: Past it ``json.loads`` raises a plain ``ValueError``, not ``JSONDecodeError``.
+INT_DIGIT_LIMIT = 4300
+
+
+def _with_long_integer(document: dict[str, object], digits: int) -> str:
+    """``document`` serialised with one extra top-level key holding a ``digits``-digit integer."""
+
+    assert sys.get_int_max_str_digits() == INT_DIGIT_LIMIT, "the interpreter's digit cap moved"
+    text = json.dumps(document)
+    assert text.endswith("}")
+    return text[:-1] + f', "padding": {"1" * digits}}}'
+
+
+def _long_integer_pass(root: Path, digits: int, suffix: str = "f" * 12) -> str:
+    name = _pass_name(1, suffix)
+    raw = _with_long_integer(_pass_payload(started_at=NOW - timedelta(minutes=1)), digits)
+    assert len(raw.encode()) < probe.MAX_EVIDENCE_BYTES
+    _write_pass(root, name, None, raw=raw)
+    return name
+
+
+def _long_integer_tracker(root: Path, digits: int) -> Path:
+    document: dict[str, object] = {
+        "schema_version": probe.TRACKER_SCHEMA_VERSION,
+        "entries": [_tracker_entry(reason=SUPPRESSED_REASON, consecutive_passes=3)],
+    }
+    raw = _with_long_integer(document, digits)
+    assert len(raw.encode()) < probe.MAX_TRACKER_BYTES
+    return _write_tracker(root, [], raw=raw)
+
+
+def test_f13_an_over_long_integer_in_a_pass_artifact_is_unreadable_evidence(tmp_path: Path) -> None:
+    root = _evidence_root(tmp_path)
+    name = _long_integer_pass(root, INT_DIGIT_LIMIT + 1)
+
+    with pytest.raises(probe.ProbeEvidenceError, match="^not valid JSON: ") as caught:
+        probe.read_pass_record(root / name)
+
+    assert str(caught.value) == f"not valid JSON: {name}"
+
+
+def test_f13b_every_unreadable_artifact_is_listed_beside_the_over_long_integer(tmp_path: Path) -> None:
+    """The "try every candidate, collect every failure" contract survives the digit cap."""
+
+    config = _stuck_config(tmp_path)
+    root = config.evidence_root
+    long_name = _long_integer_pass(root, INT_DIGIT_LIMIT + 1, suffix="f" * 12)
+    truncated_name = _pass_name(2, "e" * 12)
+    _write_pass(
+        root,
+        truncated_name,
+        None,
+        raw=json.dumps(_pass_payload(started_at=NOW - timedelta(minutes=2)))[:-7],
+    )
+    good_name = _pass_name(3, "d" * 12)
+    _write_pass(root, good_name, _pass_payload(started_at=NOW - timedelta(minutes=3), submitted=1))
+
+    records, unreadable = probe.read_pass_records(root, config=config)
+
+    assert sorted(unreadable) == sorted(
+        [f"not valid JSON: {long_name}", f"not valid JSON: {truncated_name}"]
+    )
+    assert [record.name for record in records] == [good_name]
+
+
+def test_f14_an_over_long_integer_in_the_tracker_is_unreadable_evidence(tmp_path: Path) -> None:
+    path = _long_integer_tracker(_evidence_root(tmp_path), INT_DIGIT_LIMIT + 1)
+
+    with pytest.raises(probe.ProbeEvidenceError, match="^no-progress tracker is not valid JSON$"):
+        probe.read_tracker_entries(path)
+
+
+def test_f15_an_over_long_integer_in_a_pass_artifact_is_probe_failed_end_to_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _evidence_root(tmp_path)
+    _healthy_passes(root)
+    name = _long_integer_pass(root, INT_DIGIT_LIMIT + 1)
+
+    status, receipts, _log = _run(tmp_path, monkeypatch, evidence_root=root)
+    stderr = capsys.readouterr().err
+    receipt = _receipt(receipts)
+
+    assert status == 1
+    assert "verdict=probe_failed" in stderr
+    assert f"runbook={probe.runbook_pointer('probe_failed')}" in stderr
+    assert receipt["verdict"] == "probe_failed"
+    assert receipt["evidence"]["unreadable"] == [f"not valid JSON: {name}"]
+    assert f"pass evidence: not valid JSON: {name}" in receipt["errors"]
+
+
+def test_f15b_an_over_long_integer_in_the_tracker_is_probe_failed_end_to_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _evidence_root(tmp_path)
+    _healthy_passes(root)
+    _long_integer_tracker(root, INT_DIGIT_LIMIT + 1)
+
+    status, receipts, _log = _run(tmp_path, monkeypatch, evidence_root=root)
+    stderr = capsys.readouterr().err
+    receipt = _receipt(receipts)
+
+    assert status == 1
+    assert "verdict=probe_failed" in stderr
+    assert f"runbook={probe.runbook_pointer('probe_failed')}" in stderr
+    assert receipt["verdict"] == "probe_failed"
+    assert receipt["evidence"]["unreadable"] == []
+    assert "tracker: no-progress tracker is not valid JSON" in receipt["errors"]
+
+
+def test_f16_an_integer_at_the_digit_limit_is_read_normally(tmp_path: Path) -> None:
+    """Control: the over-long tests hit the digit cap, not some other defect of the fixture."""
+
+    root = _evidence_root(tmp_path)
+    name = _long_integer_pass(root, INT_DIGIT_LIMIT)
+    record = probe.read_pass_record(root / name)
+    assert record.name == name
+    assert record.started_at == NOW - timedelta(minutes=1)
+
+    entries, present = probe.read_tracker_entries(_long_integer_tracker(root, INT_DIGIT_LIMIT))
+    assert present is True
+    assert [(entry.reason, entry.consecutive_passes) for entry in entries] == [(SUPPRESSED_REASON, 3)]
