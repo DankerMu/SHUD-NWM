@@ -62460,6 +62460,8 @@ _SCOPE_DIMENSION_DISPOSITIONS: dict[str, str] = {
     # After-the-fact audit detail, not a scope declaration -- and a size fallback
     # empties it, so judging it would fight the size-fallback path.
     "backfill.audit": _SCOPE_DIMENSION_NOT_A_SCOPE_DIMENSION,
+    # #3595: an audit count -- the lifted cycle stays selected and listed, so no scope is narrowed.
+    "backfill.global_deferral_lifted_count": _SCOPE_DIMENSION_NOT_A_SCOPE_DIMENSION,
     # -- metadata, time anchors, contracts ---------------------------------
     "schema_version": _SCOPE_DIMENSION_NOT_A_SCOPE_DIMENSION,  # payload version
     "review_contract": _SCOPE_DIMENSION_NOT_A_SCOPE_DIMENSION,  # review provenance block

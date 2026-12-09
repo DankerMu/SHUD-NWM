@@ -33,6 +33,10 @@ MAX_DISCOVERED_CYCLES = 10000
 #: (#2443).  One authority, read back by ``scheduler_runtime`` into
 #: ``backfill.mode``; nothing recomputes ``backfill_enabled and models``.
 BACKFILL_LEG_EVIDENCE_TYPE = "backfill_leg"
+#: #3595: the ``source_cycles`` entry naming a guard-held cycle that passed the
+#: cross-source turn on.  Audit only: no ``status`` / ``selection_status``.
+BACKFILL_GLOBAL_DEFERRAL_LIFTED_EVIDENCE_TYPE = "backfill_global_deferral_lifted"
+GLOBAL_DEFERRAL_LIFTED_REASON = "permanent_failure_global_deferral_lifted"
 
 # Verdict-path-only classification (#1775).  The shared helper's value domain
 # stays exactly {match, absent, conflict}; ``unverifiable`` is produced by
@@ -471,6 +475,83 @@ def _cycle_completion_verdict(
     return "complete"
 
 
+@_source_cycle_raw_manifest.nfs_raw_manifest_readiness_scope()
+def _cycle_is_guard_held(
+    context: SchedulerDiscoveryContext,
+    source_cycle: SchedulerSourceCycle,
+    models: Sequence[SchedulerModelLike],
+) -> bool:
+    """#3595: every in-scope model's state decision is ``blocked`` / ``permanent_failure_guard``.
+
+    The decision is computed as the last loop of ``_cycle_completion_verdict``
+    computes it, with the selection's own horizon (candidate construction's).
+    An empty scope, no state provider, or any other decision for any model is
+    not guard-held; the walk stops at the first such model.  Keyed on the
+    decision's reason: a ``permanently_failed`` row reads the guard whatever its
+    error code, while ``retry_limit_exhausted`` / ``policy_blocked`` (a row still
+    ``failed``) and a requested manual retry do not.
+    """
+
+    state_provider = (
+        getattr(context.active_repository, "candidate_state", None)
+        if context.active_repository is not None
+        else None
+    )
+    scoped_models = _models_in_completion_scope(context, source_cycle.discovery, models)
+    if not callable(state_provider) or not scoped_models:
+        return False
+    for model in scoped_models:
+        candidate = context.candidate_factory(
+            discovery=source_cycle.discovery, model=model, horizon=source_cycle.horizon
+        )
+        state = context.candidate_state_provider_caller(
+            state_provider,
+            source_id=candidate.source_id,
+            cycle_time=candidate.cycle_time_utc,
+            model_id=candidate.model_id,
+            run_id=candidate.run_id,
+            forcing_version_id=candidate.forcing_version_id,
+            candidate_id=candidate.candidate_id,
+            retry_limit=context.config.retry_limit,
+            job_limit=context.config.candidate_state_job_limit,
+            event_limit=context.config.candidate_state_event_limit,
+        )
+        decision = context.candidate_state_decider(candidate, state, event_evidence=False)
+        if decision is None or (decision.action, decision.reason) != ("blocked", "permanent_failure_guard"):
+            return False
+    return True
+
+
+def _backfill_global_turn(
+    source_cycles: Sequence[SchedulerSourceCycle],
+    is_guard_held: Callable[[SchedulerSourceCycle], bool],
+) -> tuple[list[SchedulerSourceCycle], list[SchedulerSourceCycle], list[SchedulerSourceCycle]]:
+    """#3595: the cross-source step of the backfill leg; returns ``(kept, deferred, lifted)``.
+
+    ``source_cycles`` is in discovery's sort order (cycle time first).  A cycle
+    time passes the turn on when a later selected cycle exists and every
+    selected cycle at it is guard-held; the anchor is the earliest time that
+    does not.  Cycles at or before the anchor are kept, later ones deferred,
+    and the kept ones before the anchor are the lifted ones.  ``is_guard_held``
+    is called lazily: never for the newest time, and within a time only up to
+    the first cycle that is not guard-held.  Every list keeps the input order.
+    """
+
+    cycle_times = sorted({item.discovery.cycle_time for item in source_cycles})
+    if not cycle_times:
+        return [], [], []
+    anchor = cycle_times[-1]
+    for cycle_time in cycle_times[:-1]:
+        group = [item for item in source_cycles if item.discovery.cycle_time == cycle_time]
+        if not all(is_guard_held(item) for item in group):
+            anchor = cycle_time
+            break
+    kept = [item for item in source_cycles if item.discovery.cycle_time <= anchor]
+    deferred = [item for item in source_cycles if item.discovery.cycle_time > anchor]
+    lifted = [item for item in kept if item.discovery.cycle_time < anchor]
+    return kept, deferred, lifted
+
+
 def _journal_predecessor_identity_is_stale(
     context: SchedulerDiscoveryContext,
     discovery: CycleDiscovery,
@@ -796,22 +877,37 @@ def discover_cycles(
             item.discovery.cycle_hour,
         )
     )
-    if backfill_mode and source_cycles:
-        earliest_cycle_time = min(item.discovery.cycle_time for item in source_cycles)
-        deferred_later_cycles = [
-            item for item in source_cycles if item.discovery.cycle_time > earliest_cycle_time
-        ]
-        if deferred_later_cycles:
-            source_cycles = [
-                item for item in source_cycles if item.discovery.cycle_time == earliest_cycle_time
-            ]
-            for item in deferred_later_cycles:
-                evidence.append(
-                    _backfill_deferred_evidence(
-                        item.discovery,
-                        reason="backfill_deferred_waiting_for_global_prior_cycle",
-                    )
+    leg_evidence: dict[str, Any] = {
+        "type": BACKFILL_LEG_EVIDENCE_TYPE,
+        "mode": "backfill" if backfill_mode else "legacy",
+    }
+    if backfill_mode:
+        # Across sources only the anchor's cycle time and the guard-held times
+        # before it run (#3595); a later cycle of the guard-held cycle's OWN
+        # source stays deferred by ``_select_backfill_source_cycles``.
+        source_cycles, deferred_later_cycles, lifted_cycles = _backfill_global_turn(
+            source_cycles, lambda item: _cycle_is_guard_held(context, item, models)
+        )
+        for item in lifted_cycles:
+            evidence.append(
+                {
+                    "type": BACKFILL_GLOBAL_DEFERRAL_LIFTED_EVIDENCE_TYPE,
+                    "source_id": item.discovery.source_id,
+                    "cycle_id": cycle_id_for(item.discovery.source_id, item.discovery.cycle_time),
+                    "cycle_time_utc": _format_utc(item.discovery.cycle_time),
+                    "cycle_hour": _ensure_utc(item.discovery.cycle_time).hour,
+                    "reason": GLOBAL_DEFERRAL_LIFTED_REASON,
+                    "guard_held_model_count": len(_models_in_completion_scope(context, item.discovery, models)),
+                }
+            )
+        for item in deferred_later_cycles:
+            evidence.append(
+                _backfill_deferred_evidence(
+                    item.discovery,
+                    reason="backfill_deferred_waiting_for_global_prior_cycle",
                 )
+            )
+        leg_evidence["global_deferral_lifted_count"] = len(lifted_cycles)
     # #2443: the leg this call actually executed, recorded ONCE per call (not per
     # source, unlike ``backfill_audit``) and on BOTH legs -- ``backfill_enabled``
     # in the pass evidence records config intent, and the zero-model pass runs the
@@ -819,8 +915,9 @@ def discover_cycles(
     # here rather than recomputing the predicate, so the evidence can only ever
     # name the leg that ran.  No ``status``/``selection_status``: the progress
     # guard does not count it, ``operator_action_listing._pass_actions`` and the
-    # bounded breaker-released projection skip it, exactly like ``backfill_audit``.
-    evidence.append({"type": BACKFILL_LEG_EVIDENCE_TYPE, "mode": "backfill" if backfill_mode else "legacy"})
+    # bounded breaker-released projection skip it, exactly like ``backfill_audit``
+    # and the #3595 ``backfill_global_deferral_lifted`` entries.
+    evidence.append(leg_evidence)
     return source_cycles, evidence
 
 
