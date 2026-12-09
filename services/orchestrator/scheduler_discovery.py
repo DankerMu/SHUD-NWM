@@ -187,6 +187,17 @@ class SchedulerDiscoveryContext:
         [str, str],
         _scheduler_lineage.LineageCutover | None,
     ] | None = None
+    # #3610: ``(candidate, source_cycle, state_decision) -> bool`` -- whether
+    # candidate construction lists this terminal-success candidate in
+    # ``skipped`` (``scheduler_candidates.terminal_candidate_would_skip`` over
+    # the construction context, wired like ``model_source_is_out_of_scope``:
+    # ``scheduler_candidates`` imports this module, not the reverse).
+    # Optional: ``None`` means no terminal model counts for the guard-held
+    # predicate, which is then #3595's.
+    terminal_candidate_would_skip: Callable[
+        [SchedulerCandidateLike, SchedulerSourceCycle, CandidateStateDecisionLike],
+        bool,
+    ] | None = None
 
 
 @dataclass(frozen=True)
@@ -475,21 +486,38 @@ def _cycle_completion_verdict(
     return "complete"
 
 
-@_source_cycle_raw_manifest.nfs_raw_manifest_readiness_scope()
 def _cycle_is_guard_held(
     context: SchedulerDiscoveryContext,
     source_cycle: SchedulerSourceCycle,
     models: Sequence[SchedulerModelLike],
 ) -> bool:
-    """#3595: every in-scope model's state decision is ``blocked`` / ``permanent_failure_guard``.
+    """#3595 / #3610: whether the selected cycle is guard-held (``_cycle_guard_hold_counts``)."""
 
-    The decision is computed as the last loop of ``_cycle_completion_verdict``
-    computes it, with the selection's own horizon (candidate construction's).
-    An empty scope, no state provider, or any other decision for any model is
-    not guard-held; the walk stops at the first such model.  Keyed on the
+    return _cycle_guard_hold_counts(context, source_cycle, models) is not None
+
+
+@_source_cycle_raw_manifest.nfs_raw_manifest_readiness_scope()
+def _cycle_guard_hold_counts(
+    context: SchedulerDiscoveryContext,
+    source_cycle: SchedulerSourceCycle,
+    models: Sequence[SchedulerModelLike],
+) -> tuple[int, int] | None:
+    """The guard-held predicate in one evaluation: ``(guard-blocked, terminal)`` when held, else ``None``.
+
+    #3595: a model is guard-blocked when its state decision is ``blocked`` /
+    ``permanent_failure_guard``, computed as the last loop of
+    ``_cycle_completion_verdict`` computes it (``event_evidence=False``), with
+    the selection's own horizon (candidate construction's).  Keyed on the
     decision's reason: a ``permanently_failed`` row reads the guard whatever its
     error code, while ``retry_limit_exhausted`` / ``policy_blocked`` (a row still
     ``failed``) and a requested manual retry do not.
+
+    #3610: every other in-scope model must be a terminal model candidate
+    construction skips -- the wired ``terminal_candidate_would_skip`` answers
+    for its decision; not wired, no model counts.  At least one model must be
+    guard-blocked: a selected cycle of terminal models only is an ordinary gap.
+    An empty scope, no state provider, or any other outcome for any model is
+    not guard-held; the walk stops at the first such model.
     """
 
     state_provider = (
@@ -499,7 +527,9 @@ def _cycle_is_guard_held(
     )
     scoped_models = _models_in_completion_scope(context, source_cycle.discovery, models)
     if not callable(state_provider) or not scoped_models:
-        return False
+        return None
+    guard_blocked = 0
+    terminal = 0
     for model in scoped_models:
         candidate = context.candidate_factory(
             discovery=source_cycle.discovery, model=model, horizon=source_cycle.horizon
@@ -517,9 +547,17 @@ def _cycle_is_guard_held(
             event_limit=context.config.candidate_state_event_limit,
         )
         decision = context.candidate_state_decider(candidate, state, event_evidence=False)
-        if decision is None or (decision.action, decision.reason) != ("blocked", "permanent_failure_guard"):
-            return False
-    return True
+        if decision is not None and (decision.action, decision.reason) == ("blocked", "permanent_failure_guard"):
+            guard_blocked += 1
+            continue
+        would_skip = context.terminal_candidate_would_skip
+        if decision is not None and callable(would_skip) and would_skip(candidate, source_cycle, decision):
+            terminal += 1
+            continue
+        return None
+    if guard_blocked == 0:
+        return None
+    return guard_blocked, terminal
 
 
 def _backfill_global_turn(
@@ -885,10 +923,19 @@ def discover_cycles(
         # Across sources only the anchor's cycle time and the guard-held times
         # before it run (#3595); a later cycle of the guard-held cycle's OWN
         # source stays deferred by ``_select_backfill_source_cycles``.
-        source_cycles, deferred_later_cycles, lifted_cycles = _backfill_global_turn(
-            source_cycles, lambda item: _cycle_is_guard_held(context, item, models)
-        )
+        # One evaluation per evaluated cycle; the walk asks only for the boolean,
+        # the lifted entries take their counts from the same evaluation.
+        hold_counts: dict[int, tuple[int, int]] = {}
+
+        def is_guard_held(item: SchedulerSourceCycle) -> bool:
+            counts = _cycle_guard_hold_counts(context, item, models)
+            if counts is not None:
+                hold_counts[id(item)] = counts
+            return counts is not None
+
+        source_cycles, deferred_later_cycles, lifted_cycles = _backfill_global_turn(source_cycles, is_guard_held)
         for item in lifted_cycles:
+            guard_held_model_count, terminal_model_count = hold_counts[id(item)]
             evidence.append(
                 {
                     "type": BACKFILL_GLOBAL_DEFERRAL_LIFTED_EVIDENCE_TYPE,
@@ -897,7 +944,8 @@ def discover_cycles(
                     "cycle_time_utc": _format_utc(item.discovery.cycle_time),
                     "cycle_hour": _ensure_utc(item.discovery.cycle_time).hour,
                     "reason": GLOBAL_DEFERRAL_LIFTED_REASON,
-                    "guard_held_model_count": len(_models_in_completion_scope(context, item.discovery, models)),
+                    "guard_held_model_count": guard_held_model_count,
+                    "terminal_model_count": terminal_model_count,
                 }
             )
         for item in deferred_later_cycles:

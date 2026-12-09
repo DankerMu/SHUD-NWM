@@ -577,6 +577,7 @@ def test_a6_the_other_source_in_the_same_pass(
         "cycle_hour": 6,
         "reason": LIFTED_REASON,
         "guard_held_model_count": 1,
+        "terminal_model_count": 0,
     }
     # Inert, like the leg entry (tests/test_scheduler_evidence_decidability.py): the
     # progress guard does not count it, the operator listing and the bounded
@@ -3301,6 +3302,7 @@ CHAIN_LIFTED_ENTRY = {
     "cycle_hour": 0,
     "reason": LIFTED_REASON,
     "guard_held_model_count": len(MEMBERS),
+    "terminal_model_count": 0,
 }
 
 
@@ -3447,13 +3449,15 @@ def _source_cycle_audit(result: scheduler_module.SchedulerPassResult, source_id:
 def test_d6_measured_a_cycle_with_one_cohort_failed_and_the_other_terminal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failed_cohort: str
 ) -> None:
-    """2.9, a measurement for the owner (no production change): the ``test_c25`` / ``test_c26`` layouts, IFS later.
+    """The ``test_c25`` / ``test_c26`` layouts, IFS later (#3595 2.9 measured; #3610 2.1 asserts ``shared``).
 
     ``shared`` (``test_c25``): the shared cohort's convert ``permanently_failed``,
     the override cohort reached terminal success.  model_0 / model_1 are blocked
-    by the guard, model_2 is ``skip_terminal``: not every in-scope model is
-    guard-blocked, so the cycle is NOT guard-held under rule 1 and IFS's later
-    cycle stays ``backfill_deferred_waiting_for_global_prior_cycle``.
+    by the guard, model_2 is ``skip_terminal`` -- a terminal model candidate
+    construction skips (the no-strict exit: this harness wires no strict warm
+    start).  The cycle is guard-held (#3610): it stays selected with its
+    candidates listed, IFS's later cycle is selected and dispatched in the same
+    pass, and the lifted entry counts 2 guard-blocked and 1 terminal model.
 
     ``override`` (``test_c26``): the override cohort's convert failed, the shared
     one completed.  IN THIS HARNESS the gfs cycle scores ``complete`` already
@@ -3490,19 +3494,37 @@ def test_d6_measured_a_cycle_with_one_cohort_failed_and_the_other_terminal(
         result, submitted = chain.run(now + timedelta(minutes=5 * index))
 
         assert submitted == 0
-        assert _lifted(result.evidence) == []
-        assert result.evidence["backfill"]["global_deferral_lifted_count"] == 0
         if failed_cohort == "shared":
             assert _source_cycle_audit(result, "gfs") == (0, 4)
-            assert _face(result) == ("planned", 0, 0, 2)
-            assert _deferred(result.evidence) == [(IFS_LATER_CYCLE_ID, DEFERRED_GLOBAL_PRIOR)]
-            assert _other_calls(chain) == []
-            assert _pass_decisions(result) == [
+            assert _lifted(result.evidence) == [
+                {
+                    "type": LIFTED_TYPE,
+                    "source_id": "gfs",
+                    "cycle_id": CHAIN_FAILED_CYCLE_ID,
+                    "cycle_time_utc": CHAIN_FAILED_CYCLE,
+                    "cycle_hour": 0,
+                    "reason": LIFTED_REASON,
+                    "guard_held_model_count": 2,
+                    "terminal_model_count": 1,
+                }
+            ]
+            assert result.evidence["backfill"]["global_deferral_lifted_count"] == 1
+            # Was ("planned", 0, 0, 2) while the cycle held IFS (#3595 2.9 measurement).
+            assert _face(result) == ("submitted", 3, 0, 2)
+            assert _deferred(result.evidence) == []
+            # Selected and dispatched in this pass; two dispatches per pass: the override model is its own cohort.
+            assert _other_calls(chain) == [("IFS", _dt(NEWER_CYCLE))] * (2 * index)
+            assert {row["source_id"] for row in result.evidence["candidates"]} == {"IFS"}
+            assert [
+                decision for decision in _pass_decisions(result) if decision[0] != "candidates"
+            ] == [
                 ("blocked_candidates", "model_0", GUARD, "permanent_failure", GUARD, None),
                 ("blocked_candidates", "model_1", GUARD, "permanent_failure", GUARD, None),
                 ("skipped_candidates", OVERRIDE_MODEL, "terminal_hydro_success", "skip_terminal", None, None),
             ]
         else:
+            assert _lifted(result.evidence) == []
+            assert result.evidence["backfill"]["global_deferral_lifted_count"] == 0
             assert _source_cycle_audit(result, "gfs") == (1, 3)
             assert _face(result) == ("submitted", 3, 0, 0)
             assert _deferred(result.evidence) == []
@@ -3630,6 +3652,7 @@ def test_d8_consecutive_guard_held_cycle_times_each_pass_the_turn_on(
             "cycle_hour": 0,
             "reason": LIFTED_REASON,
             "guard_held_model_count": 1,
+            "terminal_model_count": 0,
         },
         {
             "type": LIFTED_TYPE,
@@ -3639,6 +3662,7 @@ def test_d8_consecutive_guard_held_cycle_times_each_pass_the_turn_on(
             "cycle_hour": 6,
             "reason": LIFTED_REASON,
             "guard_held_model_count": 1,
+            "terminal_model_count": 0,
         },
     ]
     assert result.evidence["backfill"]["global_deferral_lifted_count"] == 2
@@ -3717,7 +3741,7 @@ def _registry_scheduler(
 def test_d10_the_lifted_entry_counts_the_models_in_scope_not_the_registry(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``guard_held_model_count`` is the cycle's completion scope, not every registered model.
+    """``guard_held_model_count`` counts the guard-blocked models in the cycle's scope, not every registered model.
 
     The registry holds ``model_a`` and an IFS-only direct-grid variant
     (``tests/test_scheduler_backfill.py::_source_scoped_model``), which the source
@@ -3776,11 +3800,65 @@ def test_d10_the_lifted_entry_counts_the_models_in_scope_not_the_registry(
             "cycle_hour": 0,
             "reason": LIFTED_REASON,
             "guard_held_model_count": 1,
+            "terminal_model_count": 0,
         }
     ]
     assert result.evidence["backfill"]["global_deferral_lifted_count"] == 1
     # Lifted entries first, then the global-deferred ones, the leg entry last.
     assert _global_turn_types(result.evidence) == [LIFTED_TYPE, "backfill_deferred", "backfill_leg"]
+
+
+def test_d11_an_all_terminal_cycle_scored_complete_is_not_selected_and_never_evaluated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#3610 2.3: gfs T1's one model reached terminal success -> ``complete``: not selected, no lifted entry.
+
+    IFS T2 is the anchor (an ordinary gap) and converts, ERA5 T3 waits for the
+    global prior cycle; the guard-held evaluation runs for IFS only.
+    """
+
+    from services.orchestrator import scheduler_discovery
+
+    run_id = "fcst_gfs_2026052100_model_a"
+    terminal = {
+        **_raw_ready_state(_dt(T1_CYCLE)),
+        "hydro_status": "published",
+        "hydro_run": {"run_id": run_id, "status": "published", "output_uri": f"s3://nhms/runs/{run_id}/output/"},
+        "run_manifest_initial_state": {
+            "quality": "fresh",
+            "state_id": "state_gfs_model_a_2026052100_gfs_2026052012_f012",
+        },
+    }
+    scheduler, orchestrator = _registry_scheduler(
+        monkeypatch,
+        tmp_path,
+        models=[_model("model_a", "basin_a")],
+        model_states={("gfs", T1_CYCLE, "model_a"): terminal},
+        cycles={"gfs": (T1_CYCLE,), "IFS": (T2_CYCLE,), "ERA5": (T3_CYCLE,)},
+        backfill_enabled=True,
+        lookback_hours=32,
+        max_cycles_per_source=1,
+    )
+    (gfs_discovery,) = scheduler.adapters["gfs"].discover_cycles(_dt(T1_CYCLE), _dt(T1_CYCLE))
+    assert scheduler._cycle_completion_status(gfs_discovery, scheduler._discover_models()[0]) == "complete"
+    evaluated: list[str] = []
+    original = scheduler_discovery._cycle_guard_hold_counts
+
+    def recording(context: object, source_cycle: object, models: object) -> object:
+        evaluated.append(source_cycle.discovery.cycle_id)  # type: ignore[attr-defined]
+        return original(context, source_cycle, models)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(scheduler_discovery, "_cycle_guard_hold_counts", recording)
+
+    result = scheduler.run_once()
+
+    assert evaluated == ["ifs_2026052106"]
+    assert [(call["source"], call["cycle_time"]) for call in orchestrator.calls] == [("IFS", _dt(T2_CYCLE))]
+    assert _deferred(result.evidence) == [("era5_2026052112", DEFERRED_GLOBAL_PRIOR)]
+    assert _lifted(result.evidence) == []
+    assert result.evidence["backfill"]["global_deferral_lifted_count"] == 0
+    assert _source_cycle_audit(result, "gfs") == (1, 0)
+    assert [row for row in result.evidence["skipped_candidates"] if row["source_id"] == "gfs"] == []
 
 
 # ---------------------------------------------------------------------------

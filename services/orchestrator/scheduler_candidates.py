@@ -588,9 +588,10 @@ def build_candidates(
                     # Emitting point for a ``forecast`` restart: consult the
                     # per-model forcing witness before it leaves (#2396, #1843).
                     # Unconditional because this leg is reachable only when
-                    # ``strict_warm_start is None`` -- the first strict branch
-                    # above consumes every not-None x
-                    # ``_STRICT_WARM_START_TERMINAL_SKIP_REASONS`` shape -- and no
+                    # ``strict_warm_start is None`` -- the strict legs of
+                    # ``_terminal_skip_dispatch_route`` route every not-None x
+                    # ``_STRICT_WARM_START_TERMINAL_SKIP_REASONS`` shape to a
+                    # ``_TERMINAL_SKIP_ROUTE_STRICT_*`` route -- and no
                     # later consultation runs on that lane.
                     state_decision = _strict_warm_start_forcing_witness_decision(
                         candidate,
@@ -613,7 +614,7 @@ def build_candidates(
                             raw_candidate_state,
                             state_decision,
                         )
-                else:
+                elif route == _TERMINAL_SKIP_ROUTE_SKIP:
                     skipped.append(
                         {
                             **candidate.to_dict(),
@@ -622,6 +623,8 @@ def build_candidates(
                         }
                     )
                     continue
+                else:
+                    raise AssertionError(route)
             pre_upgrade_decision = state_decision
             state_decision = _upgrade_retry_for_strict_warm_start_manifest(
                 state_decision,
@@ -2301,7 +2304,7 @@ def _strict_not_ready_terminal_skips(
         state_decision is not None
         and state_decision.action == "skip"
         and state_decision.reason in _STRICT_WARM_START_TERMINAL_SKIP_REASONS
-        # This exit's ``continue`` bypasses the whole downstream
+        # The caller's ``continue`` on this exit bypasses the whole downstream
         # terminal ladder, so it has to carry EVERY gate the cycle
         # verdict applies past the terminal decision — otherwise the
         # pass receipt reports "done" for a (model, cycle) that
@@ -2324,8 +2327,10 @@ def _strict_not_ready_terminal_skips(
         #      verdict was reached" and silence is not proof —
         #      hence ``_successor_state_proves_continuity`` and NOT
         #      the laxer ``_successor_state_terminal_can_skip`` the
-        #      sibling exit one branch up uses (that exit sits ahead
-        #      of a strict resolution being required at all).
+        #      sibling ``completed_duplicate_pipeline`` exit of
+        #      ``build_candidates`` uses (it sits just ahead of the
+        #      strict-not-ready block, i.e. ahead of a strict
+        #      resolution being required at all).
         #
         # Non-conforming rows fall through to the existing ladder
         # and keep their pre-#1775 routing — blocked with the typed
@@ -2426,6 +2431,70 @@ def _terminal_skip_dispatch_route(
             return _TERMINAL_SKIP_ROUTE_IDENTITY_QUARANTINE, identity_quarantine
         else:
             return _TERMINAL_SKIP_ROUTE_SKIP, None
+
+
+#: The two routes of the skip dispatch that are skip exits; any other route,
+#: an unknown one included, is not.
+_TERMINAL_SKIP_ROUTE_SKIP_EXITS = frozenset({_TERMINAL_SKIP_ROUTE_STRICT_SKIP, _TERMINAL_SKIP_ROUTE_SKIP})
+
+
+def terminal_candidate_would_skip(
+    context: SchedulerCandidateConstructionContext,
+    candidate: SchedulerCandidateLike,
+    cycle: SchedulerSourceCycleLike,
+    decision: CandidateStateDecision | None,
+) -> bool:
+    """Whether ``build_candidates`` lists this terminal-success candidate in ``skipped`` (#3610).
+
+    Asked by the guard-held predicate of discovery for an in-scope model of a
+    selected, available cycle that has a state provider; the gates of
+    ``build_candidates`` that cannot apply there (out-of-scope and lineage
+    models, an unavailable cycle, the duplicate and active-orchestration gates
+    that need no state provider, the candidate limit) are not repeated.  What
+    remains, in construction's order: the direct-grid contract gate; then the
+    strict-not-ready block (seam A when the missing-forcing repair flag is off,
+    warm admission blocks it when on); otherwise the identity-mismatch gate and
+    the route of the skip dispatch (seam B), a skip exit only by
+    ``_TERMINAL_SKIP_ROUTE_SKIP_EXITS``.
+
+    Read-only: the strict and successor evidence construction reads for the
+    candidate and, on the dispatch's two quarantine legs, the repository reads
+    of the §8.7 quarantine.  No ``pipeline_events`` field is read anywhere on
+    this path (the terminal helpers read ``terminal_source``,
+    ``terminal_status``, ``hydro_run``, ``candidate_state`` and
+    ``run_manifest_initial_state``), so a decision computed with
+    ``event_evidence=False`` routes exactly as construction's does.
+    """
+
+    if (
+        decision is None
+        or decision.action != "skip"
+        or decision.reason not in _STRICT_WARM_START_TERMINAL_SKIP_REASONS
+    ):
+        return False
+    if _direct_grid_source_scope_block(candidate, cycle.discovery) is not None:
+        return False
+    strict_warm_start = context.strict_warm_start_for_candidate(candidate, cycle)
+    successor_state = (
+        context.successor_state_for_candidate(candidate, cycle)
+        if callable(context.successor_state_for_candidate)
+        else None
+    )
+    if strict_warm_start is not None and not bool(strict_warm_start.get("ready")):
+        if not bool(getattr(context.config, "repair_missing_forcing", False)):
+            return _strict_not_ready_terminal_skips(decision, strict_warm_start, successor_state)
+        return False
+    if context.candidate_state_identity_mismatch_detector(decision.evidence):
+        return False
+    route, _identity_quarantine = _terminal_skip_dispatch_route(
+        context,
+        candidate,
+        cycle,
+        decision,
+        strict_warm_start,
+        successor_state,
+    )
+    return route in _TERMINAL_SKIP_ROUTE_SKIP_EXITS
 
 
 def _terminal_decision_matches_strict_warm_start(

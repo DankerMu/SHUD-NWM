@@ -400,7 +400,6 @@ def test_every_model_guard_blocked_is_guard_held(
     ("other", "decision"),
     [
         pytest.param(_no_decision, None, id="no_decision"),
-        pytest.param(_terminal, ("skip", "terminal_hydro_success"), id="terminal_success"),
         pytest.param(_retry, ("retry", "retry_failed_candidate"), id="retry"),
         pytest.param(_manual_retry_requested, ("retry", "manual_retry_requested"), id="manual_retry_requested"),
         pytest.param(_failed_at_the_retry_limit, ("blocked", "retry_limit_exhausted"), id="retry_limit_exhausted"),
@@ -420,6 +419,175 @@ def test_one_model_with_another_decision_is_not_guard_held_and_the_models_after_
     assert decisions == [GUARD, decision, GUARD]
     assert held is False
     assert read == ["model_0", "model_1"]
+
+
+# ---------------------------------------------------------------------------
+# #3610 -- terminal models that candidate construction skips
+# ---------------------------------------------------------------------------
+#
+# ``_harness``'s pass config wires no strict warm start and no successor
+# evidence, so a ``_terminal`` model (a published hydro run with a run
+# manifest) leaves construction through the no-strict skip exit.
+
+
+def _hold(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    builders: Sequence[StateBuilder],
+    *,
+    adjust: Callable[[object], object] = lambda context: context,
+) -> tuple[tuple[int, int] | None, bool, list[str]]:
+    """The single evaluation over ``len(builders)`` models: its counts, the boolean predicate, the models read."""
+
+    from services.orchestrator import scheduler_discovery
+
+    model_ids = tuple(f"model_{index}" for index in range(len(builders)))
+    repository = _PerModelStates(dict(zip(model_ids, builders, strict=True)))
+    context, selection, models = _harness(monkeypatch, tmp_path, repository, model_ids)
+    context = adjust(context)
+    counts = scheduler_discovery._cycle_guard_hold_counts(context, selection, models)
+    read = list(repository.queries)
+    held = scheduler_discovery._cycle_is_guard_held(context, selection, models)
+    return counts, held, read
+
+
+def test_a_guard_blocked_model_beside_a_terminal_model_construction_skips_is_guard_held(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """2.4: the ``terminal_success`` row, paired with a guard-blocked model: held, counts (guard 1, terminal 1)."""
+
+    counts, held, read = _hold(monkeypatch, tmp_path, [_guard, _terminal])
+
+    assert (counts, held) == ((1, 1), True)
+    assert read == ["model_0", "model_1"]
+
+
+@pytest.mark.parametrize(
+    ("order", "expected"),
+    [
+        pytest.param((_terminal, _guard), (1, 1), id="terminal_then_guard"),
+        pytest.param((_terminal, _guard, _terminal), (1, 2), id="terminal_guard_terminal"),
+    ],
+)
+def test_a_terminal_model_ahead_of_the_guard_blocked_model_counts_too(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    order: tuple[StateBuilder, ...],
+    expected: tuple[int, int],
+) -> None:
+    """Model order does not matter: a terminal model read before any guard-blocked one still counts.
+
+    The mirror of production's "override cohort failed, shared cohort finished".
+    """
+
+    counts, held, read = _hold(monkeypatch, tmp_path, list(order))
+
+    assert (counts, held) == (expected, True)
+    assert read == [f"model_{index}" for index in range(len(order))]
+
+
+def test_a_terminal_model_alone_is_not_guard_held(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """2.4: no guard-blocked model -> not held, although construction skips the terminal model."""
+
+    counts, held, _read = _hold(monkeypatch, tmp_path, [_terminal])
+
+    assert (counts, held) == (None, False)
+
+
+def _decided(model_id: str, action: str, reason: str) -> Callable[[object], object]:
+    """Replace the discovery context's decider for ``model_id`` with a fixed decision (in-flight and similar)."""
+
+    from services.orchestrator.scheduler_state import CandidateStateDecision
+
+    def adjust(context: object) -> object:
+        base = context.candidate_state_decider  # type: ignore[attr-defined]
+
+        def decider(candidate: object, state: object, **kwargs: object) -> object:
+            if candidate.model_id == model_id:  # type: ignore[attr-defined]
+                return CandidateStateDecision(action, reason, {"decision": "stub"})
+            return base(candidate, state, **kwargs)
+
+        return replace(context, candidate_state_decider=decider)
+
+    return adjust
+
+
+@pytest.mark.parametrize(
+    ("other", "adjust"),
+    [
+        pytest.param(_no_decision, None, id="no_decision"),
+        pytest.param(_retry, None, id="retry"),
+        pytest.param(_manual_retry_requested, None, id="manual_retry_requested"),
+        pytest.param(_terminal, _decided("model_1", "skip", "active_slurm_job"), id="active_slurm_job"),
+        pytest.param(
+            _terminal, _decided("model_1", "skip", "active_duplicate_pipeline"), id="active_duplicate_pipeline"
+        ),
+        pytest.param(_cancelled, None, id="cancelled"),
+        pytest.param(_failed_at_the_retry_limit, None, id="retry_limit_exhausted"),
+        pytest.param(_policy_blocked, None, id="policy_blocked"),
+        pytest.param(_unprovable, None, id="unprovable_membership"),
+        pytest.param(_terminal, _decided("model_1", "skip", "terminal_completed_cycle"), id="terminal_completed_cycle"),
+    ],
+)
+def test_any_other_decision_beside_a_terminal_and_a_guard_blocked_model_is_not_guard_held(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    other: StateBuilder,
+    adjust: Callable[[object], object] | None,
+) -> None:
+    """2.4: guard-blocked, then the other decision, then a terminal model: not held; the walk stops at the other."""
+
+    counts, held, read = _hold(
+        monkeypatch, tmp_path, [_guard, other, _terminal], adjust=adjust or (lambda context: context)
+    )
+
+    assert (counts, held) == (None, False)
+    assert read == ["model_0", "model_1"]
+
+
+def test_without_the_construction_callable_a_terminal_model_does_not_count(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """2.5: the callable not wired -> #3595's predicate (every model guard-blocked)."""
+
+    unwired = lambda context: replace(context, terminal_candidate_would_skip=None)  # noqa: E731
+
+    assert _hold(monkeypatch, tmp_path, [_guard, _terminal], adjust=unwired)[:2] == (None, False)
+    assert _hold(monkeypatch, tmp_path / "all_guard", [_guard, _guard], adjust=unwired)[:2] == ((2, 0), True)
+
+
+def test_a_selected_all_terminal_cycle_is_not_guard_held_and_the_later_cycle_is_deferred(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """2.6, predicate level: every in-scope model a terminal model construction skips, none guard-blocked."""
+
+    from services.orchestrator import scheduler_discovery
+
+    repository = _PerModelStates(dict.fromkeys(MODELS, _terminal))
+    context, selection, models = _harness(monkeypatch, tmp_path, repository)
+    later = _selection("IFS", 30)
+    wired = context.terminal_candidate_would_skip  # type: ignore[attr-defined]
+    for model in models:
+        candidate = context.candidate_factory(  # type: ignore[attr-defined]
+            discovery=selection.discovery, model=model, horizon=selection.horizon  # type: ignore[attr-defined]
+        )
+        decision = context.candidate_state_decider(  # type: ignore[attr-defined]
+            candidate, repository.candidate_state(
+                source_id="gfs",
+                cycle_time=candidate.cycle_time_utc,
+                model_id=candidate.model_id,
+                run_id=candidate.run_id,
+                forcing_version_id=candidate.forcing_version_id,
+                candidate_id=candidate.candidate_id,
+            ), event_evidence=False
+        )
+        assert wired(candidate, selection, decision) is True
+
+    kept, deferred, lifted = scheduler_discovery._backfill_global_turn(
+        [selection, later], lambda item: scheduler_discovery._cycle_is_guard_held(context, item, models)
+    )
+
+    assert (kept, deferred, lifted) == ([selection], [later], [])
 
 
 def test_an_empty_completion_scope_is_not_guard_held(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -513,6 +681,72 @@ def test_cost_of_one_evaluation_over_132_guard_blocked_models_on_the_real_journa
     assert held is False
     assert calls == [added.model_id]
     print(f"#3595 cost: first model not guard-blocked provider_calls={len(calls)} wall={elapsed * 1000:.1f} ms")
+
+
+def test_cost_of_one_evaluation_over_131_terminal_models_and_one_guard_blocked_model(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """2.11: a terminal model costs the strict and successor reads construction makes for it.
+
+    132 in-scope models, the first guard-blocked, 131 terminal (``_harness``'s
+    pass config: both providers are the scheduler's own, reached through the
+    wired callable).  Then the first model disqualifying: one state read, no
+    strict or successor read.  Wall times are printed, not asserted.
+    """
+
+    from services.orchestrator import scheduler as scheduler_module
+    from services.orchestrator import scheduler_discovery
+    from services.orchestrator.scheduler_discovery import SchedulerSourceCycle
+    from tests.test_production_scheduler import FakeAdapter, FakeRegistry, _db_free_pass_config, _dt, _model
+
+    model_ids = [f"model_{index:03d}" for index in range(132)]
+    builders: dict[str, StateBuilder] = {model_id: _terminal for model_id in model_ids}
+    builders[model_ids[0]] = _guard
+    repository = _PerModelStates(builders)
+    adapter = FakeAdapter("gfs", [(CYCLE, True)])
+    scheduler = scheduler_module.ProductionScheduler(
+        _db_free_pass_config(monkeypatch, tmp_path, now=_dt("2026-05-21T12:00:00Z"), sources=("gfs",)),
+        registry=FakeRegistry([_model(model_id, model_id.replace("model", "basin")) for model_id in model_ids]),
+        adapters={"gfs": adapter},
+        active_repository=repository,
+    )
+    reads: dict[str, int] = {"strict": 0, "successor": 0}
+    for name, attribute in (
+        ("strict", "_strict_warm_start_for_candidate"),
+        ("successor", "_successor_warm_start_state_for_candidate"),
+    ):
+        original = getattr(scheduler, attribute)
+
+        def counting(candidate: object, cycle: object, *, _name: str = name, _original: object = original) -> object:
+            reads[_name] += 1
+            return _original(candidate, cycle)  # type: ignore[operator]
+
+        monkeypatch.setattr(scheduler, attribute, counting)
+    models = tuple(scheduler._discover_models()[0])
+    assert len(models) == 132
+    (discovery,) = adapter.discover_cycles(_dt(CYCLE), _dt(CYCLE))
+    horizon = scheduler_module._source_horizon_metadata(discovery, adapter)
+    selection = SchedulerSourceCycle(discovery=discovery, horizon=horizon)
+    context = scheduler._discovery_context()
+
+    started = time.perf_counter()
+    counts = scheduler_discovery._cycle_guard_hold_counts(context, selection, models)
+    elapsed = time.perf_counter() - started
+
+    assert counts == (1, 131)
+    assert (len(repository.queries), reads) == (132, {"strict": 131, "successor": 131})
+    print(f"\n#3610 cost: models=132 state={len(repository.queries)} reads={reads} wall={elapsed * 1000:.1f} ms")
+
+    repository.queries.clear()
+    reads.update(strict=0, successor=0)
+    repository.builders[model_ids[0]] = _retry
+    started = time.perf_counter()
+    counts = scheduler_discovery._cycle_guard_hold_counts(context, selection, models)
+    elapsed = time.perf_counter() - started
+
+    assert counts is None
+    assert (repository.queries, reads) == ([model_ids[0]], {"strict": 0, "successor": 0})
+    print(f"#3610 cost: first model disqualifying state=1 reads={reads} wall={elapsed * 1000:.1f} ms")
 
 
 def _first_model_not_in_the_cohort(scheduler: object, model_row: Callable[..., object]) -> object:
