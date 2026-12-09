@@ -627,6 +627,87 @@ def test_partially_failed_array_row_blocks_only_the_member_whose_task_failed(
     assert failed.evidence["retry_policy"]["automatic_retry_allowed"] is False
 
 
+def _partial_state_save_pass(tmp_path: Path, *, retry: str) -> tuple[FileOrchestrationJournalRepository, list[Any]]:
+    """The 7b layout: the 3-task state_save_qc row ends partially, model_2's task failed.
+
+    ``retry``: ``succeeded`` -- transient, the ``_retry_1`` row runs model_2 alone
+    and succeeds; ``permanent`` -- non-transient, the row is marked permanent, no
+    retry row; ``none`` -- no retry service, the row stays ``partially_failed``.
+    """
+
+    candidates = [_candidate(index) for index in range(3)]
+    repository = FileOrchestrationJournalRepository(tmp_path / "journal")
+    client = _Runtime(
+        fail_stage="state_save_qc",
+        failures_before_success_by_stage={"state_save_qc": 1},
+        array_results_by_stage={"state_save_qc": [["succeeded", "succeeded", "failed"], ["succeeded"]]},
+        task_error_codes={
+            ("state_save_qc", 0): "STATE_SAVE_QC_TASK_FAILED" if retry == "permanent" else "NODE_FAILURE"
+        },
+    )
+    _run_pass(
+        tmp_path, repository, client, _cohort_basins(candidates), max_retries=None if retry == "none" else 1
+    )
+    expected_submissions = [["model_0", "model_1", "model_2"]] + ([["model_2"]] if retry == "succeeded" else [])
+    assert client.stage_submissions("state_save_qc") == expected_submissions
+    return repository, candidates
+
+
+def _completed_by_model(repository: FileOrchestrationJournalRepository, candidates: Sequence[Any]) -> dict[str, bool]:
+    reader = FileOrchestrationJournalRepository(repository.root)
+    return {
+        candidate.model_id: reader.has_completed_pipeline(
+            source_id="gfs", cycle_time=_CYCLE_TIME, model_id=candidate.model_id
+        )
+        for candidate in candidates
+    }
+
+
+def test_a_narrowed_retry_row_does_not_take_the_completion_of_members_whose_task_succeeded(tmp_path: Path) -> None:
+    """#3609: the completion gate reads a partial member row as ``candidate_state`` does (#2603 B2).
+
+    The ``_retry_1`` row records only model_2, so it is a non-member row for
+    model_0 / model_1; their completion is their own succeeded task in the
+    ``partially_failed`` master row.
+    """
+
+    repository, candidates = _partial_state_save_pass(tmp_path, retry="succeeded")
+
+    rows = _state_save_rows(repository)
+    master = rows[f"job_{_cohort_run_id('forecast', candidates)}_state_save_qc"]
+    retry = rows[f"{master['job_id']}_retry_1"]
+    assert master["status"] == "partially_failed"
+    assert (retry["status"], [member["model_id"] for member in retry["cohort_members"]]) == ("succeeded", ["model_2"])
+    assert {candidate.model_id: _decision(repository, candidate).action for candidate in candidates} == {
+        "model_0": "skip",
+        "model_1": "skip",
+        "model_2": "skip",
+    }
+    assert _completed_by_model(repository, candidates) == {"model_0": True, "model_1": True, "model_2": True}
+
+
+@pytest.mark.parametrize(
+    ("retry", "master_status", "failed_member_reason"),
+    [
+        ("permanent", "permanently_failed", "permanent_failure_guard"),
+        ("none", "partially_failed", "resume_downstream_after_durable_shud"),
+    ],
+)
+def test_a_partial_member_row_with_no_retry_completes_exactly_the_members_whose_task_succeeded(
+    tmp_path: Path, retry: str, master_status: str, failed_member_reason: str
+) -> None:
+    """#3609: before it, the gate answered False for every member here; ``candidate_state`` skipped the survivors."""
+
+    repository, candidates = _partial_state_save_pass(tmp_path, retry=retry)
+
+    rows = _state_save_rows(repository)
+    assert [row["status"] for row in rows.values()] == [master_status]
+    decisions = {candidate.model_id: _decision(repository, candidate).reason for candidate in candidates}
+    assert decisions["model_2"] == failed_member_reason
+    assert {decisions["model_0"], decisions["model_1"]} == {"terminal_hydro_success"}
+    assert _completed_by_model(repository, candidates) == {"model_0": True, "model_1": True, "model_2": False}
+
+
 _PARTIAL_AGGREGATION_EVENT = ("status_change", "running", "partially_failed")
 _PERMANENT_FROM_PARTIAL_EVENT = ("permanently_failed", "partially_failed", "permanently_failed")
 
@@ -847,3 +928,137 @@ def test_member_record_of_a_47_member_cohort_row_is_bounded(tmp_path: Path) -> N
     # ~340 bytes per production-shaped member: one row carries about 16 KB, and compaction
     # keeps it out of the 47 candidate states entirely.
     assert 14_000 < size < 20_000
+
+
+# --- 9. the completion gate reads the same membership as candidate_state (#3609) ---------
+
+_SHARED = (_candidate(0), _candidate(1))
+_OVERRIDE = _candidate(2)
+
+
+def _recorded_members(candidates: Sequence[Any]) -> list[dict[str, Any]]:
+    return [
+        {
+            "array_task_id": index,
+            "candidate_id": candidate.candidate_id,
+            "run_id": candidate.run_id,
+            "model_id": candidate.model_id,
+            "basin_id": candidate.basin_id,
+            "scenario_id": "forecast_gfs_deterministic",
+            "restart_stage": "convert",
+        }
+        for index, candidate in enumerate(candidates)
+    ]
+
+
+#: How the shared cohort's rows record their members, by membership class of the override model.
+_MEMBERS_BY_CLASS = {
+    "non_member": lambda: _recorded_members(_SHARED),
+    "member": lambda: _recorded_members((*_SHARED, _OVERRIDE)),
+    "incomplete": lambda: _members_with_blank_model((*_SHARED, _OVERRIDE)),
+    "unwitnessed": lambda: None,
+}
+
+
+def _seed_sibling_cohort_completion(tmp_path: Path, membership: str) -> FileOrchestrationJournalRepository:
+    """The ``test_c26`` layout, hand-seeded: the shared cohort ran to state_save_qc, the override's convert failed.
+
+    The shared execution cohort's model-less convert and state_save_qc rows
+    succeeded; the override model's one-model cohort convert row (which names
+    its model) is ``permanently_failed``.  ``membership`` picks the list the
+    shared rows record (``unwitnessed``: none -- the pre-#2603 journal shape).
+    """
+
+    repository = FileOrchestrationJournalRepository(tmp_path / "journal")
+    repository.ensure_forecast_cycle(source_id="gfs", cycle_time=_CYCLE_TIME)
+    shared_run_id = _cohort_run_id("convert", _SHARED)
+    members = _MEMBERS_BY_CLASS[membership]()
+    stages = (("convert", "convert_forcing"), ("state_save_qc", "save_state_snapshot_array"))
+    for offset, (stage, job_type) in enumerate(stages):
+        row: dict[str, Any] = {
+            "job_id": f"job_{shared_run_id}_{stage}",
+            "run_id": shared_run_id,
+            "cycle_id": _CYCLE_ID,
+            "job_type": job_type,
+            "stage": stage,
+            "model_id": None,
+            "status": "succeeded",
+            "slurm_job_id": str(700 + offset),
+            "retry_count": 0,
+            "finished_at": f"2026-05-01T0{1 + offset}:00:00Z",
+        }
+        if members is not None:
+            row["cohort_members"] = members
+        repository.upsert_pipeline_job(row)
+    override_run_id = _cohort_run_id("convert", [_OVERRIDE])
+    repository.upsert_pipeline_job(
+        {
+            "job_id": f"job_{override_run_id}_convert",
+            "run_id": override_run_id,
+            "cycle_id": _CYCLE_ID,
+            "job_type": "convert_forcing",
+            "stage": "convert",
+            "model_id": _OVERRIDE.model_id,
+            "status": "permanently_failed",
+            "slurm_job_id": "710",
+            "retry_count": 0,
+            "error_code": "SLURM_JOB_FAILED",
+            "finished_at": "2026-05-01T01:00:00Z",
+        }
+    )
+    return repository
+
+
+def _completed(repository: FileOrchestrationJournalRepository, candidate: Any) -> bool:
+    return FileOrchestrationJournalRepository(repository.root).has_completed_pipeline(
+        source_id="gfs", cycle_time=_CYCLE_TIME, model_id=candidate.model_id
+    )
+
+
+def _shared_state_save_membership(repository: FileOrchestrationJournalRepository, candidate: Any) -> list[str]:
+    """The ``cohort_membership`` candidate_state shows for the shared state_save_qc row (absent: dropped)."""
+
+    return [
+        str(job.get("cohort_membership"))
+        for job in _state(repository, candidate, retry_limit=1)["pipeline_jobs"]
+        if job.get("stage") == "state_save_qc" and job.get("model_id") in (None, "")
+    ]
+
+
+def test_a_sibling_cohorts_non_member_completion_is_not_the_override_models_completion(tmp_path: Path) -> None:
+    repository = _seed_sibling_cohort_completion(tmp_path, "non_member")
+
+    # The row is a provable non-member of the override model -- candidate_state drops it --
+    # and the members' own.
+    assert _shared_state_save_membership(repository, _OVERRIDE) == []
+    assert [_shared_state_save_membership(repository, candidate) for candidate in _SHARED] == [["member"]] * 2
+    # The completion gate answers alike: the override model never ran, its members completed.
+    assert _completed(repository, _OVERRIDE) is False
+    assert [_completed(repository, candidate) for candidate in _SHARED] == [True, True]
+    decision = _decision(repository, _OVERRIDE)
+    assert (decision.action, decision.reason, decision.evidence["failure"]["stage"]) == (
+        "blocked",
+        "permanent_failure_guard",
+        "convert",
+    )
+
+
+@pytest.mark.parametrize(
+    "membership",
+    [
+        "member",
+        # Unwitnessed (no recorded list, an old journal): cycle-wide, as before #3609.
+        "unwitnessed",
+        # Incomplete list: candidate_state keeps the row attributed (it drops only provable
+        # non-members), so the completion gate keeps counting it too.
+        "incomplete",
+    ],
+)
+def test_a_cohort_completion_not_provably_foreign_still_counts_for_the_override_model(
+    tmp_path: Path, membership: str
+) -> None:
+    repository = _seed_sibling_cohort_completion(tmp_path, membership)
+
+    assert _shared_state_save_membership(repository, _OVERRIDE) == [membership]
+    assert _completed(repository, _OVERRIDE) is True
+    assert [_completed(repository, candidate) for candidate in _SHARED] == [True, True]

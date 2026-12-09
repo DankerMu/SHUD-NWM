@@ -1424,15 +1424,34 @@ class FileOrchestrationJournalRepository(
         # former DB counterpart (the SQL repository deleted by R3, #3260) read
         # `hydro.hydro_run` under a source/cycle/model three-key restriction and
         # never saw another model's job rows; this conjunct aligns the journal
-        # verdict's direction with it (#1302).  Model-less cohort rows stay
-        # cycle-wide.
+        # verdict's direction with it (#1302).
+        #
+        # Model-less cohort rows are read through the same two steps
+        # `candidate_state` applies before its decision ladder (#2603, #3609):
+        # a `non_member` row (its recorded `cohort_members` leave this model
+        # out -- a sibling execution cohort, #2543, or a retry narrowed to other
+        # members) is not this model's completion; and a `member` row that ended
+        # partially is this model's success exactly when its OWN task succeeded
+        # (B2, the row view `_cohort_member_row_view` builds).  NOT shared: the
+        # decision ladder itself.  `incomplete` and `unwitnessed` (old journal)
+        # rows stay cycle-wide here, as before, although the ladder does not
+        # read their success as terminal.
+        cohort_membership = _cycle_scope_cohort_membership(
+            rows.pipeline_jobs.values(), source_id=canonical_source_id, cycle_time=cycle_time, model_id=model_id
+        )
+        cohort_task_outcomes = _cohort_member_task_outcomes(
+            rows.pipeline_jobs.values(), rows.pipeline_events, cohort_membership, model_id=model_id
+        )
         has_terminal_completion = any(
-            _job_is_terminal_success(job)
+            _job_is_terminal_success(
+                _cohort_member_row_view(job, None, cohort_task_outcomes.get(str(job.get("job_id") or "")))
+            )
             and _job_is_current_terminal_completion(job)
             and _job_matches_candidate(job, source_id=canonical_source_id, cycle_time=cycle_time, model_id=model_id)
             and not _is_foreign_model_cycle_scope_job(
                 job, source_id=canonical_source_id, cycle_time=cycle_time, model_id=model_id
             )
+            and cohort_membership.get(str(job.get("job_id") or "")) != COHORT_MEMBERSHIP_NON_MEMBER
             for job in _current_terminal_jobs(rows.pipeline_jobs.values())
         )
         if chain_repository_state._compute_state_save_qc_terminal_enabled():
