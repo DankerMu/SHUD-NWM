@@ -1149,7 +1149,7 @@ def read_pass_record(path: Path) -> PassRecord:
         raise ProbeEvidenceError(f"unreadable: {path.name}: {error}") from error
     try:
         payload = json.loads(content)
-    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+    except ValueError as error:
         raise ProbeEvidenceError(f"not valid JSON: {path.name}") from error
     if not isinstance(payload, dict):
         raise ProbeEvidenceError(f"not a JSON object: {path.name}")
@@ -1253,7 +1253,7 @@ def read_tracker_entries(path: Path) -> tuple[list[TrackerEntry], bool]:
         raise ProbeEvidenceError(f"no-progress tracker unreadable: {error}") from error
     try:
         document = json.loads(content)
-    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+    except ValueError as error:
         raise ProbeEvidenceError("no-progress tracker is not valid JSON") from error
     if not isinstance(document, dict):
         raise ProbeEvidenceError("no-progress tracker is not a JSON object")
