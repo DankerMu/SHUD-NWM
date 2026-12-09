@@ -204,8 +204,25 @@ exact commands, the evidence-root source and the execution discipline of the com
           selected cycle is blocked on the missing checkpoint of the cycle before it,
           the backfill's record for that one reads `status: blocked` with the same
           strict reason, and the stall probe reports the held cycles.
-        - Only a state-index entry published for the failed cycle releases the next one;
-          there is no tool for that and no decided procedure (#3612).
+        - **Known gap, no supported exit (#3612; owner decision 2026-12-09: not built until
+          it is needed).** A cycle that can never be fixed — its input is bad or lost for
+          good — leaves the source held: under strict warm start every later cycle needs
+          the checkpoint the failed cycle would have saved, and no other state is valid
+          at that time (each forecast saves one checkpoint, the one for the next cycle).
+          It has not happened in production. If it does:
+          - First make sure the cycle really cannot be fixed. A failed convert or forcing
+            that can be repaired is released by the manual retry above, while the cycle
+            is in the window.
+          - Do not publish a state-index entry by hand and do not edit the index: there
+            is no tool for it and no state that is legitimately valid at that time, and a
+            made-up entry starts every later forecast of that source from a wrong state.
+            `confirm-operator-reentry` does not apply (it refuses with
+            `completed_identity_absent`).
+          - The other sources keep running. Report it on #3612 with the pass evidence
+            and the `list-operator-actions` output; the two candidate exits recorded
+            there (a bridge state saved by the previous cycle's forecast; an
+            operator-authorised re-seed from the packaged initial condition) both need
+            development.
     - The stall probe (`scripts/node22_scheduler_stall_health.py`) reports such a cycle
       whatever its cohorts are: the no-progress tracker holds one
       `blocked:permanent_failure_guard` entry per candidate. Only a pass that submits

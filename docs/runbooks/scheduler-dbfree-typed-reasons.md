@@ -162,7 +162,8 @@ successor 记录**的 `state_evidence.predecessor_backfill.summary.records[]` �
   即可停手"里的 `blocked` 只指**不带** `blocked_by` 的记录。
 - `status=skipped` 且 `reason=predecessor_manual_retry_not_emittable`（#3620）→ predecessor 已被标记
   manual retry，但它已滑出窗口，§8.6 不携带 manual retry，本 pass 不发它、它也没有自己的行。
-  缺口不会自己闭合；出窗后的放行办法尚未定（#3612）。
+  缺口不会自己闭合；出窗后没有受支持的放行办法（已知缺口 #3612，处置见
+  [`failed-basin-retry.md`](failed-basin-retry.md) 的 Known gap 一条）。
 - `status=skipped` 且 `reason=predecessor_state_decision_failed`（#3620）→ 读取 predecessor 的状态
   决策时出错，predecessor 未发；按 pass 日志排查，别当数据缺口处置。
 
