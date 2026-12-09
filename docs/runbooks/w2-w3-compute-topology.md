@@ -177,8 +177,11 @@ w3 访问 github.com 不稳定，部署走本地打 `git bundle`、经 ssh 送�
    失败时 `git bundle verify` 后从 bundle 取 `refs/remotes/origin/master`；确认目标提交是
    HEAD 的后代且在 `origin/master` 上。
 3. 等一个 pass 在跑（`nhms-compute-scheduler.service` 为 `activating`），停
-   `nhms-compute-scheduler.timer`，等该 pass 结束。然后按这次部署是否改了 `uv.lock`
-   （`git diff --name-only HEAD <目标> -- uv.lock`）分两种做法：
+   `nhms-compute-scheduler.timer`，等该 pass 结束。合入之前再确认一条：没有别的 `nhms-*` 服务正在
+   从这个 checkout 运行——
+   `systemctl --user list-units --type=service --state=activating,active,deactivating 'nhms-*'`
+   除常驻的 `nhms-slurm-gateway.service` 外应为空，有就等它结束（见本节末尾的说明）。然后按这次
+   部署是否改了 `uv.lock`（`git diff --name-only HEAD <目标> -- uv.lock`）分两种做法：
    - 没改：`git merge --ff-only <目标>`，立刻重启定时器。
    - 改了：**先不要合入**。定时器保持停着，等 `squeue` 里没有 `nhms_*` 作业（yd 的作业不带这个
      前缀，不用等）——作业是在启动时才进入 checkout、调用 `.venv` 的，合入早了，还在排队的作业
@@ -187,6 +190,27 @@ w3 访问 github.com 不稳定，部署走本地打 `git bundle`、经 ssh 送�
      `.venv/bin/python -V` 仍是 3.11.x，最后重启定时器。w3 上还没有演练过带 `uv.lock` 变更的部署。
 4. 等新代码上的第一个 pass 结束，看 evidence、`scripts/node22_scheduler_stall_health.py` 和
    `systemctl --user --failed`。
+
+"没有在跑的 pass"不等于"checkout 没人在用"（#3611）。scheduler 以外的定时单元也从这个 checkout
+启动 Python 进程，运行中途换代码，之后才 import 的模块读到的是新文件：
+
+- `nhms-scheduler-file-provider-refresh.service` 是其中跑得最久的：每天 02:15 UTC 起、带
+  30 分钟随机延迟，一次十几分钟（以 journal 实测为准）。它带
+  `Before=nhms-compute-scheduler.service`，并且自己会等在跑的 pass 结束才开始——所以它运行期间
+  scheduler 的启动被排在后面，`nhms-compute-scheduler.service` 一直读作 `inactive`，看起来正是一个
+  pass 边界；而"停了定时器、等 pass 结束"的那一刻，也可能正是它开始刷新的时候。
+- 其余的（evidence / journal retention、state-index capacity / prune、两个 health 探针）每次几秒到
+  一两分钟，同样等它结束再合入。`nhms-w3-journal-backup.service` 只跑 `rsync`，不读 checkout 里的代码。
+- 带 `uv.lock` 变更的部署要同步环境，更不能有任何这类进程在跑。
+- 常驻的 `nhms-slurm-gateway.service` 相反：它不会因为部署而换代码，一直跑启动时载入的那一份，直到被
+  重启。部署改了 `services/slurm_gateway/**` 或它 import 的模块（`git diff --name-only HEAD <目标> --
+  services/slurm_gateway packages`）时，这部分要等 gateway 重启才生效；重启是单独的生产动作，步骤见
+  [`production-ops/gateway-and-services.md`](production-ops/gateway-and-services.md)，同样只在 pass 边界做。
+  核对：`systemctl --user show nhms-slurm-gateway.service -p ExecMainStartTimestamp` 早于这次合入，
+  说明 gateway 还在旧代码上。
+
+2026-12-09 部署 `37df42d58` 时 ff 落在 refresh 运行中途（33 秒后它正常结束，那次范围内它自己的文件
+没有变化），没有后果；这一条即由此补上。
 
 **绝不**切换生产 checkout 的分支、手改工作树、`git stash pop`。`.venv` 经 NFS 被两台主机上的
 Slurm 作业和定时器共用：日常禁止在这里同步或重建环境；只有部署改了 `uv.lock` 时才同步（步骤 3 的第二种做法），且须定时器已停、
@@ -213,7 +237,9 @@ Slurm 作业和定时器共用：日常禁止在这里同步或重建环境；�
 
 逐台重启的做法（演练用的顺序）：
 
-- 只在 pass 边界动手：没有在跑的 pass，Slurm 队列为空（含 `yd-*`），不取消任何作业。
+- 只在 pass 边界动手：没有在跑的 pass，也没有别的 `nhms-*` 定时服务在跑（判断命令见第 6 节步骤 3；
+  file-provider refresh 运行期间 scheduler 服务读作 `inactive`），Slurm 队列为空（含 `yd-*`），
+  不取消任何作业。
 - 重启 w2 之前停 w3 的 scheduler 定时器，w2 回来、runs 可读之后再恢复：w2 停机时 pass 会挂在 runs 的
   `hard` 挂载上。stall 探针（`*:03/15`，另有 60 s 随机延迟）看到定时器停着会发真实告警邮件，所以
   等一趟探针跑完再停，并在下一趟之前恢复；演练中 w2 从发出重启到可登录是 1 分 53 秒。
@@ -291,8 +317,8 @@ apt-config dump | grep -E '^APT::Periodic::(Unattended-Upgrade|Update-Package-Li
    - w3 上 Slurm 记账库：`mariadb-*`
    - 内核：`linux-image-*`、`linux-modules-*`、`linux-headers-*` 和元包 `linux-generic`
 
-   一个都没有时，在 pass 边界做（没有在跑的 pass 即可，不用停定时器）。
-3. 有其中任何一类时，按第 7 节逐台重启的条件选时刻：没有在跑的 pass，`squeue` 为空（`yd-*` 的作业
+   一个都没有时，在 pass 边界做（没有在跑的 pass、也没有别的 `nhms-*` 定时服务在跑即可，不用停定时器）。
+3. 有其中任何一类时，按第 7 节逐台重启的条件选时刻：没有在跑的 pass 和别的 `nhms-*` 定时服务，`squeue` 为空（`yd-*` 的作业
    也要等它跑完，不取消任何作业）；等一趟 stall-health 探针跑完（每小时 `:03`、`:18`、`:33`、`:48`
    前后）再停 scheduler 定时器，下一趟探针之前恢复。一个窗口约 15 分钟，装不完就分批，每次只升一类：
    `apt-get install --only-upgrade <包名…>`。
