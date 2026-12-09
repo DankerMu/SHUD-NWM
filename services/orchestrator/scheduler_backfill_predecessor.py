@@ -37,7 +37,7 @@ Constraints
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -274,6 +274,7 @@ def emit_predecessor_candidates(
     max_candidates: int | None = None,
     skipped: Sequence[Any] | None = None,
     lineage_cutover_for_model_source: Any | None = None,
+    predecessor_state_decision: Callable[[Any], Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Emit predecessor candidates for §8.6 predecessor-pending blocks.
 
@@ -318,6 +319,26 @@ def emit_predecessor_candidates(
         record instead of being prepended: the model did not exist then, so
         the emitted candidate could never run and the recursion would only
         walk further backward.  ``None`` keeps legacy behavior.
+
+    ``predecessor_state_decision``:
+        Optional #3620 collaborator -- ``(predecessor candidate)`` to that
+        candidate's state decision: the state is read with the main loop's
+        provider call and decided by the same decider.  The emitter acts on
+        the decider's RAW result only -- a ``blocked`` action and the
+        manual-retry request; the blocks and rewrites the main loop of
+        ``build_candidates`` applies AFTER the decider (the recompute cap, the
+        strict budget leg, the repair policy, warm admission) are not applied
+        to an emitted predecessor.  Asked only once the predecessor's own
+        strict gate passed, right before it would be admitted.  A ``blocked``
+        decision is not emitted: the
+        predecessor becomes a blocked row with the decision's reason and
+        evidence (record ``blocked`` with ``blocked_by="state_decision"``, which
+        never flags the successor).  A manual-retry request
+        (``retry`` / ``manual_retry_requested``) is not emitted either
+        (``predecessor_manual_retry_not_emittable``), and a read that raises
+        fails closed (``predecessor_state_decision_failed``); neither skip is
+        transient.  Every other decision is emitted unchanged.  ``None`` keeps
+        legacy behavior.
     """
     skipped_count = len(skipped) if skipped is not None else 0
     pending = _extract_pending_predecessors(blocked, lineage_cutover_for_model_source)
@@ -609,6 +630,87 @@ def emit_predecessor_candidates(
                 }
             )
             continue
+
+        # #3620: the predecessor's own state decision, asked only now -- every
+        # check above keeps its precedence and its record.  A predecessor the
+        # main loop would block (a permanently failed convert, a cancelled row,
+        # an exhausted retry budget, ...) is never emitted: emitting it re-ran a
+        # permanently failed convert with no operator action, every pass.
+        if predecessor_state_decision is not None:
+            predecessor_identity = {
+                "successor_candidate_id": record["successor_candidate_id"],
+                "predecessor_candidate_id": getattr(predecessor_candidate, "candidate_id", ""),
+                "predecessor_source_id": record["source_id"],
+                "predecessor_cycle_time": record["cycle_time"].isoformat(),
+                "predecessor_model_id": record["model_id"],
+                "generation": record["generation"],
+                "lead_hours": record["lead_hours"],
+            }
+            try:
+                decision = predecessor_state_decision(predecessor_candidate)
+            except Exception as error:  # noqa: BLE001 — fail closed with bounded evidence
+                log.warning(
+                    "scheduler_backfill_predecessor: state decision read failed "
+                    "for predecessor source_id=%s cycle_time=%s model_id=%s "
+                    "(%s: %s) — not emitted",
+                    record["source_id"],
+                    predecessor_identity["predecessor_cycle_time"],
+                    record["model_id"],
+                    type(error).__name__,
+                    error,
+                )
+                emission_evidence.append(
+                    {
+                        "status": "skipped",
+                        "reason": "predecessor_state_decision_failed",
+                        "error": type(error).__name__,
+                        **predecessor_identity,
+                    }
+                )
+                continue
+            action = getattr(decision, "action", None)
+            if action == "blocked":
+                # The main loop's blocked gate: the decision's reason and evidence
+                # on the candidate, plus the marker the gate-blocked rows carry.
+                decision_reason = str(getattr(decision, "reason", None) or "candidate_state_blocked")
+                blocked.append(
+                    blocked_candidate_factory(
+                        predecessor_candidate,
+                        decision_reason,
+                        state_evidence={
+                            **dict(getattr(decision, "evidence", None) or {}),
+                            "predecessor_backfill_marker": {
+                                "predecessor_backfill": True,
+                                "successor_candidate_id": record["successor_candidate_id"],
+                                "generation": record["generation"],
+                                "lead_hours": record["lead_hours"],
+                            },
+                        },
+                    )
+                )
+                existing_blocked_keys.add(key)
+                # ``blocked_by`` tells this record from a gate-blocked one: the
+                # predecessor's gate passed, so it is no self-heal evidence.
+                emission_evidence.append(
+                    {
+                        "status": "blocked",
+                        "reason": decision_reason,
+                        "blocked_by": "state_decision",
+                        **predecessor_identity,
+                    }
+                )
+                continue
+            if action == "retry" and getattr(decision, "reason", None) == "manual_retry_requested":
+                # Carrying a manual retry through the emitter is #3612's design;
+                # emitted stage-less it would run outside the failed run.
+                emission_evidence.append(
+                    {
+                        "status": "skipped",
+                        "reason": "predecessor_manual_retry_not_emittable",
+                        **predecessor_identity,
+                    }
+                )
+                continue
 
         # Attach a predecessor-backfill marker so downstream evidence
         # readers can trace this candidate back to the §8.6 emission.

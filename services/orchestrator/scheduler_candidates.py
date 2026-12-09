@@ -1241,6 +1241,8 @@ def build_candidates(
         # at a cycle earlier than that model's own cutover — that prepend is
         # what recurses backward out of the window.
         lineage_cutover_for_model_source=context.lineage_cutover_for_model_source,
+        # #3620: the predecessor's own state decision, read and decided as above.
+        predecessor_state_decision=_predecessor_state_decision(context, state_provider),
     )
     if predecessor_emission_evidence:
         _bf.attach_emission_summary_to_blocked(
@@ -1254,6 +1256,45 @@ def build_candidates(
     # this same list object after the main loop has ended.
     _refuse_confirmed_candidates_off_forecast(candidates, blocked)
     return candidates, blocked, skipped, duplicate_exclusions, slurm_status_sync_evidence
+
+
+def _predecessor_state_decision(
+    context: SchedulerCandidateConstructionContext,
+    state_provider: object,
+) -> Callable[[SchedulerCandidateLike], CandidateStateDecision | None] | None:
+    """#3620: the §8.6 emitter's state decision for a predecessor candidate.
+
+    The state is read with the main loop's provider call and decided by the
+    same decider (``classify_candidate_state`` in ``build_candidates``, the
+    decider's default ``event_evidence``); the identity comes from the
+    candidate, which the emitter builds from the predecessor's discovery.  The
+    emitter acts on this RAW decider result only -- a ``blocked`` action and
+    the manual-retry request; the blocks and rewrites the main loop applies
+    AFTER the decider (the recompute cap, the strict budget leg, the repair
+    policy, warm admission) are not applied to an emitted predecessor.
+    ``None`` when no state provider is callable -- the main loop then decides
+    nothing either.
+    """
+
+    if not callable(state_provider):
+        return None
+
+    def _decide(candidate: SchedulerCandidateLike) -> CandidateStateDecision | None:
+        raw_candidate_state = context.candidate_state_provider_caller(
+            state_provider,
+            source_id=candidate.source_id,
+            cycle_time=candidate.cycle_time_utc,
+            model_id=candidate.model_id,
+            run_id=candidate.run_id,
+            forcing_version_id=candidate.forcing_version_id,
+            candidate_id=candidate.candidate_id,
+            retry_limit=context.config.retry_limit,
+            job_limit=context.config.candidate_state_job_limit,
+            event_limit=context.config.candidate_state_event_limit,
+        )
+        return context.candidate_state_decider(candidate, raw_candidate_state)
+
+    return _decide
 
 
 def _source_blocked_evidence(candidate: SchedulerCandidateLike, discovery: CycleDiscovery) -> dict[str, Any]:

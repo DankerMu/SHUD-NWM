@@ -2217,3 +2217,572 @@ def test_missing_predecessor_manifest_is_not_reported_as_self_healing_under_real
     summary = scheduler_evidence_payload._bounded_candidate_summary(successor.to_dict())
     assert summary["operator_action_required"] is False
     assert summary["predecessor_emission_blocked"] is True
+
+
+# ---------------------------------------------------------------------------
+# #3620: the emitter asks for the predecessor's own state decision -- the read
+# and the decider the main loop of ``build_candidates`` uses -- after the
+# predecessor's strict gate passed and before admitting it.  A ``blocked``
+# decision becomes a blocked row (never an emission); a manual-retry request is
+# not emitted; a failing read fails closed; every other decision is emitted as
+# before.
+# ---------------------------------------------------------------------------
+
+_PREDECESSOR_ID = "cand_gfs_2026070600_model_a"
+_PREDECESSOR_IDENTITY = {
+    "successor_candidate_id": _SUCCESSOR_ID,
+    "predecessor_candidate_id": _PREDECESSOR_ID,
+    "predecessor_source_id": "gfs",
+    "predecessor_cycle_time": "2026-07-06T00:00:00+00:00",
+    "predecessor_model_id": "model_a",
+    "generation": "manifest-newgen",
+    "lead_hours": 12,
+}
+_PREDECESSOR_MARKER = {
+    "predecessor_backfill": True,
+    "successor_candidate_id": _SUCCESSOR_ID,
+    "generation": "manifest-newgen",
+    "lead_hours": 12,
+}
+
+
+def _state_decision(action: str, reason: str, evidence: dict[str, Any] | None = None) -> Any:
+    from services.orchestrator.scheduler_state_types import CandidateStateDecision
+
+    return CandidateStateDecision(action, reason, {} if evidence is None else evidence)
+
+
+class _RecordingStateDecision:
+    """The ``predecessor_state_decision`` collaborator: records each candidate, answers ``result``."""
+
+    def __init__(self, result: Any = None, *, error: Exception | None = None) -> None:
+        self.result = result
+        self.error = error
+        self.calls: list[str] = []
+
+    def __call__(self, candidate: SchedulerCandidate) -> Any:
+        self.calls.append(candidate.candidate_id)
+        if self.error is not None:
+            raise self.error
+        return self.result
+
+
+def _predecessor_rows(blocked: list[SchedulerCandidate]) -> list[SchedulerCandidate]:
+    return [entry for entry in blocked if entry.candidate_id != _SUCCESSOR_ID]
+
+
+_GUARD_EVIDENCE = {
+    "decision": "permanent_failure",
+    "reason": "permanent_failure_guard",
+    "pipeline_job_id": "job_failed_convert",
+    "retry_policy": {"automatic_retry_allowed": False, "manual_retry_required": True},
+}
+
+
+def test_3620_a_blocked_decision_is_a_blocked_row_and_never_an_emission(monkeypatch: Any) -> None:
+    """Rule 3: the decision's reason and evidence plus the marker; record ``blocked`` / ``blocked_by``."""
+    _wire_manifest_ready(monkeypatch)
+    blocked = [_pending_successor()]
+    candidates: list[SchedulerCandidate] = []
+    decide = _RecordingStateDecision(_state_decision("blocked", "permanent_failure_guard", dict(_GUARD_EVIDENCE)))
+
+    evidence = _emit_and_attach(blocked, candidates=candidates, predecessor_state_decision=decide)
+
+    assert candidates == []
+    assert decide.calls == [_PREDECESSOR_ID]
+    (row,) = _predecessor_rows(blocked)
+    assert (row.candidate_id, row.status, row.reason) == (_PREDECESSOR_ID, "blocked", "permanent_failure_guard")
+    assert row.state_evidence == {**_GUARD_EVIDENCE, "predecessor_backfill_marker": _PREDECESSOR_MARKER}
+    assert evidence == [
+        {
+            "status": "blocked",
+            "reason": "permanent_failure_guard",
+            "blocked_by": "state_decision",
+            **_PREDECESSOR_IDENTITY,
+        }
+    ]
+    assert _successor_evidence(blocked)["predecessor_emission_blocked"] is False
+
+
+def test_3620_a_blocked_decision_without_a_reason_reads_like_the_main_loop(monkeypatch: Any) -> None:
+    """The main loop's fallback reason for a reason-less ``blocked`` decision is kept."""
+    _wire_manifest_ready(monkeypatch)
+    blocked = [_pending_successor()]
+
+    evidence = _emit_and_attach(
+        blocked, predecessor_state_decision=_RecordingStateDecision(_state_decision("blocked", "", {}))
+    )
+
+    assert [row.reason for row in _predecessor_rows(blocked)] == ["candidate_state_blocked"]
+    assert [(record["status"], record["reason"]) for record in evidence] == [("blocked", "candidate_state_blocked")]
+
+
+def test_3620_a_manual_retry_request_is_not_emitted_and_flags_the_successor(monkeypatch: Any) -> None:
+    """Rule 4: ``retry`` / ``manual_retry_requested`` -> ``skipped`` / ``predecessor_manual_retry_not_emittable``."""
+    _wire_manifest_ready(monkeypatch)
+    blocked = [_pending_successor()]
+    candidates: list[SchedulerCandidate] = []
+    decision = _state_decision(
+        "retry",
+        "manual_retry_requested",
+        {"decision": "manual_retry", "reason": "manual_retry_requested", "manual_retry": {"marker": True}},
+    )
+
+    evidence = _emit_and_attach(
+        blocked, candidates=candidates, predecessor_state_decision=_RecordingStateDecision(decision)
+    )
+
+    assert (candidates, _predecessor_rows(blocked)) == ([], [])
+    assert evidence == [
+        {"status": "skipped", "reason": "predecessor_manual_retry_not_emittable", **_PREDECESSOR_IDENTITY}
+    ]
+    assert "predecessor_manual_retry_not_emittable" not in _bf.TRANSIENT_PREDECESSOR_SKIP_REASONS
+    assert _successor_evidence(blocked)["predecessor_emission_blocked"] is True
+
+
+@pytest.mark.parametrize("error_type", [OSError, ValueError, RuntimeError])
+def test_3620_a_failing_state_read_fails_closed(
+    monkeypatch: Any, caplog: pytest.LogCaptureFixture, error_type: type[Exception]
+) -> None:
+    """Rule 5: the collaborator raises -> ``skipped`` / ``predecessor_state_decision_failed``, flag True.
+
+    Whatever it raises, and one warning in the pass log names the predecessor and the error.
+    """
+    _wire_manifest_ready(monkeypatch)
+    blocked = [_pending_successor()]
+    candidates: list[SchedulerCandidate] = []
+    decide = _RecordingStateDecision(error=error_type("journal unreadable"))
+
+    with caplog.at_level("WARNING", logger=_bf.__name__):
+        evidence = _emit_and_attach(blocked, candidates=candidates, predecessor_state_decision=decide)
+
+    assert (candidates, _predecessor_rows(blocked), decide.calls) == ([], [], [_PREDECESSOR_ID])
+    assert evidence == [
+        {
+            "status": "skipped",
+            "reason": "predecessor_state_decision_failed",
+            "error": error_type.__name__,
+            **_PREDECESSOR_IDENTITY,
+        }
+    ]
+    (warning,) = [record for record in caplog.records if record.name == _bf.__name__]
+    message = warning.getMessage()
+    assert warning.levelname == "WARNING"
+    assert "cycle_time=2026-07-06T00:00:00+00:00" in message
+    assert "model_id=model_a" in message
+    assert f"{error_type.__name__}: journal unreadable" in message
+    assert "predecessor_state_decision_failed" not in _bf.TRANSIENT_PREDECESSOR_SKIP_REASONS
+    assert _successor_evidence(blocked)["predecessor_emission_blocked"] is True
+
+
+@pytest.mark.parametrize(
+    "decision",
+    [
+        None,
+        ("retry", "retry_failed_candidate", {"decision": "retry_failed"}),
+        # A retry carrying a ``manual_retry`` evidence echo is not the manual-retry exit.
+        ("retry", "resume_after_completed_stage", {"manual_retry": {"marker": True}, "restart_stage": "forcing"}),
+        ("skip", "terminal_pipeline_success", {"decision": "skip_terminal"}),
+        ("skip", "active_slurm_job", {"decision": "skip_active"}),
+    ],
+    ids=["none", "automatic_retry", "retry_with_manual_retry_echo", "terminal_skip", "active_skip"],
+)
+def test_3620_every_other_decision_is_emitted_exactly_as_without_the_collaborator(
+    monkeypatch: Any, decision: tuple[str, str, dict[str, Any]] | None
+) -> None:
+    """Rule 4, last sentence: the emitted candidate and the records equal the collaborator-absent run."""
+    _wire_manifest_ready(monkeypatch)
+    baseline_blocked = [_pending_successor()]
+    baseline_candidates: list[SchedulerCandidate] = []
+    baseline = _emit_and_attach(baseline_blocked, candidates=baseline_candidates)
+    blocked = [_pending_successor()]
+    candidates: list[SchedulerCandidate] = []
+    decide = _RecordingStateDecision(None if decision is None else _state_decision(*decision))
+
+    evidence = _emit_and_attach(blocked, candidates=candidates, predecessor_state_decision=decide)
+
+    assert decide.calls == [_PREDECESSOR_ID]
+    assert [record["status"] for record in baseline] == ["emitted"]
+    assert (evidence, candidates, blocked) == (baseline, baseline_candidates, baseline_blocked)
+    assert _successor_evidence(blocked)["predecessor_emission_blocked"] is False
+
+
+def test_3620_two_records_for_one_blocked_predecessor_give_one_row_and_one_duplicate(monkeypatch: Any) -> None:
+    """The decision-blocked key joins the pass's blocked keys: the second record is ``already_present``."""
+    _wire_manifest_ready(monkeypatch)
+    second_id = "cand_gfs_2026070612_model_a_second"
+    blocked = [_pending_successor(), _pending_successor(candidate_id=second_id)]
+    decide = _RecordingStateDecision(_state_decision("blocked", "permanent_failure_guard", dict(_GUARD_EVIDENCE)))
+
+    evidence = _emit_and_attach(blocked, predecessor_state_decision=decide)
+
+    assert decide.calls == [_PREDECESSOR_ID]
+    assert [row.candidate_id for row in blocked if row.candidate_id not in {_SUCCESSOR_ID, second_id}] == [
+        _PREDECESSOR_ID
+    ]
+    assert [(record["status"], record["reason"], record["successor_candidate_id"]) for record in evidence] == [
+        ("blocked", "permanent_failure_guard", _SUCCESSOR_ID),
+        ("skipped", "predecessor_already_present", second_id),
+    ]
+
+
+class _ActivePipelineRepository:
+    def has_active_pipeline(self, **_kwargs: Any) -> bool:
+        return True
+
+
+@pytest.mark.parametrize(
+    ("arm", "expected"),
+    [
+        ("raw_manifest_not_ready", ("skipped", "predecessor_raw_manifest_not_ready")),
+        ("strict_gate_not_ready", ("blocked", "state_snapshot_index_exact_checkpoint_missing")),
+        ("active_pipeline", ("skipped", "predecessor_backfill_active_pipeline")),
+        ("lineage_scoped_out", ("skipped", "lineage_scoped_out_pre_cutover")),
+        ("duplicate", ("skipped", "predecessor_already_present")),
+        ("model_not_available", ("skipped", "predecessor_model_not_available")),
+        ("construction_failed", ("skipped", "predecessor_candidate_construction_failed")),
+        ("gate_failed", ("skipped", "predecessor_gate_failed")),
+    ],
+)
+def test_3620_the_earlier_checks_keep_their_precedence_and_never_read_the_decision(
+    monkeypatch: Any, arm: str, expected: tuple[str, str]
+) -> None:
+    """Rule 2: each earlier check writes the record it writes today; the decision is not read (cost: zero)."""
+    _wire_manifest_ready(monkeypatch, status="not_ready" if arm == "raw_manifest_not_ready" else "ready")
+    blocked = [_pending_successor()]
+    candidates: list[SchedulerCandidate] = []
+    if arm == "duplicate":
+        candidates.append(
+            _candidate(
+                candidate_id=_PREDECESSOR_ID,
+                cycle_id="gfs_2026070600",
+                cycle_time=_dt("2026-07-06T00:00:00Z"),
+                status="pending",
+            )
+        )
+    gate: Any = {
+        "strict_gate_not_ready": _gate_blocked("state_snapshot_index_exact_checkpoint_missing"),
+        "gate_failed": _raising_gate,
+    }.get(arm, _gate_ready)
+    decide = _RecordingStateDecision(_state_decision("blocked", "permanent_failure_guard", dict(_GUARD_EVIDENCE)))
+
+    evidence = _emit_and_attach(
+        blocked,
+        candidates=candidates,
+        models=[] if arm == "model_not_available" else None,
+        candidate_factory=_raising_candidate_factory if arm == "construction_failed" else _candidate_factory,
+        gate=gate,
+        active_repository=_ActivePipelineRepository() if arm == "active_pipeline" else None,
+        lineage_cutover_for_model_source=(
+            _lineage_resolver(_dt("2026-07-06T06:00:00Z")) if arm == "lineage_scoped_out" else None
+        ),
+        predecessor_state_decision=decide,
+    )
+
+    assert decide.calls == []
+    assert [(record["status"], record["reason"]) for record in evidence] == [expected]
+    assert not any("blocked_by" in record for record in evidence)
+    if arm == "strict_gate_not_ready":
+        (row,) = _predecessor_rows(blocked)
+        assert row.state_evidence["mode"] == "db_free_state_continuity"
+        assert "decision" not in row.state_evidence
+
+
+def test_3620_one_decision_read_per_would_be_admitted_predecessor(monkeypatch: Any) -> None:
+    """Cost (2.8): three pending records -- one admitted, one gate-blocked, one duplicate -- one read."""
+    _wire_manifest_ready(monkeypatch)
+    gate_blocked_model = "model_b"
+    blocked = [
+        _pending_successor(),
+        _pending_successor(candidate_id="cand_gfs_2026070612_model_b", model_id=gate_blocked_model),
+        _pending_successor(candidate_id="cand_gfs_2026070612_model_a_dup"),
+    ]
+
+    def _gate(candidate: SchedulerCandidate, cycle: Any) -> dict[str, Any]:
+        if candidate.model_id == gate_blocked_model:
+            return _gate_blocked("state_snapshot_index_exact_checkpoint_missing")(candidate, cycle)
+        return _gate_ready(candidate, cycle)
+
+    decide = _RecordingStateDecision(None)
+
+    evidence = _emit_and_attach(
+        blocked,
+        models=[_FakeModel("model_a"), _FakeModel(gate_blocked_model)],
+        gate=_gate,
+        predecessor_state_decision=decide,
+    )
+
+    assert decide.calls == [_PREDECESSOR_ID]
+    assert sorted((record["status"], record.get("reason")) for record in evidence) == [
+        ("blocked", "state_snapshot_index_exact_checkpoint_missing"),
+        ("emitted", None),
+        ("skipped", "predecessor_already_present"),
+    ]
+
+
+# 2.3 / 2.7: the real decider (``scheduler_state_decision._candidate_state_decision``)
+# over a raw candidate state for the predecessor candidate ``_candidate_factory`` builds
+# (run id ``run``, model ``model_a``).  A model-less cohort row is stripped from the
+# ordinary decision view, so the failure rows name the candidate's run and model.
+
+
+def _convert_row(status: str, **fields: Any) -> dict[str, Any]:
+    return {
+        "job_id": "job_run_convert",
+        "run_id": "run",
+        "stage": "convert",
+        "model_id": "model_a",
+        "status": status,
+        "error_code": "SLURM_JOB_FAILED",
+        **fields,
+    }
+
+
+_REAL_DECIDER_STATES: dict[str, dict[str, Any]] = {
+    "permanent_failure_guard": {
+        "pipeline_status": "permanently_failed",
+        "failed_stage": "convert",
+        "error_code": "SLURM_JOB_FAILED",
+        "pipeline_jobs": [_convert_row("permanently_failed")],
+    },
+    "manual_retry_required_after_cancelled": {
+        "pipeline_status": "cancelled",
+        "failed_stage": "convert",
+        "pipeline_jobs": [_convert_row("cancelled", error_code=None)],
+    },
+    "retry_limit_exhausted": {
+        "pipeline_status": "failed",
+        "failed_stage": "convert",
+        "error_code": "SLURM_TIMEOUT",
+        "retry_count": 3,
+        "retry_limit": 3,
+        "pipeline_jobs": [_convert_row("failed", error_code="SLURM_TIMEOUT", retry_count=3)],
+    },
+    # tests/test_candidate_state_event_evidence_parity.py::_cohort_unprovable_state
+    "cohort_membership_unprovable": {
+        "pipeline_jobs": [
+            {
+                "job_id": "job_cycle_gfs_2026070600_state_save_qc_cohort_0123456789ab_state_save_qc",
+                "run_id": "cycle_gfs_2026070600_state_save_qc_cohort_0123456789ab",
+                "stage": "state_save_qc",
+                "model_id": None,
+                "status": "permanently_failed",
+                "error_code": "NODE_FAILURE",
+                "cohort_membership": "incomplete",
+            }
+        ],
+    },
+}
+
+
+def _real_decision(state: dict[str, Any]) -> Any:
+    from services.orchestrator.scheduler_state_decision import _candidate_state_decision
+
+    return lambda candidate: _candidate_state_decision(candidate, state)
+
+
+@pytest.mark.parametrize(
+    ("family", "operator_decision"),
+    [
+        ("permanent_failure_guard", "permanent_failure"),
+        ("manual_retry_required_after_cancelled", "cancelled_manual_retry_required"),
+        ("retry_limit_exhausted", "permanent_failure"),
+        ("cohort_membership_unprovable", "blocked_cohort_membership_unprovable"),
+    ],
+)
+def test_3620_each_blocked_family_of_the_real_decider_is_listed_for_the_operator(
+    monkeypatch: Any, family: str, operator_decision: str
+) -> None:
+    """2.3: the blocked row carries the decision ``list-operator-actions`` reads (``_pass_actions``)."""
+    from services.orchestrator.operator_action_listing import _pass_actions
+
+    _wire_manifest_ready(monkeypatch)
+    blocked = [_pending_successor()]
+    candidates: list[SchedulerCandidate] = []
+
+    evidence = _emit_and_attach(
+        blocked, candidates=candidates, predecessor_state_decision=_real_decision(_REAL_DECIDER_STATES[family])
+    )
+
+    assert candidates == []
+    assert [(record["status"], record["reason"], record["blocked_by"]) for record in evidence] == [
+        ("blocked", family, "state_decision")
+    ]
+    (row,) = _predecessor_rows(blocked)
+    assert row.reason == family
+    assert row.state_evidence["predecessor_backfill_marker"] == _PREDECESSOR_MARKER
+    actions = _pass_actions({"blocked_candidates": [entry.to_dict() for entry in blocked]})
+    assert [(action["candidate_id"], action["decision"], action["reason"]) for action in actions] == [
+        (_PREDECESSOR_ID, operator_decision, family)
+    ]
+
+
+@pytest.mark.parametrize(
+    "family",
+    ["automatic_retry", "terminal_pipeline_success"],
+)
+def test_3620_a_real_non_blocking_decision_is_emitted_as_without_the_collaborator(
+    monkeypatch: Any, family: str
+) -> None:
+    """2.7: the lag case (finished predecessor, entry not landed) and an automatic retry are emitted unchanged."""
+    _wire_manifest_ready(monkeypatch)
+    states = {
+        "automatic_retry": {
+            "pipeline_status": "failed",
+            "failed_stage": "convert",
+            "error_code": "NODE_FAILURE",
+            "retry_count": 0,
+            "retry_limit": 3,
+            "pipeline_jobs": [_convert_row("failed", error_code="NODE_FAILURE", retry_count=0)],
+        },
+        "terminal_pipeline_success": {
+            "pipeline_status": "succeeded",
+            "pipeline_jobs": [
+                {
+                    "job_id": f"job_run_{stage}",
+                    "run_id": "run",
+                    "stage": stage,
+                    "model_id": "model_a",
+                    "status": "succeeded",
+                }
+                for stage in ("convert", "forcing", "forecast", "state_save_qc")
+            ],
+        },
+    }
+    from services.orchestrator.scheduler_state_decision import _candidate_state_decision
+
+    probe = _candidate_factory(
+        discovery=CycleDiscovery(
+            cycle_id="gfs_2026070600",
+            source_id="gfs",
+            cycle_time=_dt("2026-07-06T00:00:00Z"),
+            cycle_hour=0,
+            available=True,
+            status="discovered",
+        ),
+        model=_FakeModel(),
+        horizon={},
+    )
+    real = _candidate_state_decision(probe, states[family])
+    assert (real.action, real.reason) == {
+        "automatic_retry": ("retry", "retry_failed_candidate"),
+        "terminal_pipeline_success": ("skip", "terminal_pipeline_success"),
+    }[family]
+    baseline_blocked = [_pending_successor()]
+    baseline_candidates: list[SchedulerCandidate] = []
+    baseline = _emit_and_attach(baseline_blocked, candidates=baseline_candidates)
+    blocked = [_pending_successor()]
+    candidates: list[SchedulerCandidate] = []
+
+    evidence = _emit_and_attach(
+        blocked, candidates=candidates, predecessor_state_decision=_real_decision(states[family])
+    )
+
+    assert [record["status"] for record in evidence] == ["emitted"]
+    assert (evidence, candidates, blocked) == (baseline, baseline_candidates, baseline_blocked)
+
+
+# Wiring (1.2): ``build_candidates`` hands the emitter the main loop's state read and decider.
+
+
+def _construction_context(*, state_provider: Any, provider_calls: list[Any], decider_calls: list[Any]) -> Any:
+    from types import SimpleNamespace
+
+    from services.orchestrator import scheduler_candidates
+
+    def _provider_caller(provider: Any, **kwargs: Any) -> Any:
+        provider_calls.append((provider, kwargs))
+        return {"pipeline_status": "permanently_failed"}
+
+    def _decider(candidate: Any, raw_state: Any, **kwargs: Any) -> Any:
+        decider_calls.append((candidate.candidate_id, raw_state, kwargs))
+        return _state_decision("blocked", "permanent_failure_guard", {"decision": "permanent_failure"})
+
+    return scheduler_candidates.SchedulerCandidateConstructionContext(
+        config=SimpleNamespace(retry_limit=3, candidate_state_job_limit=17, candidate_state_event_limit=29),
+        active_repository=None if state_provider is None else SimpleNamespace(candidate_state=state_provider),
+        canonical_readiness_for_candidate=lambda _candidate, _cycle: None,
+        strict_warm_start_for_candidate=lambda _candidate, _cycle: None,
+        orchestrator_for=lambda _source_id: pytest.fail("no orchestrator is built here"),
+        candidate_factory=_candidate_factory,
+        candidate_state_provider_caller=_provider_caller,
+        candidate_state_decider=_decider,
+    )
+
+
+def _wired_collaborator(monkeypatch: Any, context: Any) -> Any:
+    from services.orchestrator import scheduler_candidates
+
+    seen: list[dict[str, Any]] = []
+    real_emit = _bf.emit_predecessor_candidates
+
+    def _recording_emit(**kwargs: Any) -> Any:
+        seen.append(kwargs)
+        return real_emit(**kwargs)
+
+    monkeypatch.setattr(_bf, "emit_predecessor_candidates", _recording_emit)
+    scheduler_candidates.build_candidates(context, models=[], cycles=[])
+    (kwargs,) = seen
+    return kwargs
+
+
+def test_3620_build_candidates_wires_the_main_loops_state_read_and_decider(monkeypatch: Any) -> None:
+    """The collaborator reads with the main loop's arguments and calls the decider with its default evidence."""
+    provider_calls: list[Any] = []
+    decider_calls: list[Any] = []
+
+    def _state_provider(**_kwargs: Any) -> Any:
+        return None
+
+    kwargs = _wired_collaborator(
+        monkeypatch,
+        _construction_context(
+            state_provider=_state_provider, provider_calls=provider_calls, decider_calls=decider_calls
+        ),
+    )
+    predecessor = _candidate(
+        candidate_id=_PREDECESSOR_ID,
+        cycle_id="gfs_2026070600",
+        cycle_time=_dt("2026-07-06T00:00:00Z"),
+        status="pending",
+    )
+
+    decision = kwargs["predecessor_state_decision"](predecessor)
+
+    assert (decision.action, decision.reason) == ("blocked", "permanent_failure_guard")
+    assert provider_calls == [
+        (
+            _state_provider,
+            {
+                "source_id": "gfs",
+                "cycle_time": _dt("2026-07-06T00:00:00Z"),
+                "model_id": "model_a",
+                "run_id": "run",
+                "forcing_version_id": "forcing",
+                "candidate_id": _PREDECESSOR_ID,
+                "retry_limit": 3,
+                "job_limit": 17,
+                "event_limit": 29,
+            },
+        )
+    ]
+    # No ``event_evidence`` keyword: the decider's default, as in the main loop (discovery passes False).
+    assert decider_calls == [(_PREDECESSOR_ID, {"pipeline_status": "permanently_failed"}, {})]
+
+
+def test_3620_build_candidates_without_a_callable_state_provider_passes_no_collaborator(monkeypatch: Any) -> None:
+    """No state provider: ``None`` -- the emitter behaves as before (its records are master's)."""
+    provider_calls: list[Any] = []
+    decider_calls: list[Any] = []
+
+    for context in (
+        _construction_context(state_provider=None, provider_calls=provider_calls, decider_calls=decider_calls),
+        _construction_context(
+            state_provider="not callable", provider_calls=provider_calls, decider_calls=decider_calls
+        ),
+    ):
+        kwargs = _wired_collaborator(monkeypatch, context)
+        monkeypatch.undo()
+        assert "predecessor_state_decision" in kwargs
+        assert kwargs["predecessor_state_decision"] is None
+    assert (provider_calls, decider_calls) == ([], [])

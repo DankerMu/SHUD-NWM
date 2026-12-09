@@ -22,6 +22,9 @@ typed reason 出现在两个位置，含义相同：
   记录——它自己被门放行时是 `status=emitted`（并进 `candidates[]`），被自己
   那道门拦下时是 `status=blocked`（并以自己的 typed reason 进
   `blocked_candidates[]`）。`status=skipped` 表示门根本没跑（见"处置"第 1 步）。
+  例外（#3620）：带 `blocked_by: state_decision` 的 `status=blocked` 记录**不是**被门拦下——门已放行，
+  拦下它的是 predecessor 自己的状态决策（典型是 `permanent_failure_guard`）；它同样进
+  `blocked_candidates[]`，`reason` 是那个决策的 reason。
 
 ## `state_snapshot_index_prior_checkpoint_missing_after_history`
 
@@ -151,6 +154,17 @@ successor 记录**的 `state_evidence.predecessor_backfill.summary.records[]` �
   `blocked_candidates[]` 则要对**它那条记录**再走一遍本节分诊。
 - `status=skipped` 且 `reason=predecessor_backfill_active_pipeline` → 上一轮
   pipeline 还在飞，良性，等下一个自然 pass。
+- `status=blocked` 且带 `blocked_by=state_decision`（#3620）→ §8 gate 对 predecessor 是放行的，
+  拦下它的是它自己的状态决策（永久失败闸 `permanent_failure_guard`、取消后待人工 retry、
+  retry 上限等）。这**不是**"会自愈"的证据，也不是 state 缺口：去读 predecessor 自己在
+  `blocked_candidates[]` 的那一行（带 `predecessor_backfill_marker`）或 `list-operator-actions`，
+  按 [`failed-basin-retry.md`](failed-basin-retry.md) 处置。上文"`status` ∈ {`emitted`, `blocked`}
+  即可停手"里的 `blocked` 只指**不带** `blocked_by` 的记录。
+- `status=skipped` 且 `reason=predecessor_manual_retry_not_emittable`（#3620）→ predecessor 已被标记
+  manual retry，但它已滑出窗口，§8.6 不携带 manual retry，本 pass 不发它、它也没有自己的行。
+  缺口不会自己闭合；出窗后的放行办法尚未定（#3612）。
+- `status=skipped` 且 `reason=predecessor_state_decision_failed`（#3620）→ 读取 predecessor 的状态
+  决策时出错，predecessor 未发；按 pass 日志排查，别当数据缺口处置。
 
 **发射可行性布尔 `predecessor_emission_blocked`（#1543）**：上面这张分支表的结论
 由 scheduler 直接写成 successor `state_evidence` 顶层布尔。本 successor 的任一
@@ -160,8 +174,9 @@ successor 记录**的 `state_evidence.predecessor_backfill.summary.records[]` �
 successor `cycle_time` 早于记录 `cutover_valid_time` 的 lineage scoped-out 记录。其余
 一律为 `true`（`predecessor_raw_manifest_not_ready`、`predecessor_model_not_available`、
 `predecessor_emission_cap_reached` 截断、`predecessor_candidate_construction_failed`、
-`predecessor_gate_failed`、successor 不早于 cutover 的 scoped-out，以及今后新增的 skip
-臂），方向是倒向升级。全部记录为 `emitted` 或瞬时 skip 时为 `false`；本 successor 没有
+`predecessor_gate_failed`、`predecessor_manual_retry_not_emittable`、
+`predecessor_state_decision_failed`、successor 不早于 cutover 的 scoped-out，以及今后新增的 skip
+臂），方向是倒向升级。`status=blocked` 记录（含 `blocked_by=state_decision`）不参与这个布尔。全部记录为 `emitted` 或瞬时 skip 时为 `false`；本 successor 没有
 任何发射记录时**不写**该键。cap 截断记录会挂到每个被它截断的 successor 上，所以被截断的
 successor 自己也带 `true`；**挂上去的那一份只带标量 `successor_candidate_id`（它自己）**，
 不带整张列表（r1 c-02 的 per-successor 投影）。完整列表只存在于 `_build_candidates` 的局部
@@ -215,7 +230,7 @@ pass 会呈现这组稳定特征（这是"卡住"而不是"正在收敛"的判�
   **按时间戳比对，不要按字符串比对**）。
 - successor 那条记录的 `operator_action_required` 连续多个 pass 恒为 `true`，
   且 `self_heal_probe.reason` 不变——**并且**同 pass 的发射记录是
-  `status=blocked`：两者同时成立才是"再退一级也没用"的证据。发射记录为
+  `status=blocked`（不带 `blocked_by`）：两者同时成立才是"再退一级也没用"的证据。发射记录为
   `status=emitted` 时不是 stall（典型是上面的 declared-cutover 边界，
   predecessor 已被放行、正在跑）。连续多个 pass 都是 `status=emitted` 而
   `state_history.latest_usable_state.valid_time` 始终不动 ⇒ 问题在 predecessor
@@ -261,13 +276,14 @@ predecessor 始终没有记录）。这类 stall **不能**用补 state 解决�
      `status=emitted` 而 `state_history.latest_usable_state.valid_time` 始终
      不动 ⇒ 问题在 predecessor 的执行/发布侧（Slurm 提交、SHUD 运行或 state
      发布链路），不是 state 缺口，按对应链路排查而非补 state。只有
-     `status=blocked`（或非 transient 的 skip）才继续进第 2 步定位缺格。为 `false`
+     `status=blocked`（不带 `blocked_by`；或非 transient 的 skip）才继续进第 2 步定位缺格。为 `false`
      说明 gate 已用 predecessor 自己那道门的全量验证探测过
      （`self_heal_probe.ready=true`），被发出的 predecessor 的 warm start 已
      就绪——但先别停手。
    - 二、在同一份 `state_evidence` 的
      `predecessor_backfill.summary.records[]` 里核对该 predecessor 的发射
-     记录：`status` ∈ {`emitted`, `blocked`} 才说明 §8.6 真的把它推给了 gate，
+     记录：`status` ∈ {`emitted`, `blocked`}（`blocked` 须**不带** `blocked_by`；带
+     `blocked_by=state_decision` 的按上一节新增分支处置）才说明 §8.6 真的把它推给了 gate，
      这时才可以停手等下一个自然 pass（此时任何手工补 state 都是在制造错误
      lineage）。`status=skipped`（`predecessor_raw_manifest_not_ready` /
      `predecessor_model_not_available` 等）或 `records[]` **为空**时，缺口
@@ -321,7 +337,7 @@ predecessor 始终没有记录）。这类 stall **不能**用补 state 解决�
 6. **验证收敛**。补齐后的下一个自然 pass，**successor** 的
    `operator_action_required` 应翻为 `false`（`self_heal_probe.ready=true`），
    或直接进入 warm continue 被提交；同时 `predecessor_backfill.summary` 里该
-   predecessor 的记录应从 `status=blocked` 变为 `status=emitted`（它被自己那
+   predecessor 的记录应从 `status=blocked`（不带 `blocked_by`）变为 `status=emitted`（它被自己那
    道门放行进了 `candidates[]`）——**两者都要看**：只翻布尔而记录仍是
    `skipped`，说明卡在发射侧而不是 state 侧。缺口原本 ≥2 格时，每补一格只前进一格，需要按上述
    判据逐 pass 复核直到 successor 的 `operator_action_required` 翻转——中途
