@@ -122,14 +122,15 @@ exact commands, the evidence-root source and the execution discipline of the com
       row, which names no model and records them as `cohort_members`. Nothing is dispatched
       for the cycle again.
     - A convert row that was cancelled holds its members as `cancelled_manual_retry_required`
-      in the same way, but that decision's evidence does not name the row or the run (#3600):
-      read the `run_id` of the cycle's cancelled convert row from its
-      `pipeline-jobs/<job_id>.json` record under the journal root (the row whose status is
-      `cancelled`; a cohort that was retried has several convert rows).
+      in the same way, and that decision's evidence names the row and the run with the same
+      two keys (#3600). The row it names is the current cancelled row: the latest cancelled
+      row that no later row of its stage follows. A cancelled row that was since re-run is
+      not named. A blocked row with neither key names no cancelled row (for example only the
+      hydro run is cancelled): preview the tool with the row's `identity.run_id` first.
     - The run id to mark is on the blocked row, not in `list-operator-actions` (that listing
       shows one `permanent_failure` row per blocked candidate, with attempt and retry limit
       only): `blocked_candidates[].state_evidence.cohort_run_id`, next to `pipeline_job_id`
-      (the row of the latest failure). In a pass whose evidence
+      (the row of the latest failure, or the current cancelled row). In a pass whose evidence
       was summarized (`evidence_compaction.mode` = `non_blocking_summary`) the rows have no
       `state_evidence`; both keys are then at the row's top level. At any one time there is
       one run id per cohort: with two override models, three ids for one cycle.
@@ -215,7 +216,8 @@ exact commands, the evidence-root source and the execution discipline of the com
       converter's guard is not relaxed, and the cycle stays blocked until it leaves the
       window as described above.
 - `cancelled_manual_retry_required` — a cancelled run is not retried automatically. Confirm
-  the cancellation was not intentional, then use the same manual-retry script.
+  the cancellation was not intentional, then use the same manual-retry script: `--run-id` is
+  the blocked row's `cohort_run_id` when the row carries it, else its `identity.run_id`.
 - `blocked_journal_predecessor_identity_quarantine` — the §8.7 breaker. The journal row is
   terminal-success, so a manual-retry marker never reaches it. Re-enter once with
   `confirm-operator-reentry --pin <quarantine_rerun_count> --recorded-init-state-id <token>`; triage

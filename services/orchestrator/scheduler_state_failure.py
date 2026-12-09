@@ -1940,6 +1940,33 @@ def _latest_failed_job_for_stage(state: Mapping[str, Any], stage_name: str) -> M
         return None
     return max(matches, key=_job_terminal_sort_key)
 
+def _current_cancelled_job(state: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    """#3600: the latest cancelled row of ``state`` that no later row of its own stage follows.
+
+    A cancelled row that was since re-run -- by a retry successor, or under another
+    run (a cohort re-dispatched under a full-chain run carries no repaired
+    annotation) -- is not current: its run is a stale manual-retry target.
+    """
+
+    def _stage(job: Mapping[str, Any]) -> str:
+        stage = str(job.get("stage") or job.get("job_type") or "")
+        return _canonical_downstream_stage(stage) or stage
+
+    jobs = _state_jobs(state)
+    current = [
+        job
+        for job in jobs
+        if not _pipeline_job_is_repaired_stage_evidence(job)
+        and str(job.get("status") or job.get("pipeline_status") or job.get("job_status") or "") == "cancelled"
+        and not any(
+            _stage(other) == _stage(job) and _job_terminal_sort_key(other) > _job_terminal_sort_key(job)
+            for other in jobs
+        )
+    ]
+    if not current:
+        return None
+    return max(current, key=_job_terminal_sort_key)
+
 def _job_terminal_sort_key(job: Mapping[str, Any]) -> tuple[int, datetime]:
     value = _job_terminal_time(job)
     if value is None:
@@ -2051,13 +2078,18 @@ def _failed_job_row_evidence(state: Mapping[str, Any], stage: str | None) -> dic
     holds no such row.
     """
 
-    failed_job = _latest_failed_job_for_stage(state, stage) if stage else None
-    if failed_job is None:
+    return _job_row_reference_evidence(_latest_failed_job_for_stage(state, stage) if stage else None)
+
+
+def _job_row_reference_evidence(job: Mapping[str, Any] | None) -> dict[str, Any]:
+    """``pipeline_job_id`` / ``cohort_run_id`` of the row a block was read from; ``{}`` without a row."""
+
+    if job is None:
         return {}
     evidence: dict[str, Any] = {}
-    if failed_job.get("job_id") not in (None, ""):
-        evidence["pipeline_job_id"] = failed_job.get("job_id")
-    run_id = str(failed_job.get("run_id") or "")
+    if job.get("job_id") not in (None, ""):
+        evidence["pipeline_job_id"] = job.get("job_id")
+    run_id = str(job.get("run_id") or "")
     if CYCLE_COHORT_RUN_ID_RE.fullmatch(run_id):
         evidence["cohort_run_id"] = run_id
     return evidence
@@ -2249,6 +2281,8 @@ def _cancelled_state_evidence(
         "cancelled": True,
         "replacement_submitted": False,
         "manual_retry_required": True,
+        # #3600: name the current cancelled row and, for a cycle-scope run, the run to mark.
+        **_job_row_reference_evidence(_current_cancelled_job(state)),
         "retry_policy": {
             "automatic_retry_allowed": False,
             "manual_retry_required": True,

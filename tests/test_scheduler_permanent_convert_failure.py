@@ -1823,9 +1823,13 @@ def test_c5_a_cancelled_shared_cohort_convert_row_holds_every_member_for_a_manua
             for model_id in MEMBERS
         ]
         for item in result.evidence["blocked_candidates"]:
-            # The cancelled rung names neither key today (#3600 adds them).
-            assert "pipeline_job_id" not in item["state_evidence"]
-            assert "cohort_run_id" not in item["state_evidence"]
+            # #3600: the cancelled rung names the cancelled row and the run to mark;
+            # ``identity.run_id`` stays the candidate's own run id.
+            evidence = item["state_evidence"]
+            assert evidence["pipeline_job_id"] == row["job_id"]
+            assert evidence["cohort_run_id"] == row["run_id"]
+            assert evidence["identity"]["run_id"] == f"fcst_gfs_2026052100_{item['model_id']}"
+            assert evidence["identity"]["run_id"] != evidence["cohort_run_id"]
 
 
 def test_c6_a_succeeded_shared_cohort_convert_row_lets_its_members_continue_at_forcing(
@@ -3777,3 +3781,359 @@ def test_d10_the_lifted_entry_counts_the_models_in_scope_not_the_registry(
     assert result.evidence["backfill"]["global_deferral_lifted_count"] == 1
     # Lifted entries first, then the global-deferred ones, the leg entry last.
     assert _global_turn_types(result.evidence) == [LIFTED_TYPE, "backfill_deferred", "backfill_leg"]
+
+
+# ---------------------------------------------------------------------------
+# E -- #3600: a cancelled-row block names the row and the run to mark
+# ---------------------------------------------------------------------------
+
+CANCELLED_REASON = "manual_retry_required_after_cancelled"
+CANCELLED_DECISION = "cancelled_manual_retry_required"
+
+
+def _assert_cancelled_by_row(
+    result: scheduler_module.SchedulerPassResult, rows_by_model: Mapping[str, Mapping[str, object]]
+) -> None:
+    """Exactly the models of ``rows_by_model`` are blocked as cancelled, each naming its cancelled row (#3600)."""
+
+    blocked = {str(row["model_id"]): row for row in result.evidence["blocked_candidates"]}
+    assert sorted(blocked) == sorted(rows_by_model)
+    for model_id, job in rows_by_model.items():
+        evidence = blocked[model_id]["state_evidence"]
+        assert (blocked[model_id]["reason"], evidence["decision"], evidence["reason"]) == (
+            CANCELLED_REASON,
+            CANCELLED_DECISION,
+            CANCELLED_REASON,
+        )
+        assert (evidence["pipeline_job_id"], evidence["cohort_run_id"]) == (job["job_id"], job["run_id"])
+        assert evidence["identity"]["run_id"] == f"fcst_gfs_2026052100_{model_id}"
+
+
+def _cancelled_split_chain(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Chain:
+    """Split ACTIVE: ``model_2`` runs as its own one-model cohort; every convert ends ``cancelled``."""
+
+    return _shared_chain(
+        tmp_path,
+        monkeypatch,
+        _CancelledConvert(),
+        override_model_ids=(OVERRIDE_MODEL,),
+        concurrent_submit_bound=1,
+    )
+
+
+def test_e1_a_cancelled_one_model_cohort_convert_row_is_named_on_that_models_block(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2.2: the override model's one-model cohort row is named on its block; each shared member names the shared row."""
+
+    chain = _cancelled_split_chain(tmp_path, monkeypatch)
+    assert chain.run(_at(0))[1] == 2
+    rows = {str(row["model_id"]): row for row in _convert_job_rows(chain.journal)}
+    assert {model_id: row["status"] for model_id, row in rows.items()} == {
+        "None": "cancelled",
+        OVERRIDE_MODEL: "cancelled",
+    }
+    assert rows[OVERRIDE_MODEL]["run_id"] == f"cycle_gfs_2026052100_convert_{OVERRIDE_MODEL}"
+
+    result, submitted = chain.run(_at(5))
+
+    assert (submitted, _face(result)) == (0, ("planned", 0, 0, 3))
+    _assert_cancelled_by_row(
+        result, {"model_0": rows["None"], "model_1": rows["None"], OVERRIDE_MODEL: rows[OVERRIDE_MODEL]}
+    )
+
+
+@pytest.mark.parametrize("layout", ["shared", "one_model"])
+def test_e2_the_tool_accepts_the_cancelled_rows_cohort_run_id_and_the_next_pass_dispatches_the_cohort(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], layout: str
+) -> None:
+    """2.3: the ``cohort_run_id`` a cancelled block names is the run the tool marks, and marking it releases the cohort.
+
+    Preview first (``would_mark`` the very row the block names, nothing written),
+    then ``--execute``; the next pass decides ``manual_retry`` /
+    ``manual_retry_requested`` for the cohort's candidates and dispatches them on
+    the marked run: its convert is retried as ``<cancelled job id>_retry_1``.  The
+    decision is asserted, not completion -- ``_CancelledConvert`` cancels the
+    successor as well.  ``one_model``: only the override model's run is marked; the
+    shared members stay blocked on their own cancelled row.
+    """
+
+    chain = _cancelled_split_chain(tmp_path, monkeypatch) if layout == "one_model" else _shared_chain(
+        tmp_path, monkeypatch, _CancelledConvert()
+    )
+    chain.run(_at(0))
+    rows = {str(row["model_id"]): row for row in _convert_job_rows(chain.journal)}
+    blocked, submitted = chain.run(_at(5))
+    assert submitted == 0
+    released_models = (OVERRIDE_MODEL,) if layout == "one_model" else MEMBERS
+    cancelled = rows[OVERRIDE_MODEL] if layout == "one_model" else rows["None"]
+    evidence = _state_evidence(blocked, "blocked_candidates")[released_models[0]]
+    run_id = str(evidence["cohort_run_id"])
+    assert (run_id, evidence["pipeline_job_id"]) == (cancelled["run_id"], cancelled["job_id"])
+
+    unmarked = _cycle_jobs(chain)
+    exit_code, receipt = _manual_retry_tool(chain.journal, tmp_path / "preview.json", run_id, execute=False)
+    (entry,) = receipt["runs"]
+    assert (exit_code, entry["outcome"]) == (0, "preview_only")
+    assert (entry["preview"]["decision"], entry["preview"]["job_id"], entry["preview"]["status"]) == (
+        "would_mark",
+        evidence["pipeline_job_id"],
+        "cancelled",
+    )
+    assert _cycle_jobs(chain) == unmarked
+    exit_code, receipt = _manual_retry_tool(chain.journal, tmp_path / "marker.json", run_id, execute=True)
+    assert (exit_code, [run["outcome"] for run in receipt["runs"]]) == (0, ["marked"])
+    capsys.readouterr()
+
+    before = _cycle_jobs(chain)
+    released, submitted = chain.run(_at(10))
+
+    assert submitted == 1
+    decisions = _state_evidence(released)
+    assert sorted(decisions) == sorted(released_models)
+    assert {(e["decision"], e["reason"]) for e in decisions.values()} == {("manual_retry", "manual_retry_requested")}
+    assert [basin["orchestration_run_id"] for basin in chain.dispatches[-1]] == [run_id] * len(released_models)
+    new_rows = {job_id: row for job_id, row in _cycle_jobs(chain).items() if job_id not in before}
+    assert {job_id: (row["run_id"], row["stage"]) for job_id, row in new_rows.items()} == {
+        f"{cancelled['job_id']}_retry_1": (run_id, "convert")
+    }
+    if layout == "one_model":
+        _assert_cancelled_by_row(released, {"model_0": rows["None"], "model_1": rows["None"]})
+    else:
+        assert released.evidence["blocked_candidates"] == []
+
+
+def test_e3_after_a_manual_retry_whose_successor_is_cancelled_again_the_evidence_names_the_successor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """2.4: the original cancelled row is followed by its cancelled ``_retry_1`` successor: the successor is named.
+
+    And the tool marks the run the renewed block names again (preview ``would_mark`` that row).
+    """
+
+    chain = _shared_chain(tmp_path, monkeypatch, _CancelledConvert())
+    chain.run(_at(0))
+    blocked, _submitted = chain.run(_at(5))
+    (original,) = _convert_job_rows(chain.journal)
+    _assert_cancelled_by_row(blocked, dict.fromkeys(MEMBERS, original))
+    assert _mark(chain, blocked, "model_0", tmp_path / "marker.json") == original["run_id"]
+    capsys.readouterr()
+    assert chain.run(_at(10))[1] == 1
+
+    result, submitted = chain.run(_at(15))
+
+    rows = {str(row["job_id"]): row for row in _convert_job_rows(chain.journal)}
+    successor = rows[f"{original['job_id']}_retry_1"]
+    assert (successor["status"], successor["run_id"]) == ("cancelled", original["run_id"])
+    assert rows[str(original["job_id"])]["status"] == "cancelled"
+    assert submitted == 0
+    _assert_cancelled_by_row(result, dict.fromkeys(MEMBERS, successor))
+    exit_code, receipt = _manual_retry_tool(
+        chain.journal, tmp_path / "preview.json", str(original["run_id"]), execute=False
+    )
+    capsys.readouterr()
+    (entry,) = receipt["runs"]
+    assert (exit_code, entry["preview"]["decision"], entry["preview"]["job_id"]) == (
+        0,
+        "would_mark",
+        successor["job_id"],
+    )
+
+
+CANCELLED_RUN = "cycle_gfs_2026052106_convert_model_a"
+OTHER_RUN = "cycle_gfs_2026052106_full_model_a"
+
+
+def _injected_row(job_id: str, run_id: str, stage: str, status: str, finished_at: str) -> dict[str, object]:
+    """A row in ``_permanent_convert_state``'s shape (single-member cohort, ``model_a``)."""
+
+    return {
+        "job_id": job_id,
+        "run_id": run_id,
+        "cycle_id": "gfs_2026052106",
+        "model_id": "model_a",
+        "job_type": {"convert": "convert_canonical", "forcing": "produce_forcing_array"}[stage],
+        "stage": stage,
+        "status": status,
+        "retry_count": 0,
+        "error_code": None,
+        "finished_at": finished_at,
+        "updated_at": finished_at,
+    }
+
+
+def _cancelled_block(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    jobs: list[dict[str, object]],
+    *,
+    pipeline_status: str | None = "cancelled",
+    hydro_status: str | None = None,
+) -> dict[str, object]:
+    """Run one pass over an injected state and return the cancelled block's evidence (asserting the decision)."""
+
+    state = _permanent_convert_state(FAILED_CYCLE, "SLURM_JOB_FAILED")
+    for key in ("pipeline_status", "failed_stage", "error_code", "retry_count"):
+        del state[key]
+    state["pipeline_jobs"] = jobs
+    if pipeline_status is not None:
+        state["pipeline_status"] = pipeline_status
+    if hydro_status is not None:
+        state["hydro_status"] = hydro_status
+    scheduler, orchestrator, _repository = _scheduler(
+        monkeypatch, tmp_path, states={("gfs", FAILED_CYCLE): state}, cycles={"gfs": (FAILED_CYCLE,)}
+    )
+
+    result = scheduler.run_once()
+
+    assert orchestrator.calls == []
+    assert result.evidence["candidates"] == []
+    (row,) = result.evidence["blocked_candidates"]
+    evidence = row["state_evidence"]
+    assert (row["reason"], evidence["decision"], evidence["reason"]) == (
+        CANCELLED_REASON,
+        CANCELLED_DECISION,
+        CANCELLED_REASON,
+    )
+    assert evidence["identity"]["run_id"] == "fcst_gfs_2026052106_model_a"
+    return evidence
+
+
+@pytest.mark.parametrize(
+    "jobs",
+    [
+        pytest.param([], id="no_job_rows"),
+        pytest.param(
+            [_injected_row("job_convert", CANCELLED_RUN, "convert", "succeeded", "2026-05-21T06:20:00Z")],
+            id="no_cancelled_row",
+        ),
+        pytest.param(
+            [
+                _injected_row("job_convert", CANCELLED_RUN, "convert", "cancelled", "2026-05-21T06:20:00Z"),
+                _injected_row("job_rerun_convert", OTHER_RUN, "convert", "succeeded", "2026-05-21T06:30:00Z"),
+            ],
+            id="cancelled_row_rerun_on_another_run",
+        ),
+    ],
+)
+def test_e4_a_hydro_cancelled_block_without_a_current_cancelled_row_names_neither_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, jobs: list[dict[str, object]]
+) -> None:
+    """2.5: only ``hydro_status`` is cancelled; no cancelled job row, or one a later convert row superseded.
+
+    The superseded row's run would be a stale target for the tool, so it is not
+    named -- not as ``None`` either.
+    """
+
+    evidence = _cancelled_block(tmp_path, monkeypatch, jobs, pipeline_status=None, hydro_status="cancelled")
+
+    assert "pipeline_job_id" not in evidence
+    assert "cohort_run_id" not in evidence
+
+
+def test_e5_a_current_cancelled_row_of_a_non_cycle_run_names_only_its_job_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2.5: ``cohort_run_id`` only for a cycle-scope run; ``pipeline_job_id`` always."""
+
+    run_id = "fcst_gfs_2026052106_model_a"
+    jobs = [_injected_row("job_fcst_convert", run_id, "convert", "cancelled", "2026-05-21T06:20:00Z")]
+
+    evidence = _cancelled_block(tmp_path, monkeypatch, jobs)
+
+    assert evidence["pipeline_job_id"] == "job_fcst_convert"
+    assert "cohort_run_id" not in evidence
+
+
+def test_e6_of_two_current_cancelled_rows_of_different_stages_the_latest_is_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2.5: a cancelled convert row and a LATER cancelled forcing row, neither followed by a row of its stage."""
+
+    jobs = [
+        _injected_row("job_convert", CANCELLED_RUN, "convert", "cancelled", "2026-05-21T06:20:00Z"),
+        _injected_row("job_forcing", CANCELLED_RUN, "forcing", "cancelled", "2026-05-21T06:30:00Z"),
+    ]
+
+    evidence = _cancelled_block(tmp_path, monkeypatch, jobs)
+
+    assert (evidence["pipeline_job_id"], evidence["cohort_run_id"]) == ("job_forcing", CANCELLED_RUN)
+
+
+def test_e7_a_summarized_pass_keeps_the_cancelled_row_on_every_blocked_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2.6: ``test_c20`` for the cancelled rung -- both keys at each summarized row's top level."""
+
+    chain = _shared_chain(tmp_path, monkeypatch, _CancelledConvert())
+    chain.run(_at(0))
+    (row,) = _convert_job_rows(chain.journal)
+    full, _submitted = chain.run(_at(5))
+    full_bytes = Path(full.artifact_path).stat().st_size
+    monkeypatch.setattr("services.orchestrator.scheduler.MAX_EVIDENCE_BYTES", full_bytes // 2)
+
+    summarized, _submitted = chain.run(_at(10))
+
+    written, blocked = _written_blocked_rows(summarized)
+    assert written["evidence_compaction"]["mode"] == "non_blocking_summary"
+    assert "limit" not in written
+    assert sorted(item["model_id"] for item in blocked) == list(MEMBERS)
+    for item in blocked:
+        assert "state_evidence" not in item
+        assert (item["reason"], item["pipeline_job_id"], item["cohort_run_id"]) == (
+            CANCELLED_REASON,
+            row["job_id"],
+            row["run_id"],
+        )
+
+
+def test_e8_the_permanent_failure_rung_still_names_the_failed_row_beside_a_newer_cancelled_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2.9: injected (no real-chain state reaches the permanent rung with a cancelled latest row)."""
+
+    state = _permanent_convert_state(FAILED_CYCLE, "SLURM_JOB_FAILED")
+    (failed,) = state["pipeline_jobs"]
+    newer = _injected_row("job_cancelled_convert", CANCELLED_RUN, "convert", "cancelled", "2026-05-21T06:30:00Z")
+    state["pipeline_jobs"] = [failed, newer]
+    scheduler, orchestrator, _repository = _scheduler(
+        monkeypatch, tmp_path, states={("gfs", FAILED_CYCLE): state}, cycles={"gfs": (FAILED_CYCLE,)}
+    )
+
+    (row,) = scheduler.run_once().evidence["blocked_candidates"]
+
+    assert orchestrator.calls == []
+    evidence = row["state_evidence"]
+    assert (row["reason"], evidence["decision"]) == (GUARD, "permanent_failure")
+    assert (evidence["pipeline_job_id"], evidence["cohort_run_id"]) == (failed["job_id"], failed["run_id"])
+
+
+def test_e9_only_a_later_row_of_the_same_stage_supersedes_a_cancelled_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A later row of ANOTHER stage does not supersede: the cancelled convert row is still named."""
+
+    jobs = [
+        _injected_row("job_convert", CANCELLED_RUN, "convert", "cancelled", "2026-05-21T06:20:00Z"),
+        _injected_row("job_forcing", OTHER_RUN, "forcing", "succeeded", "2026-05-21T06:30:00Z"),
+    ]
+
+    evidence = _cancelled_block(tmp_path, monkeypatch, jobs)
+
+    assert (evidence["pipeline_job_id"], evidence["cohort_run_id"]) == ("job_convert", CANCELLED_RUN)
+
+
+def test_e10_a_repaired_cancelled_row_is_not_named(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A cancelled row annotated ``repair_status: repaired`` is repaired-stage evidence: neither key."""
+
+    jobs = [
+        {
+            **_injected_row("job_convert", CANCELLED_RUN, "convert", "cancelled", "2026-05-21T06:20:00Z"),
+            "repair_status": "repaired",
+        }
+    ]
+
+    evidence = _cancelled_block(tmp_path, monkeypatch, jobs)
+
+    assert "pipeline_job_id" not in evidence
+    assert "cohort_run_id" not in evidence
