@@ -425,6 +425,10 @@ hydro run 已成功时，选择器对 hydro run id 一律拒绝（`no_retryable_
      选定的 warm-start 状态不一致（或没有该 manifest）时，才把 `state_save_qc` 重启改写成 `forecast` 重启
      （`strict_warm_start_retry_run_manifest_mismatch`）；一致时保留 `state_save_qc` 重启。改写后 forcing witness 找得到
      就从 `forecast` 重跑，只有 witness 查验会 blocked 时才退回整条链，同样不会 blocked。
+     失败在 `convert` / `forcing`、不带重启阶段、且该候选没有自有的持久 forecast 产出时（#3619），决策 evidence 带
+     `manual_retry_pre_forecast_failure: true`，上述升级的结果**不采用**：retry 保持整条链，不改写成 `forecast` 重启，
+     也不经 forcing witness 判定。修复前这种 marker 在本车道会被拦成 `forcing_version_row_absent`。失败阶段在
+     forecast 之后的无阶段 retry（自有产出证明不了）不带该键，照旧升级。
    - 已知限制：`state_save_qc` 重启前**不**探测 forecast 产物是否还在；产物已丢失时重启的 `state_save_qc` 会按它自己的
      失败语义失败，再按本节处置。
    - 自有产出可证明、但 forecast 产物实际已丢失或损坏时，marker 每次仍从失败阶段重启。唯一可用的出路是**先把 forecast

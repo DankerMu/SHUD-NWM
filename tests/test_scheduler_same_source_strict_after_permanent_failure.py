@@ -6,6 +6,10 @@ once a cycle's convert has failed permanently, can the SAME source move past it?
 This file answers it pass by pass, on the real chain, with the scheduler side
 configured the way the production template configures it.
 
+#3619 re-pinned the in-window marker (``test_m4a_a_marker_while_...``), retargeted the
+``--repair-missing-forcing`` case (``test_m4b_repair_missing_forcing_...``) and added the
+``test_3619_...`` shapes; those are measured on the services after that change.
+
 The harness is ``tests/test_scheduler_permanent_convert_failure.py::_Chain``:
 ``ProductionScheduler.run_once``, the real ``ForecastOrchestrator``, the real file
 journal, with only Slurm faked.  ``_StrictIndex`` makes it strict from this file
@@ -52,7 +56,9 @@ literals pinned here):
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
+import json
 from collections.abc import Mapping
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -60,8 +66,10 @@ from pathlib import Path
 import pytest
 
 from packages.common.contracts.time_normalization import format_cycle_time
+from packages.common.object_store import LocalObjectStore
 from packages.common.state_manager import publish_state_snapshot_index
 from services.orchestrator import scheduler as scheduler_module
+from services.orchestrator import scheduler_candidates as scheduler_candidates_module
 from services.orchestrator.file_orchestration_journal import FileOrchestrationJournalRepository
 from services.orchestrator.operator_action_listing import _pass_actions, list_operator_actions
 from services.orchestrator.operator_reentry_confirmation import (
@@ -69,6 +77,7 @@ from services.orchestrator.operator_reentry_confirmation import (
     REENTRY_DECISIONS,
     confirm_operator_reentry,
 )
+from services.orchestrator.scheduler_state_types import CandidateStateDecision
 from tests import test_scheduler_permanent_convert_failure as pcf
 from tests.lineage_state_index_fixtures import index_entry
 from tests.test_cohort_membership_attribution import _Runtime
@@ -106,6 +115,12 @@ CONVERT_JOB = f"job_{CONVERT_RUN}_convert"
 EMITTED_JOB = f"job_{EMITTED_RUN}_convert"
 FULL_CHAIN = ["convert", "forcing", "forecast", "state_save_qc"]
 LOOP_PASSES = 6
+#: #3619: the manual-retry decision's marker for a stage-less retry of a failed convert / forcing.
+PRE_FORECAST = "manual_retry_pre_forecast_failure"
+OVERRIDE_MODEL = "model_2"
+#: The two-model default-group cohort once ``OVERRIDE_MODEL`` runs alone (#2543 split).
+SPLIT_RUN = "cycle_gfs_2026052100_convert_cohort_2f213877f920"
+OVERRIDE_RUN = f"cycle_gfs_2026052100_convert_{OVERRIDE_MODEL}"
 
 
 # ---------------------------------------------------------------------------
@@ -187,6 +202,43 @@ class _RepairableConvert(_Runtime):
         return super().get_job_status(job_id)
 
 
+class _Repairable(_Runtime):
+    """Fails (or, with ``cancel``, cancels) ``stage`` of every 00Z job whose run id has ``run_marker``, until repaired.
+
+    ``_RepairableConvert`` generalised for #3619: a ``forcing`` failure fails the job and every
+    array task, as ``pcf._forcing_failing_runtime`` does; a cancelled convert is an operator
+    ``scancel`` (``pcf._CancelledConvert``).  Every other job succeeds.
+    """
+
+    def __init__(self, stage: str = "convert", *, run_marker: str = "_2026052100_", cancel: bool = False) -> None:
+        super().__init__(error_code_by_stage={stage: "SLURM_JOB_FAILED"})
+        self.stage = stage
+        self.run_marker = run_marker
+        self.cancel = cancel
+        self.broken = True
+
+    def _failing(self, job: Mapping[str, object]) -> bool:
+        return self.broken and job["stage"] == self.stage and self.run_marker in str(job["run_id"])
+
+    def _arm(self, job: Mapping[str, object]) -> bool:
+        failing = self._failing(job)
+        self.fail_stage = self.stage if failing else None
+        if self.stage != "convert":
+            self.array_results_by_stage = {self.stage: ["failed"] * len(MODELS)} if failing else {}
+        return failing
+
+    def get_job_status(self, job_id: str) -> dict[str, object]:
+        failing = self._arm(self.jobs[job_id])
+        status = super().get_job_status(job_id)
+        if self.cancel and failing and status["status"] in {"failed", "succeeded"}:
+            self.jobs[job_id]["status"] = status["status"] = "cancelled"
+        return status
+
+    def get_array_task_results(self, job_id: str) -> list[dict[str, object]]:
+        self._arm(self.jobs[job_id])
+        return super().get_array_task_results(job_id)
+
+
 def _chain(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -195,9 +247,14 @@ def _chain(
     history: str = C0,
     other_source: str | None = None,
     models: str = "checksum",
+    runtime: _Runtime | None = None,
     **config: object,
 ) -> tuple[pcf._Chain, _StrictIndex]:
-    """The chain, with each model's entry valid at ``history`` published before the first pass."""
+    """The chain, with each model's entry valid at ``history`` published before the first pass.
+
+    ``runtime`` defaults to ``_RepairableConvert``; ``config`` reaches ``pcf._Chain`` (e.g. the
+    #2543 split: ``override_model_ids`` + ``concurrent_submit_bound=1``).
+    """
 
     index = _StrictIndex(tmp_path, monkeypatch, strict=strict, models=models)
     index.publish(history)
@@ -206,7 +263,7 @@ def _chain(
         monkeypatch,
         members=len(MODELS),
         cycles=CYCLES,
-        runtime=_RepairableConvert(),
+        runtime=_RepairableConvert() if runtime is None else runtime,
         other_source=other_source,
         other_cycles=() if other_source is not None else None,
         backfill_enabled=True,
@@ -227,7 +284,16 @@ class _Pass:
     """One pass: its result, the Slurm stages it submitted, and the chain state right after it."""
 
     def __init__(self, chain: pcf._Chain, now: datetime) -> None:
+        before = len(chain.dispatches)
         self.result, self.submitted = chain.run(now)
+        #: Every orchestrator call of this pass: (run id, restart stage, retry attempt) per basin.
+        self.pass_dispatches = [
+            [
+                (basin.get("orchestration_run_id"), basin.get("restart_stage"), basin.get("retry_attempt"))
+                for basin in call
+            ]
+            for call in chain.dispatches[before:]
+        ]
         self.evidence = self.result.evidence
         new = chain.runtime.submissions[len(chain.runtime.submissions) - self.submitted :]
         self.stages = [payload.get("stage") for payload in new]
@@ -595,86 +661,194 @@ def _mark(chain: pcf._Chain, tmp_path: Path, capsys: pytest.CaptureFixture[str],
     assert (exit_code, [run["outcome"] for run in receipt["runs"]]) == (0, ["marked"])
 
 
-@pytest.mark.parametrize("strict", [True, False], ids=["strict", "non_strict"])
-def test_m4a_a_marker_while_00z_is_in_the_window_turns_its_members_into_a_forcing_witness_block(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], strict: bool
-) -> None:
-    """In the window, the manual-retry marker alone does not release 00Z -- measured, not endorsed.
+def _released_rows(cycle_id: str = "gfs_2026052100", models: tuple[str, ...] = MODELS) -> list[tuple[object, ...]]:
+    return [("candidates", cycle_id, model, None, "manual_retry", WARM, False, False, False) for model in models]
 
-    This contradicts the issue's expectation for (4a) that a marker written in the window (the
-    ``test_c1`` shape) lets the failed cycle run again.  The marker goes on the blocked rows'
-    ``cohort_run_id`` and the convert is repaired.  From the next pass on, every 00Z member is blocked
-    ``forcing_version_row_absent`` / ``blocked_missing_upstream_artifact`` (``warm_continue``), its
-    ``artifact_guard.planned_retry_decision`` is ``retry_strict_warm_start_retry_run_manifest_mismatch``,
-    and no Slurm job runs.
 
-    The cause is in ``scheduler_candidates.py``.  Whenever the candidate's strict warm-start resolution
-    is not None (``strict_warm_start``), ``_upgrade_retry_for_strict_warm_start_manifest``
-    rewrites the stage-less manual retry into a ``forecast`` restart.
-    ``_strict_warm_start_forcing_witness_decision`` then finds no forcing package for a cycle
-    whose convert never succeeded.
+def _marked_evidence(run: _Pass, models: tuple[str, ...] = MODELS) -> dict[str, Mapping[str, object]]:
+    """The 00Z ``candidates`` rows' state evidence of ``models``, by model; each of them is there."""
 
-    "Not None" is broader than the env flag.  Here the env is unset (``non_strict``) and the §8
-    ``warm_continue`` evidence is still not None, with the same result.  The legacy path also returns
-    non-None, when the flag is on or the entry is ready (``scheduler_generation_gate.py``).
-    ``test_c1`` releases because its index is EMPTY and the flag unset: the cold-start passthrough
-    answers None.  This test does not cover a real flag-on legacy run; see
-    ``test_m4a_on_the_legacy_path_the_index_entries_block_00z_before_any_marker``.
+    evidence = {
+        str(row["model_id"]): row["state_evidence"]
+        for row in run.evidence["candidates"]
+        if row.get("cycle_id") == "gfs_2026052100" and row.get("model_id") in models
+    }
+    assert sorted(evidence) == sorted(models)
+    return evidence
 
-    Publishing the 00Z -> 12Z entry while 00Z is in the window changes nothing.  The
-    ``--repair-missing-forcing`` pass on this block is ``test_m4b_repair_missing_forcing_...``.
+
+def _assert_recovered(evidence: Mapping[str, Mapping[str, object]], *, restart_stage: object, attempt: int) -> None:
+    """#3619: the stage-less manual retry with the marker, none of the upgrade's or the witness's keys."""
+
+    assert {
+        (
+            item["decision"],
+            item["reason"],
+            item.get("restart_stage"),
+            item[PRE_FORECAST],
+            item["manual_retry"]["new_attempt"],  # type: ignore[index]
+        )
+        for item in evidence.values()
+    } == {("manual_retry", "manual_retry_requested", restart_stage, True, attempt)}
+    for item in evidence.values():
+        for key in ("planned_retry_decision", "planned_retry_reason", "artifact_guard", "strict_warm_start"):
+            assert key not in item, key
+
+
+def _assert_strict_selected_initial_state(tmp_path: Path, run: _Pass) -> dict[str, tuple[object, object]]:
+    """Each 00Z candidate's forecast run manifest starts from the state the strict resolution selected.
+
+    Read from the orchestrator's own store (``runs/<candidate run id>/input/manifest.json``)
+    and compared with the production matcher (state id and checksum) against the
+    candidate's ``candidate_state``.  Returns (state id, checksum) by model.
     """
 
-    chain, index = _chain(tmp_path, monkeypatch, strict=strict)
+    store = LocalObjectStore(tmp_path / "orchestrator" / "object-store", "s3://nhms")
+    written = {}
+    for row in run.evidence["candidates"]:
+        if row.get("cycle_id") != "gfs_2026052100":
+            continue
+        item, model, run_id = row["state_evidence"], str(row["model_id"]), row["run_id"]
+        manifest = json.loads(store.read_bytes_limited(f"runs/{run_id}/input/manifest.json", max_bytes=1 << 20))
+        initial = manifest["initial_state"]
+        selected = item["candidate_state"]
+        assert scheduler_candidates_module._warm_state_record_matches(selected, initial)
+        assert (initial["state_id"], initial["checksum"]) == (selected["state_id"], selected["checksum"])  # type: ignore[index]
+        written[model] = (initial["state_id"], initial["checksum"])
+    return written
+
+
+@pytest.mark.parametrize("rerun", ["repaired", "fails_again"])
+@pytest.mark.parametrize("strict", [True, False], ids=["strict", "non_strict"])
+def test_m4a_a_marker_while_00z_is_in_the_window_reruns_the_failed_convert_under_its_retry_successor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], strict: bool, rerun: str
+) -> None:
+    """In the window, the manual-retry marker releases 00Z -- re-pinned by #3619 (it was a forcing-witness block).
+
+    Before #3619 every 00Z member was blocked ``forcing_version_row_absent`` /
+    ``blocked_missing_upstream_artifact`` from the next pass on: the strict warm-start upgrade
+    (``_upgrade_retry_for_strict_warm_start_manifest``) rewrote the stage-less manual retry into a
+    ``forecast`` restart and the forcing witness found no package for a cycle whose convert never
+    succeeded.  "Strict" there was the resolution being not None, so ``non_strict`` (env unset,
+    §8 ``warm_continue`` evidence) behaved the same, and does now.
+
+    Now the decision carries ``manual_retry_pre_forecast_failure`` and the recovery restores it
+    before the witness.  The next pass dispatches every member under the failed run
+    ``CONVERT_RUN`` with ``retry_attempt`` 1; with canonical not ready the raw-manifest restart
+    evidence names ``convert``, so the orchestrator submits ``<failed job>_retry_1``.  12Z stays
+    ``backfill_deferred_waiting_for_prior_cycle``.  ``repaired``: the chain completes (convert,
+    forcing, forecast, state_save_qc) and each forecast's run manifest starts from the
+    strict-selected state.  ``fails_again``: the successor fails permanently and the next pass
+    blocks every member by the guard on that successor row (attempt 1) -- the marker is consumed.
+    Later passes are this harness's (no state_save_qc lane publishes index entries) and are not pinned.
+    """
+
+    chain, _index = _chain(tmp_path, monkeypatch, strict=strict)
     _Pass(chain, _dt(FIRST_PASS))
     guard = _Pass(chain, _at(IN_WINDOW, 0))
     assert _rows(guard.result) == _guard_rows()
     assert guard.evidence["blocked_candidates"][0]["state_evidence"]["cohort_run_id"] == CONVERT_RUN
     _mark(chain, tmp_path, capsys, CONVERT_RUN)
+    if rerun == "repaired":
+        chain.runtime.broken = False
+
+    marked = _Pass(chain, _at(IN_WINDOW, 1))
+
+    assert _rows(marked.result) == _released_rows()
+    assert marked.pass_dispatches == [[(CONVERT_RUN, "convert", 1)] * len(MODELS)]
+    assert pcf._deferred(marked.evidence) == [("gfs_2026052112", pcf.DEFERRED_PRIOR)]
+    evidence = _marked_evidence(marked)
+    _assert_recovered(evidence, restart_stage="convert", attempt=1)
+    successor = f"{CONVERT_JOB}_retry_1"
+    if rerun == "repaired":
+        assert (pcf._face(marked.result), marked.stages) == (("submission_failed", 0, 3, 0), FULL_CHAIN)
+        assert [job for job in marked.c0_jobs if "_forecast_reconciled_" not in job[0]] == [
+            (CONVERT_JOB, "permanently_failed"),
+            (successor, "succeeded"),
+            (f"job_{CONVERT_RUN}_forcing", "succeeded"),
+            (f"job_{CONVERT_RUN}_forecast", "succeeded"),
+            (f"job_{CONVERT_RUN}_state_save_qc", "succeeded"),
+        ]
+        # The forecast array's per-model task rows (fake Slurm job 2004, task index = member).
+        assert [job for job in marked.c0_jobs if "_forecast_reconciled_" in job[0]] == [
+            (f"job_fcst_gfs_2026052100_{model}_forecast_reconciled_2004_{index}", "succeeded")
+            for index, model in enumerate(MODELS)
+        ]
+        written = _assert_strict_selected_initial_state(tmp_path, marked)
+        assert {model: state_id for model, (state_id, _checksum) in written.items()} == {
+            model: f"state_gfs_{model}_2026052100" for model in MODELS
+        }
+        return
+    assert (pcf._face(marked.result), marked.stages) == (("submitted_partial", 3, 3, 0), ["convert"])
+    assert marked.c0_jobs == [(CONVERT_JOB, "permanently_failed"), (successor, "permanently_failed")]
+
+    (again,) = _drive(chain, IN_WINDOW, 1, first=2)
+
+    assert (pcf._face(again.result), again.submitted) == (("planned", 0, 0, 3), 0)
+    assert _rows(again.result) == _guard_rows()
+    assert again.c0_jobs == marked.c0_jobs
+    assert {
+        (
+            row["state_evidence"]["pipeline_job_id"],
+            row["state_evidence"]["cohort_run_id"],
+            row["state_evidence"]["failure"]["attempt"],
+            row["state_evidence"]["retry_policy"]["manual_retry_required"],
+        )
+        for row in again.evidence["blocked_candidates"]
+    } == {(successor, CONVERT_RUN, 1, True)}
+
+
+def test_m4a_the_forcing_witness_never_judges_the_marked_retry_as_a_forecast_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The recovery runs before the witness consultation (#3619, as #2670): the witness sees the stage-less retry.
+
+    The witness is wrapped (called through, never replaced) to record the decision it is
+    handed for each 00Z member on the marked pass: the restored ``manual_retry_requested``
+    with no restart stage -- never the upgrade's ``forecast`` restart.
+    """
+
+    chain, _index = _chain(tmp_path, monkeypatch)
+    _Pass(chain, _dt(FIRST_PASS))
+    _Pass(chain, _at(IN_WINDOW, 0))
+    _mark(chain, tmp_path, capsys, CONVERT_RUN)
+    chain.runtime.broken = False
+    witness = scheduler_candidates_module._strict_warm_start_forcing_witness_decision
+    judged: list[tuple[object, object, object]] = []
+
+    def _recording_witness(candidate: object, raw_state: object, decision: object) -> object:
+        if getattr(candidate, "cycle_id", None) == "gfs_2026052100" and decision is not None:
+            judged.append((candidate.model_id, decision.reason, decision.evidence.get("restart_stage")))  # type: ignore[attr-defined]
+        return witness(candidate, raw_state, decision)
+
+    monkeypatch.setattr(scheduler_candidates_module, "_strict_warm_start_forcing_witness_decision", _recording_witness)
+
+    marked = _Pass(chain, _at(IN_WINDOW, 1))
+
+    assert _rows(marked.result) == _released_rows()
+    assert sorted(judged) == [(model, "manual_retry_requested", None) for model in MODELS]
+
+
+def test_m4a_control_an_ordinary_00z_dispatch_starts_its_forecast_from_the_same_selected_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Control for the ``initial_state`` check above: no failure, the first pass runs 00Z through.
+
+    The orchestrator here is not strict, so the run manifest's ``initial_state`` is whatever the
+    dispatched basin carries; this pins that an ordinary 00Z dispatch writes the same selected
+    state as the recovered retry -- "like any dispatch of that cycle".
+    """
+
+    chain, _index = _chain(tmp_path, monkeypatch)
     chain.runtime.broken = False
 
-    marked = _drive(chain, IN_WINDOW, 3, first=1)
-    index.publish(C1)
-    published = _drive(chain, IN_WINDOW, 2, first=4)
+    run = _Pass(chain, _dt(FIRST_PASS))
 
-    for run in marked + published:
-        assert (pcf._face(run.result), run.submitted, run.dispatches) == (("planned", 0, 0, 3), 0, 1)
-        assert _rows(run.result) == [
-            (
-                "blocked_candidates",
-                "gfs_2026052100",
-                model,
-                "forcing_version_row_absent",
-                "blocked_missing_upstream_artifact",
-                WARM,
-                False,
-                False,
-                False,
-            )
-            for model in MODELS
-        ]
-        assert pcf._deferred(run.evidence) == [("gfs_2026052112", pcf.DEFERRED_PRIOR)]
-        assert run.c0_jobs == [(CONVERT_JOB, "permanently_failed")]
-        assert _planned_retries(run) == [
-            (
-                "retry_strict_warm_start_retry_run_manifest_mismatch",
-                "strict_warm_start_retry_run_manifest_mismatch",
-                "forecast",
-            )
-        ] * len(MODELS)
-
-
-def _planned_retries(run: _Pass) -> list[tuple[object, object, object]]:
-    """Every blocked row's ``artifact_guard`` planned retry (decision, reason) and its ``restart_stage``."""
-
-    return [
-        (
-            row["state_evidence"]["artifact_guard"]["planned_retry_decision"],
-            row["state_evidence"]["artifact_guard"]["planned_retry_reason"],
-            row["state_evidence"]["restart_stage"],
-        )
-        for row in run.evidence["blocked_candidates"]
-    ]
+    assert (pcf._face(run.result), run.stages) == (("submission_failed", 0, 3, 0), FULL_CHAIN)
+    written = _assert_strict_selected_initial_state(tmp_path, run)
+    assert {model: state_id for model, (state_id, _checksum) in written.items()} == {
+        model: f"state_gfs_{model}_2026052100" for model in MODELS
+    }
 
 
 @pytest.mark.parametrize("strict", [True, False], ids=["strict", "non_strict"])
@@ -708,31 +882,20 @@ def test_m4a_on_the_legacy_path_the_index_entries_block_00z_before_any_marker(
         ]
 
 
-def test_m4b_repair_missing_forcing_on_the_marker_block_is_authorised_then_rejected_canonical_not_ready(
+def test_m4b_repair_missing_forcing_with_the_marker_dispatches_the_recovered_retry_at_convert(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """The ``--repair-missing-forcing`` exit (``NHMS_SCHEDULER_REPAIR_MISSING_FORCING`` + ``..._CYCLE_TIME``).
+    """The ``--repair-missing-forcing`` configuration on the in-window marker -- retargeted by #3619.
 
-    It is tried on the in-window marker block.  The models are direct-grid and
-    ``require_direct_grid`` is on (template: ``NHMS_SCHEDULER_REQUIRE_DIRECT_GRID=true``).  The block
-    is the same ``forcing_version_row_absent`` as with plain models.  The repair pass has the shape the
-    config demands: repair cycle 00Z, backfill off, one cycle, lookback 0.  The 00Z window is placed by
-    ``cycle_lag_hours=22``; the operator's own way of placing it is not in the repo.
+    Before #3619 this measured the repair on the marker's ``forcing_version_row_absent`` block:
+    authorised, then rejected ``canonical_not_ready`` by candidate construction, no Slurm job.
+    That premise no longer exists: a marked convert failure is never upgraded into the
+    ``forecast`` restart the witness blocks, so there is no missing-forcing blocker to repair.
 
-    ``_apply_explicit_missing_forcing_repair_policy`` authorises the repair.  The canonical-readiness
-    step of candidate construction then rejects it, because this harness's readiness provider answers
-    not ready for a cycle with no canonical product (the stand-in for "the convert never succeeded"):
-    ``missing_forcing_repair.status`` ``rejected`` / ``canonical_not_ready``.  Every member is back on
-    ``forcing_version_row_absent`` (decision ``blocked_forcing_version_row_absent``) and no Slurm job
-    runs.
-
-    Counterfactual leg: with canonical reported READY (this journal holds no successful convert), the
-    same pass dispatches ``retry_repair_missing_forcing`` at ``forcing``.  It submits forcing, forecast
-    and state_save_qc, and never runs convert.  Canonical readiness is the only thing between the flag
-    and a forcing run.
-
-    A pass with no readiness provider cannot happen in db-free production: a ``None`` provider is
-    replaced by the file provider (``scheduler_core.py`` :132-136).
+    Same models (direct-grid, ``require_direct_grid``) and the same one-shot repair pass (repair
+    cycle 00Z, backfill off, one cycle, lookback 0, 00Z placed by ``cycle_lag_hours=22``), now
+    switched on BEFORE the marked pass: it dispatches the recovered stage-less retry, no row
+    carries a ``missing_forcing_repair`` key, and convert is submitted as ``<failed job>_retry_1``.
     """
 
     chain, _index = _chain(tmp_path, monkeypatch, models="direct_grid", require_direct_grid=True)
@@ -741,10 +904,6 @@ def test_m4b_repair_missing_forcing_on_the_marker_block_is_authorised_then_rejec
     assert _rows(_Pass(chain, _at(IN_WINDOW, 0)).result) == _guard_rows()
     _mark(chain, tmp_path, capsys, CONVERT_RUN)
     chain.runtime.broken = False
-    marked = _Pass(chain, _at(IN_WINDOW, 1))
-    assert {row[3:6] for row in _rows(marked.result)} == {
-        ("forcing_version_row_absent", "blocked_missing_upstream_artifact", WARM)
-    }
     chain.config.update(
         repair_missing_forcing=True,
         repair_missing_forcing_cycle_time=C0,
@@ -754,47 +913,344 @@ def test_m4b_repair_missing_forcing_on_the_marker_block_is_authorised_then_rejec
         cycle_lag_hours=22,
     )
 
-    repairs = _drive(chain, IN_WINDOW, 2, first=2)
-    chain.canonical_ready = True
-    (counterfactual,) = _drive(chain, IN_WINDOW, 1, first=4)
+    marked = _Pass(chain, _at(IN_WINDOW, 1))
 
-    for run in repairs:
-        assert (pcf._face(run.result), run.submitted, run.dispatches) == (("planned", 0, 0, 3), 0, 1)
-        assert _rows(run.result) == [
-            (
-                "blocked_candidates",
-                "gfs_2026052100",
-                model,
-                "forcing_version_row_absent",
-                "blocked_forcing_version_row_absent",
-                WARM,
-                False,
-                False,
-                False,
-            )
-            for model in MODELS
+    assert (pcf._face(marked.result), marked.stages) == (("submission_failed", 0, 3, 0), FULL_CHAIN)
+    assert _rows(marked.result) == _released_rows()
+    assert marked.pass_dispatches == [[(CONVERT_RUN, "convert", 1)] * len(MODELS)]
+    _assert_recovered(_marked_evidence(marked), restart_stage="convert", attempt=1)
+    assert not [
+        row
+        for field in ("candidates", "blocked_candidates", "skipped_candidates")
+        for row in marked.evidence[field]
+        if "missing_forcing_repair" in (row.get("state_evidence") or {})
+    ]
+    assert [job for job in marked.c0_jobs if job[0].startswith(CONVERT_JOB)] == [
+        (CONVERT_JOB, "permanently_failed"),
+        (f"{CONVERT_JOB}_retry_1", "succeeded"),
+    ]
+
+
+# ---------------------------------------------------------------------------
+# #3619 -- the same release in the other shapes the fix covers
+# ---------------------------------------------------------------------------
+
+
+def _blocked_run_id(run: _Pass, model_id: str) -> str:
+    (row,) = [
+        row
+        for row in run.evidence["blocked_candidates"]
+        if row["model_id"] == model_id and row["cycle_id"] == "gfs_2026052100"
+    ]
+    return str(row["state_evidence"]["cohort_run_id"])
+
+
+def _split_chain(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runtime: _Runtime
+) -> tuple[pcf._Chain, _StrictIndex]:
+    """The strict chain with ``OVERRIDE_MODEL`` in its own one-model cohort (#2543 split, production selector)."""
+
+    return _chain(
+        tmp_path,
+        monkeypatch,
+        runtime=runtime,
+        override_model_ids=(OVERRIDE_MODEL,),
+        concurrent_submit_bound=1,
+    )
+
+
+@pytest.mark.parametrize("layout", ["shared", "one_model"])
+def test_3619_a_marked_cancelled_convert_is_released_on_the_strict_lane_like_a_permanently_failed_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], layout: str
+) -> None:
+    """The strict-lane mirror of ``pcf.test_e2``: the cancelled row's run is marked, its ``_retry_1`` runs.
+
+    Every 00Z convert ends ``cancelled``; the blocks are ``manual_retry_required_after_cancelled``
+    naming that row.  Marking the named run dispatches its candidates on it with ``retry_attempt`` 1
+    and the marker, and the repaired convert runs through as ``<cancelled job>_retry_1``.
+    ``one_model``: only the override's run is marked; the shared members stay blocked on theirs.
+    """
+
+    runtime = _Repairable(cancel=True)
+    chain, _index = _split_chain(tmp_path, monkeypatch, runtime) if layout == "one_model" else _chain(
+        tmp_path, monkeypatch, runtime=runtime
+    )
+    _Pass(chain, _dt(FIRST_PASS))
+    blocked = _Pass(chain, _at(IN_WINDOW, 0))
+    marked_model, marked_run = (OVERRIDE_MODEL, OVERRIDE_RUN) if layout == "one_model" else ("model_0", CONVERT_RUN)
+    held_run = SPLIT_RUN if layout == "one_model" else CONVERT_RUN
+    assert {
+        (row["model_id"], row["reason"], row["state_evidence"]["cohort_run_id"])
+        for row in blocked.evidence["blocked_candidates"]
+    } == {
+        (model, pcf.CANCELLED_REASON, marked_run if model == marked_model or layout == "shared" else held_run)
+        for model in MODELS
+    }
+    assert _blocked_run_id(blocked, marked_model) == marked_run
+    _mark(chain, tmp_path, capsys, marked_run)
+    runtime.broken = False
+
+    marked = _Pass(chain, _at(IN_WINDOW, 1))
+
+    released = (OVERRIDE_MODEL,) if layout == "one_model" else MODELS
+    assert marked.pass_dispatches == [[(marked_run, "convert", 1)] * len(released)]
+    assert marked.stages == FULL_CHAIN
+    _assert_recovered(_marked_evidence(marked, released), restart_stage="convert", attempt=1)
+    assert [job for job in marked.c0_jobs if job[0].startswith(f"job_{marked_run}_convert")] == [
+        (f"job_{marked_run}_convert", "cancelled"),
+        (f"job_{marked_run}_convert_retry_1", "succeeded"),
+    ]
+    if layout == "one_model":
+        assert (pcf._face(marked.result), marked.evidence["blocked_candidates"][0]["reason"]) == (
+            ("submission_failed", 0, 1, 2),
+            pcf.CANCELLED_REASON,
+        )
+        assert {
+            (row["model_id"], row["state_evidence"]["cohort_run_id"]) for row in marked.evidence["blocked_candidates"]
+        } == {("model_0", SPLIT_RUN), ("model_1", SPLIT_RUN)}
+    else:
+        assert (pcf._face(marked.result), marked.evidence["blocked_candidates"]) == (("submission_failed", 0, 3, 0), [])
+
+
+@pytest.mark.parametrize("layout", ["no_cohort_converted", "shared_cohort_converted"])
+def test_3619_a_one_model_cohorts_marked_convert_failure_is_released_by_its_canonical_layout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], layout: str
+) -> None:
+    """The override model's one-model cohort convert failed permanently; its run is marked.
+
+    ``no_cohort_converted`` (both cohorts failed, canonical not ready): the override candidate is
+    dispatched on its failed run ``..._convert_model_2`` at ``convert`` with ``retry_attempt`` 1, and
+    the convert runs as ``<failed job>_retry_1``; the shared members stay guard-blocked.
+    ``shared_cohort_converted`` (the shared cohort converted, canonical ready): it is dispatched
+    stage-less on a NEW full-chain run ``..._full_model_2`` (convert a base row, as in
+    ``pcf.test_c27``), carrying the decision's ``manual_retry.new_attempt``.
+    """
+
+    converted = layout == "shared_cohort_converted"
+    runtime = _Repairable(run_marker=f"_2026052100_convert_{OVERRIDE_MODEL}" if converted else "_2026052100_")
+    chain, _index = _split_chain(tmp_path, monkeypatch, runtime)
+    _Pass(chain, _dt(FIRST_PASS))
+    if converted:
+        chain.canonical_ready = True
+    blocked = _Pass(chain, _at(IN_WINDOW, 0))
+    assert _blocked_run_id(blocked, OVERRIDE_MODEL) == OVERRIDE_RUN
+    _mark(chain, tmp_path, capsys, OVERRIDE_RUN)
+    runtime.broken = False
+
+    marked = _Pass(chain, _at(IN_WINDOW, 1))
+
+    evidence = _marked_evidence(marked, (OVERRIDE_MODEL,))
+    full_run = f"cycle_gfs_2026052100_full_{OVERRIDE_MODEL}"
+    override_calls = [call for call in marked.pass_dispatches if call[0][0] in (OVERRIDE_RUN, full_run)]
+    if converted:
+        _assert_recovered(evidence, restart_stage=None, attempt=1)
+        assert override_calls == [[(full_run, None, 1)]]
+        assert [job for job in marked.c0_jobs if job[0].startswith((f"job_{OVERRIDE_RUN}_", f"job_{full_run}_"))] == [
+            (f"job_{OVERRIDE_RUN}_convert", "permanently_failed"),
+            (f"job_{full_run}_convert", "succeeded"),
+            (f"job_{full_run}_forcing", "succeeded"),
+            (f"job_{full_run}_forecast", "succeeded"),
+            (f"job_{full_run}_state_save_qc", "succeeded"),
         ]
-        assert [
-            (
-                row["state_evidence"]["missing_forcing_repair"]["status"],
-                row["state_evidence"]["missing_forcing_repair"]["reason"],
-                row["state_evidence"]["missing_forcing_repair"]["canonical_readiness"]["ready"],
+        rows = {
+            str(row["job_id"]): row
+            for row in FileOrchestrationJournalRepository(chain.journal.root).query_pipeline_jobs_by_cycle(
+                "gfs_2026052100"
             )
-            for row in run.evidence["blocked_candidates"]
-        ] == [("rejected", "canonical_not_ready", False)] * len(MODELS)
-        assert run.c0_jobs == [(CONVERT_JOB, "permanently_failed")]
-    assert (pcf._face(counterfactual.result), counterfactual.stages) == (
+        }
+        base = rows[f"job_{full_run}_convert"]
+        assert (base["run_id"], base["retry_count"], base.get("previous_job_id")) == (full_run, 0, None)
+        return
+    _assert_recovered(evidence, restart_stage="convert", attempt=1)
+    assert override_calls == marked.pass_dispatches == [[(OVERRIDE_RUN, "convert", 1)]]
+    assert marked.stages == FULL_CHAIN
+    assert [job for job in marked.c0_jobs if job[0].startswith(f"job_{OVERRIDE_RUN}_convert")] == [
+        (f"job_{OVERRIDE_RUN}_convert", "permanently_failed"),
+        (f"job_{OVERRIDE_RUN}_convert_retry_1", "succeeded"),
+    ]
+    assert {
+        (row["model_id"], row["reason"], row["state_evidence"]["cohort_run_id"])
+        for row in marked.evidence["blocked_candidates"]
+    } == {("model_0", pcf.GUARD, SPLIT_RUN), ("model_1", pcf.GUARD, SPLIT_RUN)}
+
+
+def _plant_forcing_witness(model_evidence: Mapping[str, object], object_root: Path) -> None:
+    """The producer's sidecar + package manifest for one candidate (``test_manual_retry_failed_stage_restart``)."""
+
+    identity = model_evidence["candidate_identity"]
+    store = LocalObjectStore(object_root, "s3://nhms")
+    package_dir = f"forcing/gfs/2026052100/{identity['basin_version_id']}/{identity['model_id']}"  # type: ignore[index]
+    store.write_bytes_atomic(f"{package_dir}/forcing_package.json", b'{"schema_version": "nhms.forcing_package.v1"}')
+    store.write_bytes_atomic(
+        f"{package_dir}/forcing_version_record.json",
+        json.dumps(
+            {
+                "forcing_package_uri": f"s3://nhms/{package_dir}/",
+                "forcing_version_id": identity["forcing_version_id"],  # type: ignore[index]
+            }
+        ).encode("utf-8"),
+    )
+
+
+def _forecast_restart_witness_verdicts(run: _Pass) -> dict[str, tuple[object, object]]:
+    """The REAL forcing witness on a ``forecast`` restart of each 00Z member of ``run``: (action, blocker reason).
+
+    The candidate is rebuilt from the row the pass wrote (``SchedulerCandidate.to_dict`` fields);
+    the raw state is empty, so only the object-store sidecar tier can witness.
+    """
+
+    names = {field.name for field in dataclasses.fields(scheduler_module.SchedulerCandidate)}
+    verdicts = {}
+    for row in run.evidence["blocked_candidates"]:
+        if row["cycle_id"] != "gfs_2026052100":
+            continue
+        fields = {name: row[name] for name in names if name in row}
+        fields["cycle_time_utc"] = _dt(str(row["cycle_time_utc"]))
+        candidate = scheduler_module.SchedulerCandidate(**fields)
+        restart = CandidateStateDecision(
+            "retry", "probe", {"restart_stage": "forecast", "restart_from_stage": "forecast"}
+        )
+        verdict = scheduler_candidates_module._strict_warm_start_forcing_witness_decision(candidate, {}, restart)
+        assert verdict is not None
+        verdicts[str(row["model_id"])] = (
+            verdict.action,
+            None if verdict.action == "retry" else verdict.reason,
+        )
+    return verdicts
+
+
+@pytest.mark.parametrize("packages", ["none", "mixed"])
+def test_3619_a_marked_forcing_failure_reruns_the_full_chain_under_a_new_full_cohort_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], packages: str
+) -> None:
+    """Forcing ``permanently_failed`` after a successful convert, canonical ready, the run marked (#3619).
+
+    The first pass converts and fails forcing (retried inline: base row, ``_retry_1`` ..
+    ``_retry_1_retry_2_retry_3`` ``permanently_failed``), so the marker's new attempt is 4.  The
+    marked pass dispatches every member stage-less on a NEW run ``..._full_cohort_<digest>`` with
+    ``retry_attempt`` 4: convert a base row, then forcing, forecast, state_save_qc.
+    ``mixed``: ``model_0``'s forcing package and sidecar exist (the others' do not), which before
+    #3619 split the cohort -- ``model_0`` upgraded to a ``forecast`` restart the witness passed,
+    the others blocked ``forcing_version_row_absent``.  Every member now takes the same path.
+    """
+
+    chain, _index = _chain(tmp_path, monkeypatch, runtime=_Repairable("forcing"))
+    first = _Pass(chain, _dt(FIRST_PASS))
+    assert first.stages == ["convert", "forcing", "forcing", "forcing", "forcing"]
+    chain.canonical_ready = True
+    blocked = _Pass(chain, _at(IN_WINDOW, 0))
+    failed_forcing = f"job_{CONVERT_RUN}_forcing_retry_1_retry_2_retry_3"
+    assert {
+        (row["model_id"], row["reason"], row["state_evidence"]["pipeline_job_id"])
+        for row in blocked.evidence["blocked_candidates"]
+    } == {(model, pcf.GUARD, failed_forcing) for model in MODELS}
+    if packages == "mixed":
+        (witnessed,) = [row for row in blocked.evidence["blocked_candidates"] if row["model_id"] == "model_0"]
+        _plant_forcing_witness(witnessed["state_evidence"], tmp_path / "object-store")
+        # Control (#3619 fix pass 1): the plant is what the real witness reads.  A ``forecast``
+        # restart of model_0 passes it; the unplanted members are blocked by it.
+        assert _forecast_restart_witness_verdicts(blocked) == {
+            "model_0": ("retry", None),
+            "model_1": ("blocked", "forcing_version_row_absent"),
+            "model_2": ("blocked", "forcing_version_row_absent"),
+        }
+    _mark(chain, tmp_path, capsys, _blocked_run_id(blocked, "model_0"))
+    chain.runtime.broken = False
+
+    marked = _Pass(chain, _at(IN_WINDOW, 1))
+
+    full_run = EMITTED_RUN
+    assert (pcf._face(marked.result), marked.stages) == (("submission_failed", 0, 3, 0), FULL_CHAIN)
+    assert _rows(marked.result) == _released_rows()
+    assert marked.pass_dispatches == [[(full_run, None, 4)] * len(MODELS)]
+    evidence = _marked_evidence(marked)
+    _assert_recovered(evidence, restart_stage=None, attempt=4)
+    assert {item["failure"]["stage"] for item in evidence.values()} == {"forcing"}  # type: ignore[index]
+    assert [job for job in marked.c0_jobs if job[0].startswith(f"job_{full_run}_")] == [
+        (f"job_{full_run}_convert", "succeeded"),
+        (f"job_{full_run}_forcing", "succeeded"),
+        (f"job_{full_run}_forecast", "succeeded"),
+        (f"job_{full_run}_state_save_qc", "succeeded"),
+    ]
+
+
+def test_3619_an_unmarked_cancelled_forcing_behind_a_succeeded_convert_resumes_at_forcing_on_the_strict_lane(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Real pass, strict lane, no marker (#3619 fix pass 1): a cancelled forcing needs no manual retry.
+
+    The first pass runs without the retry service, so the failed forcing stays one row; it is then
+    the operator's ``scancel`` (``cancelled``), canonical is ready.  The next pass resumes every
+    member automatically at ``forcing`` (``resume_after_completed_stage``) on the run
+    ``..._forcing_cohort_<digest>`` and submits forcing, forecast, state_save_qc -- no marker,
+    no block, no convert.
+    """
+
+    chain, _index = _chain(tmp_path, monkeypatch, runtime=_Repairable("forcing"))
+    chain.run(_dt(FIRST_PASS), retry_service=False)
+    rows = FileOrchestrationJournalRepository(chain.journal.root).query_pipeline_jobs_by_cycle("gfs_2026052100")
+    assert sorted((str(row["job_id"]), str(row["status"])) for row in rows) == [
+        (CONVERT_JOB, "succeeded"),
+        (f"job_{CONVERT_RUN}_forcing", "failed"),
+    ]
+    (forcing,) = [row for row in rows if row["stage"] == "forcing"]
+    chain.journal.upsert_pipeline_job({**forcing, "status": "cancelled", "error_code": None})
+    chain.runtime.broken = False
+    chain.canonical_ready = True
+
+    resumed = _Pass(chain, _at(IN_WINDOW, 0))
+
+    forcing_run = "cycle_gfs_2026052100_forcing_cohort_409353b97266"
+    assert (pcf._face(resumed.result), resumed.stages) == (
         ("submission_failed", 0, 3, 0),
         ["forcing", "forecast", "state_save_qc"],
     )
-    assert _rows(counterfactual.result) == [
-        ("candidates", "gfs_2026052100", model, None, "retry_repair_missing_forcing", WARM, False, False, False)
+    assert resumed.pass_dispatches == [[(forcing_run, "forcing", None)] * len(MODELS)]
+    assert _rows(resumed.result) == [
+        ("candidates", "gfs_2026052100", model, None, "retry_after_completed_stage", WARM, False, False, False)
         for model in MODELS
     ]
-    assert counterfactual.last_dispatch == [("cycle_gfs_2026052100_forcing_cohort_409353b97266", "forcing", None)] * 3
-    assert [job for job in counterfactual.c0_jobs if job[0].endswith("_convert")] == [
-        (CONVERT_JOB, "permanently_failed")
+    for row in resumed.evidence["candidates"]:
+        evidence = row["state_evidence"]
+        assert (evidence["reason"], evidence["restart_stage"]) == ("resume_after_completed_stage", "forcing")
+        assert PRE_FORECAST not in evidence
+        assert (evidence.get("manual_retry") or {}).get("marker") is not True
+    assert resumed.evidence["blocked_candidates"] == []
+    assert [job for job in resumed.c0_jobs if "_forecast_reconciled_" not in job[0]] == [
+        (CONVERT_JOB, "succeeded"),
+        (f"job_{CONVERT_RUN}_forcing", "cancelled"),
+        (f"job_{forcing_run}_forcing", "succeeded"),
+        (f"job_{forcing_run}_forecast", "succeeded"),
+        (f"job_{forcing_run}_state_save_qc", "succeeded"),
     ]
+
+
+def test_3619_a_marked_convert_failure_on_a_cycle_whose_strict_resolution_is_not_ready_stays_blocked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The strict gate answers before any decision: the recovery is never reached (#3619 task 2.7).
+
+    After the convert failed, the index loses 00Z's exact predecessor (history only up to
+    2026-05-20T12Z, as in ``test_m0``'s ``strict_missing`` leg).  With the marker written and the
+    convert repaired, every 00Z member is held ``state_snapshot_index_exact_checkpoint_missing``
+    (``block_predecessor_pending``, no state decision), and nothing is dispatched or submitted.
+    """
+
+    chain, index = _chain(tmp_path, monkeypatch)
+    _Pass(chain, _dt(FIRST_PASS))
+    assert _rows(_Pass(chain, _at(IN_WINDOW, 0)).result) == _guard_rows()
+    index.entries.clear()
+    index.publish("2026-05-20T12:00:00Z")
+    _mark(chain, tmp_path, capsys, CONVERT_RUN)
+    chain.runtime.broken = False
+
+    passes = _drive(chain, IN_WINDOW, 2, first=1)
+
+    for run in passes:
+        assert (pcf._face(run.result), run.submitted, run.pass_dispatches) == (("planned", 0, 0, 3), 0, [])
+        assert _rows(run.result) == _held("gfs_2026052100")
+        assert not any(PRE_FORECAST in row["state_evidence"] for row in run.evidence["blocked_candidates"])
+        assert run.c0_jobs == [(CONVERT_JOB, "permanently_failed")]
 
 
 @pytest.mark.parametrize(

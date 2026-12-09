@@ -33,7 +33,6 @@ from services.orchestrator.scheduler_init_state_match import (
     terminal_init_state_match,
 )
 from services.orchestrator.scheduler_state import (
-    DOWNSTREAM_RESTART_STAGES,
     CandidateStateDecision,
     _bounded_active_slurm_jobs,
     _call_active_slurm_jobs_provider,
@@ -53,7 +52,9 @@ from services.orchestrator.scheduler_state import (
 )
 from services.orchestrator.scheduler_state_failure import (
     MANUAL_RETRY_FORCING_INPUT_FAILURE_FIELD,
+    MANUAL_RETRY_PRE_FORECAST_FAILURE_FIELD,
     MANUAL_RETRY_RESTART_STAGE_ADDED_FIELD,
+    PRE_FORECAST_CHAIN_STAGES,
     _drop_manual_retry_added_restart_stage,
     _missing_upstream_forecast_artifact_evidence,
 )
@@ -78,11 +79,8 @@ _STRICT_WARM_START_TERMINAL_SKIP_REASONS = {"terminal_hydro_success", "terminal_
 #: Restart stage the strict warm-start terminal mismatch retry would re-run, and
 #: therefore the stage whose retry budget governs it (Issue #1173).
 _STRICT_WARM_START_TERMINAL_RESTART_STAGE = "forecast"
-_STRICT_WARM_START_PRE_FORECAST_RESTART_STAGES = frozenset(
-    DOWNSTREAM_RESTART_STAGES[
-        : DOWNSTREAM_RESTART_STAGES.index(_STRICT_WARM_START_TERMINAL_RESTART_STAGE)
-    ]
-)
+#: The #2439 exemption: the one pre-forecast stage pair, shared with the #3619 manual-retry marker.
+_STRICT_WARM_START_PRE_FORECAST_RESTART_STAGES = PRE_FORECAST_CHAIN_STAGES
 
 
 #: Completed-type terminal skip reasons that the §8.7 journal predecessor
@@ -631,7 +629,7 @@ def build_candidates(
                 strict_warm_start,
             )
             if strict_warm_start is not None:
-                # #2670: before the witness consultation, so the restored stage-less
+                # #2670 / #3619: before the witness consultation, so the restored stage-less
                 # retry is never judged as the ``forecast`` restart the upgrade made.
                 state_decision = _manual_retry_forcing_input_strict_recovery(
                     pre_upgrade_decision,
@@ -2751,21 +2749,32 @@ def _manual_retry_forcing_input_strict_recovery(
     pre_upgrade_decision: CandidateStateDecision | None,
     state_decision: CandidateStateDecision | None,
 ) -> CandidateStateDecision | None:
-    """Keep a forcing-input full-chain manual retry off the strict lane's rewrite (#2670).
+    """Keep a marked full-chain manual retry off the strict lane's rewrite (#2670, #3619).
 
-    A manual retry with no restart stage and the forcing-input failure marker reruns
-    the full chain BECAUSE the forcing package was rejected.  The runtime rejects it
-    before the run manifest reaches the object store, so the strict warm-start upgrade
-    sees a manifest mismatch and rewrites the retry into a ``forecast`` restart that
-    re-stages the same package.  The full chain regenerates forcing and writes a new
-    run manifest, so the manifest proof does not apply: the pre-upgrade decision
-    stands.  Every other decision keeps the upgrade's result.
+    Two markers name a manual retry with no restart stage that reruns the full chain on
+    purpose, and the strict warm-start upgrade would rewrite either into a ``forecast``
+    restart because no matching run manifest exists:
+
+    * the forcing-input failure marker (#2670): the runtime rejected the forcing package
+      before the run manifest reached the object store, and a ``forecast`` restart would
+      re-stage the same package;
+    * the pre-forecast failure marker (#3619): ``convert`` or ``forcing`` failed and the
+      candidate has no durable forecast output, so there is nothing to reuse and the
+      forcing package a ``forecast`` restart would need is the very thing that failed.
+
+    The full chain regenerates forcing and writes a new run manifest from the strict
+    selection, so the manifest proof does not apply: the pre-upgrade decision stands.
+    Every other decision -- a marker that is not ``True``, a restart key present, not a
+    ``retry`` -- keeps the upgrade's result.
     """
 
     if pre_upgrade_decision is None or pre_upgrade_decision.action != "retry":
         return state_decision
     evidence = pre_upgrade_decision.evidence
-    if evidence.get(MANUAL_RETRY_FORCING_INPUT_FAILURE_FIELD) is not True:
+    if (
+        evidence.get(MANUAL_RETRY_FORCING_INPUT_FAILURE_FIELD) is not True
+        and evidence.get(MANUAL_RETRY_PRE_FORECAST_FAILURE_FIELD) is not True
+    ):
         return state_decision
     if evidence.get("restart_stage") not in (None, "") or evidence.get("restart_from_stage") not in (None, ""):
         return state_decision

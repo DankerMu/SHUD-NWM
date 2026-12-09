@@ -158,6 +158,25 @@ exact commands, the evidence-root source and the execution discipline of the com
       take `cohort_run_id` from the current blocked row, not from the previous marking. Marking a run whose error
       is deterministic (for example the GFS interval-bucket gap guard) only fails the same
       way again: the same raw manifest gives the same result.
+      - This release also holds on the strict warm-start lane, which is every cycle under
+        the production template (#3619). The marked candidates' decision evidence carries
+        `manual_retry_pre_forecast_failure: true` — written for a manual retry of a failed
+        `convert` or `forcing` that names no restart stage, when the candidate has no
+        durable forecast of its own — and the retry stays the full chain. Before #3619 the
+        strict lane rewrote that retry into a `forecast` restart and blocked it with
+        `forcing_version_row_absent`. That block after marking a failed convert, on a
+        candidate that has no durable forecast of its own, means the compute checkout
+        predates the fix. A candidate whose own forecast is already durable gets no key:
+        its retry is still rewritten into a `forecast` restart and can still be blocked
+        that way for a missing forcing package.
+      - A marked cancelled convert row is released the same way. A cancelled forcing row
+        behind a succeeded convert needs no marker: the next pass resumes it at forcing
+        by itself (`resume_after_completed_stage`).
+      - If the retried convert fails again, the next pass is back on the guard and names
+        the `_retry_<n>` row; mark again only after the cause is fixed.
+      - A marker placed after the failed cycle has left the scheduler's window does not
+        get the convert submitted again (measured in #3612): mark while the cycle is still
+        listed in `blocked_candidates`.
     - The stall probe (`scripts/node22_scheduler_stall_health.py`) reports such a cycle
       whatever its cohorts are: the no-progress tracker holds one
       `blocked:permanent_failure_guard` entry per candidate. Only a pass that submits
