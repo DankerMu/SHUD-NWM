@@ -30386,6 +30386,10 @@ _SCHEDULER_STATE_FAILURE_CONSTANT_CONSUMERS: dict[str, frozenset[str]] = {
     "MANUAL_RETRY_RESTART_STAGE_ADDED_FIELD": frozenset({"_manual_retry_state_evidence"}),
     # #2670: the forcing-input full-chain marker key; not a permanence refusal source either.
     "MANUAL_RETRY_FORCING_INPUT_FAILURE_FIELD": frozenset({"_manual_retry_state_evidence"}),
+    # #3619: the pre-forecast full-chain marker key and the stage pair it keys on (also the
+    # strict warm-start upgrade's #2439 exemption, read in ``scheduler_candidates``).
+    "MANUAL_RETRY_PRE_FORECAST_FAILURE_FIELD": frozenset({"_manual_retry_state_evidence"}),
+    "PRE_FORECAST_CHAIN_STAGES": frozenset({"_manual_retry_state_evidence"}),
     "_MANUAL_RETRY_POST_FORECAST_RESTART_STAGES": frozenset({"_manual_retry_failed_stage_restart"}),
     "_MANUAL_RETRY_ADDED_RESTART_KEYS": frozenset({"_drop_manual_retry_added_restart_stage"}),
 }
@@ -30472,6 +30476,9 @@ _SCHEDULER_STATE_FAILURE_CONSTANT_VALUES: dict[str, Any] = {
     "MANUAL_RETRY_RESTART_STAGE_ADDED_FIELD": "manual_retry_restart_stage_added",
     #: #2670, copied literally from ``scheduler_state_failure.py``.
     "MANUAL_RETRY_FORCING_INPUT_FAILURE_FIELD": "manual_retry_forcing_input_failure",
+    #: #3619, copied literally from ``scheduler_state_failure.py``.
+    "MANUAL_RETRY_PRE_FORECAST_FAILURE_FIELD": "manual_retry_pre_forecast_failure",
+    "PRE_FORECAST_CHAIN_STAGES": frozenset({"convert", "forcing"}),
     "_MANUAL_RETRY_POST_FORECAST_RESTART_STAGES": frozenset({"parse", "state_save_qc", "publish"}),
     "_MANUAL_RETRY_ADDED_RESTART_KEYS": (
         "restart_stage",

@@ -37,7 +37,12 @@ from services.orchestrator import scheduler_candidate_manifest as manifest_modul
 from services.orchestrator import scheduler_candidates as scheduler_candidates_module
 from services.orchestrator.file_orchestration_journal import FileJournalRetryService, FileOrchestrationJournalRepository
 from services.orchestrator.retry import RetryConfig
-from services.orchestrator.scheduler_state_failure import _forcing_input_failure
+from services.orchestrator.scheduler_state_failure import (
+    _failed_stage,
+    _forcing_input_failure,
+    _manual_retry_own_forecast_output,
+)
+from services.orchestrator.scheduler_state_rows import _canonical_downstream_stage
 from services.orchestrator.scheduler_state_types import CandidateStateDecision
 from tests.test_cohort_membership_attribution import (
     _CYCLE,
@@ -49,6 +54,7 @@ from tests.test_cohort_membership_attribution import (
     _members_with_blank_model,
     _run_pass,
     _Runtime,
+    _state,
     _state_save_qc_terminal,  # noqa: F401 -- autouse: the production terminal stage
 )
 
@@ -56,6 +62,7 @@ _OUTPUT_URI = "s3://nhms/runs/out.nc"
 _ADDED = "manual_retry_restart_stage_added"
 _DROPPED = "manual_retry_restart_stage_dropped"
 _FORCING_INPUT = "manual_retry_forcing_input_failure"
+_PRE_FORECAST = "manual_retry_pre_forecast_failure"
 _UPGRADED = "strict_warm_start_retry_run_manifest_mismatch"
 _RESTART_KEYS = ("restart_stage", "restart_from_stage", "durable_shud_output_reused", _ADDED, _DROPPED)
 
@@ -785,6 +792,493 @@ def test_automatic_lane_never_retries_a_forcing_input_forecast_failure(
     assert evidence["retry_policy"]["automatic_retry_allowed"] is False
     assert evidence["retry_policy"]["manual_retry_required"] is True
     assert "restart_stage" not in evidence
+
+
+# --- 4b'. a stage-less manual retry of a failed convert or forcing stays full-chain (#3619) --
+
+
+class _CancelledConvert(_Runtime):
+    """Every convert job ends ``cancelled`` (an operator ``scancel``); convert is a single job."""
+
+    def get_job_status(self, job_id: str) -> dict[str, Any]:
+        status = super().get_job_status(job_id)
+        if status["stage"] == "convert" and status["status"] in {"failed", "succeeded"}:
+            self.jobs[job_id]["status"] = status["status"] = "cancelled"
+        return status
+
+
+def _pre_forecast_failure(tmp_path: Path, stage: str, shape: str) -> tuple[Any, list[Any], dict[str, Any]]:
+    """The real chain fails ``stage`` (``convert`` or ``forcing``) in one shape of #3619 task 0.2; the run is marked.
+
+    ``shared``: three members, the model-less cohort row attributed by membership.
+    ``one_model``: one candidate, its row names the model.  ``cancelled``: the convert
+    row ends ``cancelled``.  ``retry_limit``: no retry service, so the row stays
+    ``failed`` (a transient code); it is rewritten at the limit the decision reads (``retry_limit=1``).
+    Returns (repository, candidates, the failed row the marker acted on).
+    """
+
+    members = 1 if shape == "one_model" else 3
+    candidates = [_candidate(index) for index in range(members)]
+    repository = FileOrchestrationJournalRepository(tmp_path / "journal")
+    # A transient code for the retry-limit shape, so the limit (not permanence) is what blocks.
+    codes = {stage: "NODE_FAILURE"} if shape == "retry_limit" else None
+    if stage == "convert":
+        client = (
+            _CancelledConvert() if shape == "cancelled" else _Runtime(fail_stage="convert", error_code_by_stage=codes)
+        )
+    else:
+        client = _Runtime(
+            fail_stage="forcing", array_results_by_stage={"forcing": ["failed"] * members}, error_code_by_stage=codes
+        )
+    _run_pass(
+        tmp_path,
+        repository,
+        client,
+        _cohort_basins(candidates, restart_stage="convert"),
+        max_retries=None if shape == "retry_limit" else 0,
+    )
+    (failed,) = [row for row in repository.query_pipeline_jobs_by_cycle(_CYCLE_ID) if row.get("stage") == stage]
+    expected_status = {"cancelled": "cancelled", "retry_limit": "failed"}.get(shape, "permanently_failed")
+    assert failed["status"] == expected_status
+    assert (failed.get("model_id") in (None, "")) is (members > 1)
+    if shape == "retry_limit":
+        repository.upsert_pipeline_job({**failed, "retry_count": 1})
+        assert {_decision(repository, candidate).reason for candidate in candidates} == {"retry_limit_exhausted"}
+    _mark(repository, str(failed["run_id"]))
+    return repository, candidates, failed
+
+
+def _assert_unmarked_manual_retry(repository: Any, candidate: Any, decision: Any, *, failed_stage: str | None) -> None:
+    """Precondition of every "NOT written" case: the marker's own decision, on the failed stage the name says."""
+
+    assert (decision.action, decision.reason) == ("retry", "manual_retry_requested")
+    assert decision.evidence["manual_retry"]["marker"] is True
+    state = _state(repository, candidate, retry_limit=1)
+    assert _canonical_downstream_stage(_failed_stage(state)) == failed_stage
+    assert _PRE_FORECAST not in decision.evidence
+
+
+_PRE_FORECAST_SHAPES = [
+    ("convert", "shared"),
+    ("convert", "one_model"),
+    ("convert", "cancelled"),
+    ("convert", "retry_limit"),
+    ("forcing", "shared"),
+    ("forcing", "one_model"),
+    ("forcing", "retry_limit"),
+]
+
+
+@pytest.mark.parametrize(("stage", "shape"), _PRE_FORECAST_SHAPES, ids=[f"{s}_{k}" for s, k in _PRE_FORECAST_SHAPES])
+def test_a_stage_less_manual_retry_of_a_failed_convert_or_forcing_carries_the_pre_forecast_marker(
+    tmp_path: Path, stage: str, shape: str
+) -> None:
+    """The marker is written for every shape whose failed stage resolves to ``convert`` / ``forcing`` (#3619).
+
+    The decision stays the stage-less full chain of #2600 -- no restart key is added --
+    and carries no #2670 forcing-input marker.
+    """
+
+    repository, candidates, _failed = _pre_forecast_failure(tmp_path, stage, shape)
+
+    for candidate in candidates:
+        decision = _decision(repository, candidate)
+        assert (decision.action, decision.reason) == ("retry", "manual_retry_requested")
+        state = _state(repository, candidate, retry_limit=1)
+        assert _canonical_downstream_stage(_failed_stage(state)) == stage
+        assert _manual_retry_own_forecast_output(candidate, state) is False
+        assert decision.evidence[_PRE_FORECAST] is True
+        assert _FORCING_INPUT not in decision.evidence
+        _assert_full_chain(decision)
+
+
+def test_a_marked_cancelled_forcing_row_resumes_at_forcing_before_the_marker_is_read(tmp_path: Path) -> None:
+    """Measured (#3619 task 0.2(c)): the cancelled forcing shape never reaches the manual-retry builder.
+
+    Its failed stage resolves to ``forcing`` (the state's explicit ``stage`` key), but with the
+    convert succeeded the completed-stage resume answers first
+    (``scheduler_state_decision.py``: ``resume_after_completed_stage`` precedes the marker rung),
+    at an explicit ``forcing`` restart, marked or not.  (On the strict lane such an explicit
+    pre-forecast restart is the #2439 exemption; not measured here.)  The layout where a
+    cancelled forcing row IS the blocker is the next test.
+    """
+
+    repository, candidates, _failed = _pre_forecast_failure(tmp_path, "forcing", "shared")
+    (forcing,) = [row for row in repository.query_pipeline_jobs_by_cycle(_CYCLE_ID) if row.get("stage") == "forcing"]
+    repository.upsert_pipeline_job({**forcing, "status": "cancelled", "error_code": None})
+
+    for candidate in candidates:
+        decision = _decision(repository, candidate)
+        state = _state(repository, candidate, retry_limit=1)
+        assert _canonical_downstream_stage(_failed_stage(state)) == "forcing"
+        assert (decision.action, decision.reason, decision.evidence["restart_stage"]) == (
+            "retry",
+            "resume_after_completed_stage",
+            "forcing",
+        )
+        assert _PRE_FORECAST not in decision.evidence
+
+
+@pytest.mark.parametrize("members", [3, 1], ids=["shared", "one_model"])
+def test_an_unmarked_cancelled_forcing_row_behind_a_succeeded_convert_resumes_at_forcing_by_itself(
+    tmp_path: Path, members: int
+) -> None:
+    """The unmarked leg of the test above (#3619 fix pass 1): no marker is needed, nothing is blocked.
+
+    The real chain converts and fails forcing for good, then the forcing row is the operator's
+    ``scancel`` (``cancelled``).  With no marker the ladder also runs the membership-unprovable
+    rung before the completed-stage resume; the answer is still the automatic
+    ``resume_after_completed_stage`` at ``forcing``, with no marker evidence of either kind.
+    """
+
+    candidates = [_candidate(index) for index in range(members)]
+    repository = FileOrchestrationJournalRepository(tmp_path / "journal")
+    _run_pass(
+        tmp_path,
+        repository,
+        _Runtime(fail_stage="forcing", array_results_by_stage={"forcing": ["failed"] * members}),
+        _cohort_basins(candidates, restart_stage="convert"),
+        max_retries=0,
+    )
+    rows = repository.query_pipeline_jobs_by_cycle(_CYCLE_ID)
+    assert sorted((row["stage"], row["status"]) for row in rows) == [
+        ("convert", "succeeded"),
+        ("forcing", "permanently_failed"),
+    ]
+    (forcing,) = [row for row in rows if row.get("stage") == "forcing"]
+    assert (forcing.get("model_id") in (None, "")) is (members > 1)
+    repository.upsert_pipeline_job({**forcing, "status": "cancelled", "error_code": None})
+
+    for candidate in candidates:
+        decision = _decision(repository, candidate)
+        state = _state(repository, candidate, retry_limit=1)
+        assert _canonical_downstream_stage(_failed_stage(state)) == "forcing"
+        assert (decision.action, decision.reason, decision.evidence["restart_stage"]) == (
+            "retry",
+            "resume_after_completed_stage",
+            "forcing",
+        )
+        assert decision.evidence["retry_policy"].get("manual_retry_marker") is not True
+        for key in (_PRE_FORECAST, _FORCING_INPUT, _ADDED):
+            assert key not in decision.evidence, key
+
+
+def test_a_marked_cancelled_forcing_row_behind_a_cancelled_convert_carries_the_pre_forecast_marker(
+    tmp_path: Path,
+) -> None:
+    """The ``pcf.test_e6`` layout: a cancelled convert, then a cancelled forcing row, which the block names.
+
+    Marked, the forcing row is released like a permanently failed one: the stage-less manual
+    retry on the failed stage ``forcing`` (the state's explicit ``stage`` key; ``cancelled`` is
+    no failed status), with the marker.
+    """
+
+    def _cancelled(stage: str, finished_at: str) -> dict[str, Any]:
+        return {
+            **_OWN_STATE_SAVE_FAILED,
+            "job_id": f"job_fcst_gfs_2026050100_model_0_{stage}",
+            "job_type": "convert_canonical" if stage == "convert" else "produce_forcing_array",
+            "stage": stage,
+            "status": "cancelled",
+            "error_code": None,
+            "finished_at": finished_at,
+            "updated_at": finished_at,
+        }
+
+    repository, candidate = _seed_failed_downstream(
+        tmp_path,
+        forecast_rows=[_cancelled("convert", "2026-05-01T01:00:00Z")],
+        failed_row=_cancelled("forcing", "2026-05-01T02:00:00Z"),
+    )
+    blocked = _decision(repository, candidate)
+    assert (blocked.action, blocked.reason, blocked.evidence["pipeline_job_id"]) == (
+        "blocked",
+        "manual_retry_required_after_cancelled",
+        "job_fcst_gfs_2026050100_model_0_forcing",
+    )
+    _mark(repository, "fcst_gfs_2026050100_model_0")
+
+    decision = _decision(repository, candidate)
+
+    assert (decision.action, decision.reason) == ("retry", "manual_retry_requested")
+    assert _canonical_downstream_stage(_failed_stage(_state(repository, candidate, retry_limit=1))) == "forcing"
+    assert decision.evidence[_PRE_FORECAST] is True
+    _assert_full_chain(decision)
+
+
+@pytest.mark.parametrize(
+    "error_code", ["SHUD_FAILED", "FORCING_PACKAGE_CHECKSUM_MISMATCH"], ids=["stage_dropped", "forcing_input"]
+)
+def test_a_stage_less_manual_retry_of_a_failed_forecast_carries_no_pre_forecast_marker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error_code: str
+) -> None:
+    """A failed ``forecast`` is never marked, even stage-less (#3619).
+
+    ``SHUD_FAILED`` without the forcing witness: #2600's added ``forecast`` restart is
+    dropped, so the decision is stage-less on a failed forecast.  A forcing-input code:
+    stage-less with the #2670 marker instead.
+    """
+
+    (candidate,) = candidates = [_candidate(0)]
+    repository = FileOrchestrationJournalRepository(tmp_path / "journal")
+    client = _Runtime(
+        fail_stage="forecast",
+        array_results_by_stage={"forecast": [["failed"]]},
+        task_error_codes={("forecast", 0): error_code},
+    )
+    _run_pass(tmp_path, repository, client, _cohort_basins(candidates), max_retries=0)
+    monkeypatch.setenv("OBJECT_STORE_ROOT", str(tmp_path / "object-store"))
+    _mark(repository, _cohort_run_id("forecast", candidates))
+
+    decision = _decision(repository, candidate)
+
+    _assert_unmarked_manual_retry(repository, candidate, decision, failed_stage="forecast")
+    for key in ("restart_stage", "restart_from_stage"):
+        assert key not in decision.evidence, key
+    if error_code == "SHUD_FAILED":
+        assert decision.evidence[_DROPPED] == {"restart_stage": "forecast", "reason": "forcing_version_row_absent"}
+        assert _FORCING_INPUT not in decision.evidence
+    else:
+        assert decision.evidence[_FORCING_INPUT] is True
+
+
+_OWN_FORECAST_SUCCEEDED = {
+    "job_id": "job_fcst_gfs_2026050100_model_0_forecast",
+    "run_id": "fcst_gfs_2026050100_model_0",
+    "job_type": "run_shud_forecast",
+    "stage": "forecast",
+    "model_id": "model_0",
+    "status": "succeeded",
+    "slurm_job_id": "900",
+    "finished_at": "2026-05-01T01:00:00Z",
+}
+
+
+@pytest.mark.parametrize("own_output", [True, False], ids=["durable_own_output", "no_own_output"])
+def test_a_manual_retry_of_a_failed_state_save_qc_carries_no_pre_forecast_marker(
+    tmp_path: Path, own_output: bool
+) -> None:
+    """With durable own output the marker restarts at the stage; without, it is stage-less -- unmarked either way."""
+
+    repository, candidate = _seed_failed_downstream(
+        tmp_path, forecast_rows=[_OWN_FORECAST_SUCCEEDED] if own_output else [], failed_row=_OWN_STATE_SAVE_FAILED
+    )
+    _mark(repository, "fcst_gfs_2026050100_model_0")
+
+    decision = _decision(repository, candidate)
+
+    _assert_unmarked_manual_retry(repository, candidate, decision, failed_stage="state_save_qc")
+    assert _manual_retry_own_forecast_output(candidate, _state(repository, candidate, retry_limit=1)) is own_output
+    if own_output:
+        assert (decision.evidence["restart_stage"], decision.evidence[_ADDED]) == ("state_save_qc", True)
+    else:
+        _assert_full_chain(decision)
+
+
+@pytest.mark.parametrize("stage", ["parse", "state_save_qc", "publish"])
+@pytest.mark.parametrize("own_output", [True, False], ids=["durable_own_output", "no_own_output"])
+def test_the_manual_retry_builder_never_marks_a_stage_after_forecast(stage: str, own_output: bool) -> None:
+    """Builder seam, every post-forecast stage (#3619).
+
+    ``parse`` / ``publish`` rows have no producer in the db-free file journal (its terminal
+    stage is ``state_save_qc``), so the state is the builder's input mapping: the failed
+    stage as the explicit key the journal state carries, own output as a durable hydro
+    success.
+    """
+
+    from services.orchestrator.scheduler_state_failure import _manual_retry_state_evidence
+
+    candidate = _candidate(0)
+    state = {
+        "failed_stage": stage,
+        "pipeline_status": "permanently_failed",
+        "error_code": "SLURM_JOB_FAILED",
+        "retry_count": 0,
+        "pipeline_jobs": [],
+        **({"hydro_status": "succeeded"} if own_output else {}),
+    }
+    assert _manual_retry_own_forecast_output(candidate, state) is own_output
+
+    evidence = _manual_retry_state_evidence(candidate, state, {})
+
+    assert (evidence["decision"], evidence["reason"]) == ("manual_retry", "manual_retry_requested")
+    assert evidence.get("restart_stage") == (stage if own_output else None)
+    assert _PRE_FORECAST not in evidence
+
+
+@pytest.mark.parametrize("stage", ["download", "unknown_stage"])
+def test_a_manual_retry_whose_failed_stage_does_not_resolve_carries_no_pre_forecast_marker(
+    tmp_path: Path, stage: str
+) -> None:
+    """``download`` is no chain stage alias; an unknown stage gains no marker either (#3619)."""
+
+    failed = {
+        **_OWN_STATE_SAVE_FAILED,
+        "job_id": f"job_fcst_gfs_2026050100_model_0_{stage}",
+        "job_type": "download_source_cycle" if stage == "download" else stage,
+        "stage": stage,
+        "error_code": "SLURM_JOB_FAILED",
+    }
+    repository, candidate = _seed_failed_downstream(tmp_path, forecast_rows=[], failed_row=failed)
+    _mark(repository, "fcst_gfs_2026050100_model_0")
+
+    decision = _decision(repository, candidate)
+
+    assert _failed_stage(_state(repository, candidate, retry_limit=1)) == stage
+    _assert_unmarked_manual_retry(repository, candidate, decision, failed_stage=None)
+    _assert_full_chain(decision)
+
+
+@pytest.mark.parametrize("stage", ["convert", "forcing"])
+def test_a_candidate_whose_own_forecast_is_durable_gains_no_pre_forecast_marker(tmp_path: Path, stage: str) -> None:
+    """The newest failed row the candidate sees is a convert / forcing row, but its own forecast succeeded (#3619).
+
+    The failed-stage axis is scope-blind, so the row is a sibling cohort's or an older
+    attempt's; a stage-less ``manual_retry`` would resume that forecast with no manifest
+    check, so it must keep the strict upgrade -- no marker.
+    """
+
+    failed = {
+        **_OWN_STATE_SAVE_FAILED,
+        "job_id": f"job_fcst_gfs_2026050100_model_0_{stage}",
+        "job_type": "convert_canonical" if stage == "convert" else "produce_forcing_array",
+        "stage": stage,
+        "error_code": "SLURM_JOB_FAILED",
+    }
+    repository, candidate = _seed_failed_downstream(
+        tmp_path, forecast_rows=[_OWN_FORECAST_SUCCEEDED], failed_row=failed
+    )
+    _mark(repository, "fcst_gfs_2026050100_model_0")
+
+    decision = _decision(repository, candidate)
+
+    _assert_unmarked_manual_retry(repository, candidate, decision, failed_stage=stage)
+    assert _manual_retry_own_forecast_output(candidate, _state(repository, candidate, retry_limit=1)) is True
+    _assert_full_chain(decision)
+
+
+def test_an_automatic_retry_of_a_failed_convert_carries_no_pre_forecast_marker(tmp_path: Path) -> None:
+    """Only the manual-retry builder writes the marker: a convert failure with retries left retries unmarked."""
+
+    candidates = [_candidate(index) for index in range(3)]
+    repository = FileOrchestrationJournalRepository(tmp_path / "journal")
+    _run_pass(
+        tmp_path,
+        repository,
+        _Runtime(fail_stage="convert", error_code_by_stage={"convert": "NODE_FAILURE"}),
+        _cohort_basins(candidates, restart_stage="convert"),
+        max_retries=None,
+    )
+
+    for candidate in candidates:
+        decision = _decision(repository, candidate, retry_limit=3)
+        state = _state(repository, candidate, retry_limit=3)
+        assert _canonical_downstream_stage(_failed_stage(state)) == "convert"
+        assert decision.action == "retry"
+        assert decision.reason != "manual_retry_requested"
+        assert decision.evidence["retry_policy"].get("manual_retry_marker") is not True
+        assert _PRE_FORECAST not in decision.evidence
+
+
+_STRICT_STATE_SAVE_ONLY = [
+    {
+        "run_id": "fcst_gfs_2026052100_model_a",
+        "cycle_id": "gfs_2026052100",
+        "model_id": "model_a",
+        "job_id": "job_fcst_gfs_2026052100_model_a_state_save_qc",
+        "stage": "state_save_qc",
+        "job_type": "save_state_snapshot",
+        "status": "permanently_failed",
+        "slurm_job_id": "701",
+        "retry_count": 0,
+        "error_code": "STATE_SAVE_QC_TASK_FAILED",
+        "finished_at": "2026-05-21T02:00:00Z",
+    }
+]
+
+
+def test_strict_lane_still_upgrades_a_stage_less_post_forecast_manual_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A marked ``state_save_qc`` failure with no durable own output is stage-less AND still upgraded (#3619).
+
+    The pre-forecast recovery must not widen to it: the strict upgrade rewrites it to the
+    protected ``forecast`` rerun, as before (``job-retry-mechanism``).
+    """
+
+    from tests.test_production_scheduler import _budget_pass, _seed_budget_journal
+
+    root, scheduler = _seed_budget_journal(monkeypatch, tmp_path, _STRICT_STATE_SAVE_ONLY)
+    assert os.environ["NHMS_REQUIRE_FORECAST_WARM_START"] == "true"
+    # The seeded cycle's hydro run is a durable success; the forecast output is made
+    # unprovable, so #2600 adds no stage and the retry is stage-less.
+    latest_path = root / "latest" / "gfs" / "2026052100" / "model_a.json"
+    latest = json.loads(latest_path.read_text(encoding="utf-8"))
+    latest["hydro_run"]["status"] = "failed"
+    latest_path.write_text(json.dumps(latest), encoding="utf-8")
+    _mark(FileOrchestrationJournalRepository(root), "fcst_gfs_2026052100_model_a")
+
+    _selected, candidates, blocked, _skipped = _budget_pass(scheduler())
+
+    assert blocked == []
+    (candidate,) = candidates
+    evidence = candidate.state_evidence
+    assert (evidence["reason"], evidence["restart_stage"]) == (_UPGRADED, "forecast")
+    assert evidence["manual_retry"]["marker"] is True
+    assert evidence["failure"]["stage"] == "state_save_qc"
+    for key in (_ADDED, _DROPPED, _PRE_FORECAST, _FORCING_INPUT):
+        assert key not in evidence, key
+
+
+_MARKED_PRE_UPGRADE = CandidateStateDecision(
+    "retry",
+    "manual_retry_requested",
+    {"decision": "manual_retry", "reason": "manual_retry_requested", _PRE_FORECAST: True},
+)
+_STRICT_SELECTION = {"mode": "warm_continue", "candidate_state": {"state_id": "state_gfs_model_a_2026052100"}}
+
+
+def test_pre_forecast_strict_recovery_restores_the_marked_stage_less_retry() -> None:
+    """The real upgrade rewrites the marked retry; the recovery hands back the pre-upgrade object itself (#3619)."""
+
+    upgraded = scheduler_candidates_module._upgrade_retry_for_strict_warm_start_manifest(
+        _MARKED_PRE_UPGRADE, _STRICT_SELECTION
+    )
+    assert upgraded is not None and (upgraded.reason, upgraded.evidence["restart_stage"]) == (_UPGRADED, "forecast")
+
+    recovered = scheduler_candidates_module._manual_retry_forcing_input_strict_recovery(_MARKED_PRE_UPGRADE, upgraded)
+
+    assert recovered is _MARKED_PRE_UPGRADE
+    for key in (
+        "planned_retry_decision",
+        "planned_retry_reason",
+        "restart_stage",
+        "restart_from_stage",
+        "strict_warm_start",
+        "native_shud_resubmitted",
+    ):
+        assert key not in recovered.evidence, key
+
+
+@pytest.mark.parametrize(
+    "pre_upgrade",
+    [
+        CandidateStateDecision("retry", "manual_retry_requested", {_PRE_FORECAST: "true"}),
+        CandidateStateDecision("retry", "manual_retry_requested", {_PRE_FORECAST: 1}),
+        CandidateStateDecision("retry", "manual_retry_requested", {_PRE_FORECAST: True, "restart_stage": "convert"}),
+        CandidateStateDecision(
+            "retry", "manual_retry_requested", {_PRE_FORECAST: True, "restart_from_stage": "forcing"}
+        ),
+        CandidateStateDecision("blocked", "permanent_failure_guard", {_PRE_FORECAST: True}),
+    ],
+    ids=["marker_str", "marker_int", "restart_stage", "restart_from_stage", "not_a_retry"],
+)
+def test_pre_forecast_strict_recovery_leaves_every_other_decision_to_the_upgrade(pre_upgrade: Any) -> None:
+    """Only a stage-less ``retry`` whose marker ``is True`` is restored (#3619)."""
+
+    recovered = scheduler_candidates_module._manual_retry_forcing_input_strict_recovery(pre_upgrade, _UPGRADED_DECISION)
+
+    assert recovered is _UPGRADED_DECISION
 
 
 # --- 4c. the model-package refresh retry refuses a forcing-input forecast failure (#2719) ---

@@ -59,6 +59,7 @@ from services.orchestrator.scheduler_state_rows import (
 )
 from services.orchestrator.scheduler_state_types import (
     ACTIVE_PIPELINE_STATUSES,
+    DOWNSTREAM_RESTART_STAGES,
     DURABLE_HYDRO_SUCCESS_STATUSES,
     FAILED_PIPELINE_STATUSES,
     HYDRO_RUN_CODE_CLEARING_STATUSES,
@@ -2374,6 +2375,17 @@ def _manual_retry_state_evidence(
         # #2670: the full chain here is deliberate -- the forcing package itself was
         # rejected -- so the strict warm-start lane must not rewrite it to ``forecast``.
         evidence[MANUAL_RETRY_FORCING_INPUT_FAILURE_FIELD] = True
+    elif (
+        evidence.get("restart_stage") in (None, "")
+        and evidence.get("restart_from_stage") in (None, "")
+        and _canonical_downstream_stage(_failed_stage(state)) in PRE_FORECAST_CHAIN_STAGES
+        and not _manual_retry_own_forecast_output(candidate, state)
+    ):
+        # #3619: a failed convert / forcing reruns the full chain; there is no forecast
+        # output to reuse, so the strict warm-start lane must not rewrite it to
+        # ``forecast``.  Own durable output means the scope-blind failed row is another
+        # cohort's or an older attempt's: that retry keeps the upgrade's manifest check.
+        evidence[MANUAL_RETRY_PRE_FORECAST_FAILURE_FIELD] = True
     return evidence
 
 
@@ -2384,6 +2396,13 @@ MANUAL_RETRY_RESTART_STAGE_ADDED_FIELD = "manual_retry_restart_stage_added"
 #: #2670: the evidence key of a stage-less manual retry whose failed ``forecast`` recorded
 #: a forcing-input failure.  The strict warm-start call site keeps such a retry full-chain.
 MANUAL_RETRY_FORCING_INPUT_FAILURE_FIELD = "manual_retry_forcing_input_failure"
+#: #3619: the evidence key of a stage-less manual retry whose failed stage is ``convert`` or
+#: ``forcing`` and whose candidate has no durable forecast output of its own.  The strict
+#: warm-start call site keeps such a retry full-chain, as it does the #2670 marker.
+MANUAL_RETRY_PRE_FORECAST_FAILURE_FIELD = "manual_retry_pre_forecast_failure"
+#: The chain stages before ``forecast`` (``convert``, ``forcing``): the one definition the
+#: pre-forecast marker above and the strict warm-start upgrade's #2439 exemption share.
+PRE_FORECAST_CHAIN_STAGES = frozenset(DOWNSTREAM_RESTART_STAGES[: DOWNSTREAM_RESTART_STAGES.index("forecast")])
 _MANUAL_RETRY_POST_FORECAST_RESTART_STAGES = frozenset({"parse", "state_save_qc", "publish"})
 _MANUAL_RETRY_ADDED_RESTART_KEYS = (
     "restart_stage",
